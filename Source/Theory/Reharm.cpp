@@ -48,6 +48,48 @@ namespace gl
                 && (wrap12 (next.root - c.root) == 5 || wrap12 (c.root - key.tonic) == 7);
         }
 
+        // A replacement for a slash chord keeps the bass line: the same bass note when the new chord has it (G7/B ->
+        // Db7/B), else the same chord note in the bass (F/A -> Fm/Ab: still the 3rd), else no slash. Plain: unchanged.
+        Chord keepBass (const Chord& original, Chord replacement)
+        {
+            if (original.bass < 0)
+                return replacement;
+            const auto notes = replacement.withoutBass().pitchClasses();
+            if (std::find (notes.begin(), notes.end(), original.bass) != notes.end())
+            {
+                replacement.bass = original.bass == replacement.root ? -1 : original.bass;
+                return replacement;
+            }
+            auto group = [] (int i) { return i == 3 || i == 4 ? 3 : i >= 6 && i <= 8 ? 5 : i == 10 || i == 11 ? 7 : 0; };
+            replacement.bass = -1;
+            if (const int degree = group (wrap12 (original.bass - original.root)); degree != 0)
+                for (int i : replacement.intervals())
+                    if (group (wrap12 (i)) == degree)
+                    {
+                        replacement.bass = wrap12 (replacement.root + i);
+                        break;
+                    }
+            return replacement;
+        }
+
+        // A chord inserted before a slash chord: its note a half or whole step from that bass goes in the bass, so the
+        // bass line walks (G7/F -> C/E). Before a plain chord: unchanged.
+        Chord leadInto (Chord inserted, const Chord& target)
+        {
+            if (target.bass < 0)
+                return inserted;
+            int best = -1, bestDistance = 3;
+            for (auto p : inserted.pitchClasses())
+                if (const int d = std::min (wrap12 (target.bass - p), wrap12 (p - target.bass)); d >= 1 && d < bestDistance)
+                {
+                    best = p;
+                    bestDistance = d;
+                }
+            if (best >= 0 && best != inserted.root)
+                inserted.bass = best;
+            return inserted;
+        }
+
         std::string n (const Chord& c, const Key& k) { return c.name (k.prefersFlats()); }
         std::string pc (PitchClass p, const Key& k)  { return pitchClassName (p, k.prefersFlats()); }
 
@@ -247,12 +289,13 @@ namespace gl
             // --- Tritone sub (replace) ---
             if (actsAsDominant (c, next, key))
             {
-                Chord t { wrap12 (c.root + 6), ChordQuality::Dominant7 };
+                const Chord t = keepBass (c, { wrap12 (c.root + 6), ChordQuality::Dominant7 });
                 const PitchClass third = wrap12 (c.root + 4), seventh = wrap12 (c.root + 10);
                 out.push_back ({ SubKind::TritoneSub, i, false,
                     { sub (t, beats, "Tritone sub of " + n (c, key)) },
-                    n (c, key) + " -> " + n (t, key) + ": both share " + pc (third, key) + " and " + pc (seventh, key)
-                        + ". The bass now steps down a half step into " + n (next, key) + "." });
+                    n (c, key) + " -> " + n (t, key) + ": both share " + pc (third, key) + " and " + pc (seventh, key) + "."
+                        + (t.bass >= 0 && t.bass == c.bass ? " The bass stays on " + pc (t.bass, key) + "."
+                                                           : " The bass now steps down a half step into " + n (next, key) + ".") });
             }
 
             // Insertions need time to steal from the chord before.
@@ -261,12 +304,12 @@ namespace gl
             // --- Secondary dominant (insert) ---
             if (canInsert && ! isDiminishedQuality (c.quality))
             {
-                Chord v { wrap12 (c.root + 7), ChordQuality::Dominant7 };
+                const Chord v = leadInto ({ wrap12 (c.root + 7), ChordQuality::Dominant7 }, c);
                 if (! (prev.root == v.root && isDominantQuality (prev.quality)) && c.root != key.tonic)
                     out.push_back ({ SubKind::SecondaryDominant, i, true,
                         { sub (v, 1.0, "V7 of " + n (c, key)) },
-                        "Insert " + n (v, key) + " before " + n (c, key) + ". It is the V7 of " + n (c, key)
-                            + ", so it pulls strongly into it." });
+                        "Insert " + n (v, key) + " before " + n (c, key) + ". It is the V7 of " + n (c.withoutBass(), key)
+                            + ", so it pulls strongly into it." + (v.bass >= 0 ? " Its bass walks to " + pc (c.bass, key) + "." : "") });
             }
 
             // --- Related ii-V (insert) ---
@@ -274,21 +317,23 @@ namespace gl
             {
                 const bool targetMinor = isMinorQuality (c.quality);
                 Chord ii { wrap12 (c.root + 2), targetMinor ? ChordQuality::HalfDiminished7 : ChordQuality::Minor7 };
-                Chord v  { wrap12 (c.root + 7), targetMinor ? ChordQuality::Dominant7b9 : ChordQuality::Dominant7 };
+                const Chord v = leadInto ({ wrap12 (c.root + 7), targetMinor ? ChordQuality::Dominant7b9 : ChordQuality::Dominant7 }, c);
                 out.push_back ({ SubKind::RelatedTwoFive, i, true,
                     { sub (ii, 0.5, "ii of " + n (c, key)), sub (v, 0.5, "V of " + n (c, key)) },
                     "Insert " + n (ii, key) + " - " + n (v, key) + " (the ii-V of " + n (c, key) + ") before it." });
             }
 
             // --- Passing diminished (insert) ---
-            if (canInsert && ! isDiminishedQuality (c.quality) && wrap12 (prev.root - c.root) != 11)
+            // (Slash chords: the bass notes count - the dim7 a half step below the bass of C/E is D#dim7.)
+            const PitchClass bass = c.bass >= 0 ? c.bass : c.root, prevBass = prev.bass >= 0 ? prev.bass : prev.root;
+            if (canInsert && ! isDiminishedQuality (c.quality) && wrap12 (prevBass - bass) != 11)
             {
-                Chord d { wrap12 (c.root - 1), ChordQuality::Diminished7 };
-                const bool chromaticBass = wrap12 (c.root - prev.root) == 2;
+                Chord d { wrap12 (bass - 1), ChordQuality::Diminished7 };
+                const bool chromaticBass = wrap12 (bass - prevBass) == 2;
                 out.push_back ({ SubKind::PassingDiminished, i, true,
                     { sub (d, 1.0, "Passing dim7 into " + n (c, key)) },
                     "Insert " + n (d, key) + " before " + n (c, key) + "."
-                        + (chromaticBass ? " The bass walks up by half steps: " + pc (prev.root, key) + " - " + pc (d.root, key) + " - " + pc (c.root, key) + "."
+                        + (chromaticBass ? " The bass walks up by half steps: " + pc (prevBass, key) + " - " + pc (d.root, key) + " - " + pc (bass, key) + "."
                                          : " It leads in from a half step below.") });
             }
 
@@ -318,10 +363,13 @@ namespace gl
                         borrowed.push_back ({ { c.root, ChordQuality::Major }, "Last i -> I: the 'Picardy third', a bright ending" });
                 }
 
-                for (auto& [b, why] : borrowed)
+                for (auto& [plain, why] : borrowed)
+                {
+                    const Chord b = keepBass (c, plain);
                     out.push_back ({ SubKind::BorrowedChord, i, false,
                         { sub (b, beats, "Borrowed from parallel " + std::string (key.minor ? "major" : "minor")) },
                         n (c, key) + " -> " + n (b, key) + ". " + why + "." });
+                }
             }
 
             // --- Diatonic substitution (replace) ---
@@ -338,7 +386,7 @@ namespace gl
                     for (int offset : { -2, 2 })
                     {
                         const int d2 = (degree + offset + 7) % 7;
-                        Chord s = key.diatonicChord (d2, hasSeventh (c.quality));
+                        const Chord s = keepBass (c, key.diatonicChord (d2, hasSeventh (c.quality)));
                         if (isDiminishedQuality (s.quality))
                             continue;
                         out.push_back ({ SubKind::DiatonicSub, i, false,
@@ -351,8 +399,8 @@ namespace gl
             // --- Backdoor dominant (replace V that goes to I) ---
             if (! key.minor && degreeFromTonic == 7 && actsAsDominant (c, next, key) && next.root == key.tonic)
             {
-                Chord b { wrap12 (key.tonic + 10), ChordQuality::Dominant7 };
-                Chord iv { wrap12 (key.tonic + 5), ChordQuality::Minor7 };
+                const Chord b = keepBass (c, { wrap12 (key.tonic + 10), ChordQuality::Dominant7 });
+                const Chord iv { wrap12 (key.tonic + 5), ChordQuality::Minor7 };
                 out.push_back ({ SubKind::BackdoorDominant, i, false,
                     { sub (b, beats, "Backdoor dominant") },
                     n (c, key) + " -> " + n (b, key) + ": resolves to " + n (next, key) + " through the back door." });
@@ -391,10 +439,14 @@ namespace gl
                     default: break;
                 }
 
-                for (const auto& e : ext)
+                for (const auto& plain : ext)
+                {
+                    const Chord e = keepBass (c, plain);
                     out.push_back ({ SubKind::Extension, i, false,
                         { sub (e, beats, "Added colour notes") },
                         n (c, key) + " -> " + n (e, key) + ": same job, richer sound." });
+                }
+
             }
         }
 

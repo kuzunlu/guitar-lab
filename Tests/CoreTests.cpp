@@ -398,6 +398,38 @@ static void testReharm()
     none.amount = 0.0;
     auto same = reharmonize (prog, c, none);
     checkEq ((int) same.size(), 4, "amount 0 changes nothing");
+
+    // Slash chords keep the bass line; plain chords never get a slash.
+    auto find = [] (const std::vector<Suggestion>& list, SubKind kind, int index) -> const Suggestion*
+    {
+        for (auto& s : list)
+            if (s.kind == kind && s.index == index) return &s;
+        return nullptr;
+    };
+    {
+        const auto list = findSuggestions (toTimed (parseProgression ("C G7/B C", c)), c);
+        const auto* t = find (list, SubKind::TritoneSub, 1);
+        check (t && t->replacement[0].chord.root == 1 && t->replacement[0].chord.bass == 11, "slash reharm: G7/B -> Db7/B keeps B in the bass");
+    }
+    {
+        bool fmOverAb = false;
+        for (auto& s : findSuggestions (toTimed (parseProgression ("C F/A G", c)), c))
+            if (s.kind == SubKind::BorrowedChord && s.index == 1 && s.replacement[0].chord.quality == ChordQuality::Minor)
+                fmOverAb = s.replacement[0].chord.bass == 8;
+        check (fmOverAb, "slash reharm: F/A -> Fm/Ab (the 3rd stays in the bass)");
+    }
+    {
+        const auto list = findSuggestions (toTimed (parseProgression ("C Dm/F", c)), c);
+        const auto* v = find (list, SubKind::SecondaryDominant, 1);
+        check (v && v->replacement[0].chord.root == 9 && v->replacement[0].chord.bass == 4, "slash reharm: A7/E walks into Dm/F");
+        const auto* d = find (list, SubKind::PassingDiminished, 1);
+        check (d && d->replacement[0].chord.root == 4, "slash reharm: passing Edim7 a half step below the bass F");
+        const auto* e = find (list, SubKind::Extension, 1);
+        check (e && e->replacement[0].chord.bass == 5, "slash reharm: an extension keeps the bass (Dm7/F)");
+    }
+    for (auto& s : subs)
+        for (auto& r : s.replacement)
+            check (r.chord.bass < 0, "plain reharm: no slash chords from " + subKindName (s.kind));
 }
 
 static void testChordTypes()
