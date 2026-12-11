@@ -438,6 +438,19 @@ namespace gl
                     default: break;
                 }
 
+                // Rich colours beyond the 27 types: Lydian maj7#11 on IV, 7alt before a minor chord, 7#11 on the dominants
+                // that are not V (tritone sub, backdoor). A chord that is already rich (C7#11) keeps its own colour.
+                auto rich = [&] (const char* suffix)
+                {
+                    if (auto r = parseChordSymbol (pc (c.root, Key {}) + suffix)) ext.push_back (*r);
+                };
+                const bool plainMajor = c.quality == ChordQuality::Major || c.quality == ChordQuality::Major7;
+                if (plainMajor && ! key.minor && degreeFromTonic == 5 && ! actsAsDominant (c, next, key)) rich ("maj7#11");
+                if (isDominantQuality (c.quality) && isMinorQuality (next.quality) && wrap12 (next.root - c.root) == 5) rich ("7alt");
+                if (c.quality == ChordQuality::Dominant7 && (degreeFromTonic == 1 || degreeFromTonic == 10)) rich ("7#11");
+                if (! c.custom.empty())
+                    ext.clear();
+
                 for (const auto& plain : ext)
                 {
                     const Chord e = keepBass (c, plain);

@@ -215,6 +215,28 @@ namespace gl
 
             add (1, ChordQuality::Dominant7, 1.0, "tritone sub: a jazzy way to lead to " + name (key.diatonicChord (0, false), key), 2);
 
+            // Rich chords beyond the 27 types (any symbol the chord finder reads).
+            const std::string home = name (key.diatonicChord (0, false), key);
+            auto addRich = [&] (PitchClass interval, const std::string& suffix, double base, const std::string& kind, int colour)
+            {
+                if (const auto chord = parseChordSymbol (pitchClassName (wrap12 (key.tonic + interval)) + suffix))
+                    c.push_back ({ *chord, base, kind, colour });
+            };
+            addRich (1, "7#11", 1.0, "tritone sub with a #11: the jazz way to lead to " + home, 2);
+            if (! key.minor)
+            {
+                addRich (5, "maj7#11", 1.7, "Lydian colour: its #11 is a note of the key - dreamy and floating", 1);
+                addRich (0, "maj7#11", 1.1, "Lydian colour on the home chord: bright and modern", 2);
+                addRich (10, "7#11", 1.1, "backdoor dominant with a #11: a soft, jazzy way home", 2);
+                addRich (7, "13", 1.6, "13th: a rich dominant, soul and jazz", 1);
+            }
+            else
+            {
+                addRich (7, "7alt", 1.4, "altered dominant: the most tension, it falls hard into " + home, 2);
+                addRich (7, "13b9", 1.3, altered, 2);
+                add (1, ChordQuality::Major, 1.3, "Neapolitan (bII): dark, classical drama - it leads to V", 2);
+            }
+
 
             // The same chord twice (V7 in minor is both harmonic and a secondary dominant...): keep the best.
             std::stable_sort (c.begin(), c.end(), [] (const Candidate& a, const Candidate& b) { return a.base > b.base; });

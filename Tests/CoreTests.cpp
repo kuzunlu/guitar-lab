@@ -431,6 +431,21 @@ static void testReharm()
     for (auto& s : subs)
         for (auto& r : s.replacement)
             check (r.chord.bass < 0, "plain reharm: no slash chords from " + subKindName (s.kind));
+
+    // Rich colours beyond the 27 types; an already rich chord keeps its colour.
+    auto hasExtension = [&] (const char* progression, int index, const std::string& name)
+    {
+        for (auto& s : findSuggestions (toTimed (parseProgression (progression, c)), c))
+            if (s.kind == SubKind::Extension && s.index == index && s.replacement[0].chord.name() == name) return true;
+        return false;
+    };
+    check (hasExtension ("C F G C", 1, "Fmaj7#11"), "rich reharm: F (IV) -> Fmaj7#11 (Lydian)");
+    check (hasExtension ("C A7 Dm", 1, "A7alt"), "rich reharm: A7 before Dm -> A7alt");
+    {
+        const auto list = findSuggestions (toTimed (parseProgression ("C7#11 F", c)), c);
+        check (std::none_of (list.begin(), list.end(), [] (const Suggestion& s) { return s.kind == SubKind::Extension && s.index == 0; }),
+               "rich reharm: C7#11 keeps its colour (no extensions)");
+    }
 }
 
 static void testChordTypes()
@@ -554,6 +569,25 @@ static void testTonnetz()
     check (std::any_of (ideas.begin(), ideas.end(), [] (const ChordIdea& i)
            { return i.chord == Chord { 4, ChordQuality::Major } && i.colour == 2 && i.reason.find ("Tonnetz") != std::string::npos; }),
            "tonnetz: after C, E major is a bold two-step idea");
+
+    // Rich ideas beyond the 27 types, all playable.
+    check (std::any_of (ideas.begin(), ideas.end(), [] (const ChordIdea& i) { return i.chord.name() == "Fmaj7#11" && i.colour == 1; }),
+           "rich ideas: Fmaj7#11 (Lydian IV) after C");
+    const Key dMinor { 2, true };
+    const auto minorIdeas = nextChordIdeas (parseProgression ("Dm", dMinor), dMinor);
+    check (std::any_of (minorIdeas.begin(), minorIdeas.end(), [] (const ChordIdea& i) { return i.chord.name() == "A7alt"; }),
+           "rich ideas: A7alt in D minor");
+    check (std::any_of (minorIdeas.begin(), minorIdeas.end(), [] (const ChordIdea& i) { return i.chord == Chord { 3, ChordQuality::Major }; }),
+           "rich ideas: the Neapolitan Eb in D minor");
+    const Instrument guitar;
+    for (const auto* list : { &ideas, &minorIdeas })
+        for (auto& i : *list)
+            if (! i.chord.custom.empty())
+            {
+                VoicingOptions any;
+                any.rootInBass = false;
+                check (! findVoicings (i.chord, guitar, any, 1).empty(), "rich ideas: " + i.chord.name() + " has a shape");
+            }
 }
 
 static void testChordSuggest()
