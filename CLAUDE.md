@@ -259,6 +259,11 @@ Keep `Theory/`, `Midi/` and `Tracking/` free of JUCE, so they stay testable and 
   test keeps both in step.
 - **Two chord models:** `Chord` (`Theory/Chord.h`: root + one of 27 `ChordQuality` types; used by the Reharm Lab,
   Recommend, Roman numerals, `findVoicings`) and `ParsedChord` (`ChordFinder`: any symbol, slash bass; Chord Shapes).
+  `Chord` also takes a slash `bass` ("G/B": the lowest note of its voicings, `romanLabel` "V/B") and any other symbol
+  `parseChordName` reads (`custom` intervals + `suffix` as written, `quality` = `nearestQuality` so the reharm rules
+  still work; the notes a guitarist may leave out are left out). "C6/9" is not a slash chord (the part after "/" must
+  be a note name). Recommend offers first inversions (safe), second inversions and IV / V over the home note, and
+  scores a bass that walks by a step.
   New `ChordQuality` values go at the END of the enum; each needs intervals, suffix, parse table, minor-family /
   dominant checks (Chord.cpp, Reharm.cpp, ChordSuggest.cpp) and the mapping in `chordsForReharm`. `testChordTypes`
   checks every type: name reads back, a shape exists, played notes come back as the same type.

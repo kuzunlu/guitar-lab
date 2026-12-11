@@ -329,7 +329,8 @@ namespace gl
                 // Only offer for chords that really are diatonic triads/7ths.
                 int degree = -1;
                 for (int d = 0; d < 7; ++d)
-                    if (key.diatonicChord (d, hasSeventh (c.quality)) == c)
+                    if (key.diatonicChord (d, hasSeventh (c.quality)) == Chord { c.root, c.quality }) // a slash chord counts too
+
                         degree = d;
 
                 if (degree >= 0)

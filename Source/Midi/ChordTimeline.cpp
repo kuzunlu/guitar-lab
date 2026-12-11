@@ -101,7 +101,8 @@ namespace gl
 
     std::string chordsForReharm (const std::vector<ChordSpan>& spans)
     {
-        // The Reharm Lab reads common symbols (triads, 7ths, sus, dim...): turn each chord into the nearest of those.
+        // The name as it is when the Reharm Lab reads it (slash chords and other symbols too), else the nearest of its
+        // chord types ("C (no 5th)" -> "C").
         std::string out, last;
         double beats = 0.0;
         auto flush = [&]
@@ -117,28 +118,16 @@ namespace gl
         };
         for (const auto& s : spans)
         {
-            const auto parsed = parseChordName (s.name);
-            if (! parsed) continue;
-            auto has = [&] (int i) { return std::find (parsed->intervals.begin(), parsed->intervals.end(), i) != parsed->intervals.end(); };
-            std::string root = s.name.substr (0, s.name.size() > 1 && (s.name[1] == '#' || s.name[1] == 'b') ? 2 : 1);
-            std::string q;
-            // (2 = 9th, 5 = 11th / 4th, 9 = 6th / 13th, 1 / 3 = b9 / #9 next to a major 3rd.)
-            if (has (3) && has (6) && has (9))        q = "dim7";
-            else if (has (3) && has (6) && has (10))  q = "m7b5";
-            else if (has (3) && has (6))              q = "dim";
-            else if (has (4) && has (8) && ! has (7)) q = has (10) ? "7#5" : "aug";
-            else if (has (3) && ! has (4))
-                q = has (11) ? "m(maj7)" : has (10) ? (has (5) ? "m11" : has (2) ? "m9" : "m7") : has (9) ? "m6" : has (2) ? "madd9" : "m";
-            else if (has (4))
-                q = has (10) ? (has (3) ? "7#9" : has (1) ? "7b9" : has (9) ? "13" : has (5) ? "11" : has (2) ? "9" : "7")
-                  : has (11) ? (has (2) ? "maj9" : "maj7")
-                  : has (9)  ? (has (2) ? "6/9" : "6")
-                  : has (2)  ? "add9" : "";
-            else if (has (5)) q = has (10) ? (has (2) ? "11" : "7sus4") : "sus4";
-            else if (has (2)) q = "sus2";
-            else              q = "";                              // power chord: play it as major
+            std::string name = s.name;
+            if (! parseChordSymbol (name))
+            {
+                const auto parsed = parseChordName (s.name);
+                if (! parsed) continue;
+                const bool flats = s.name.size() > 1 && s.name[1] == 'b';
+                const Chord nearest { parsed->root, nearestQuality (parsed->intervals), parsed->bass != parsed->root ? parsed->bass : -1 };
+                name = nearest.name (flats);
+            }
 
-            const std::string name = root + q;
             if (name == last) { beats += s.end - s.start; continue; } // the same chord again: one longer chord
             flush();
             last = name;

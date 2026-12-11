@@ -85,7 +85,10 @@ namespace gl
             int colour = 0;     // 0 = plain, 1 = some colour, 2 = bold (see ChordIdea::colour)
         };
 
+        bool flatsFor (PitchClass root, const Key& key);   // below
+
         std::vector<Candidate> candidatesFor (const Key& key)
+
         {
             std::vector<Candidate> c;
             auto add = [&] (PitchClass interval, ChordQuality q, double base, const std::string& kind, int colour)
@@ -102,6 +105,29 @@ namespace gl
                     const bool dim = chord.quality == ChordQuality::Diminished || chord.quality == ChordQuality::HalfDiminished7;
                     c.push_back ({ chord, dim ? 2.0 : 3.0, "", dim ? 1 : 0 });
                 }
+
+            // Slash chords: the key's triads with their 3rd (safe: smooth bass lines) or 5th in the bass, and IV and V
+            // over the home note (a pedal).
+            for (int d = 0; d < 7; ++d)
+            {
+                const auto triad = key.diatonicChord (d, false);
+                if (triad.quality == ChordQuality::Diminished)
+                    continue;
+                const auto notes = triad.pitchClasses();
+                for (int k : { 1, 2 })
+                {
+                    Chord inversion = triad;
+                    inversion.bass = notes[(size_t) k];
+                    c.push_back ({ inversion, k == 1 ? 1.4 : 1.1,
+                                   "with " + pitchClassName (inversion.bass, flatsFor (inversion.bass, key)) + " in the bass", k == 1 ? 0 : 1 });
+                }
+            }
+            for (int d : { 3, 4 })
+            {
+                Chord pedal = key.diatonicChord (d, false);
+                pedal.bass = key.tonic;
+                c.push_back ({ pedal, 1.2, "over the home note in the bass (a pedal)", 1 });
+            }
 
             // Richer versions of the key's chords (only with notes of the key): 9ths and sus chords.
             for (int d = 0; d < 7; ++d)
@@ -309,7 +335,8 @@ namespace gl
                 const auto& last = before.back();
                 if (c == last)
                     continue;
-                if (c.root == last.root)
+                const PitchClass lastBass = last.bass >= 0 ? last.bass : last.root, newBass = c.bass >= 0 ? c.bass : c.root;
+                if (c.root == last.root && newBass == lastBass)
                     score -= 1.0;   // G -> G7 hardly moves
                 if (std::any_of (before.begin(), before.end() - 1, [&] (const Chord& b) { return b.root == c.root; }))
                     score -= 0.4;   // a little variety
@@ -328,7 +355,18 @@ namespace gl
                     default: break;
                 }
 
+                // A slash chord on either side: the bass line counts (C - G/B - Am walks down).
+                if (c.bass >= 0 || last.bass >= 0)
+                {
+                    const int step = wrap12 (newBass - lastBass);
+                    const std::string from = pitchClassName (lastBass, flatsFor (lastBass, key)), to = pitchClassName (newBass, flatsFor (newBass, key));
+                    if (step == 1 || step == 2)        parts.push_back ({ 1.8, "the bass walks up from " + from + " to " + to });
+                    else if (step == 10 || step == 11) parts.push_back ({ 1.8, "the bass walks down from " + from + " to " + to });
+                    else if (step == 0)                parts.push_back ({ 0.8, "the same bass note " + from + " (a pedal)" });
+                }
+
                 if (const int shared = commonNotes (c, last); shared >= 2)
+
                     parts.push_back ({ 0.35 * std::min (shared, 3), "keeps " + std::to_string (shared) + " notes of " + from + " (smooth)" });
                 else if (shared == 1)
                     score += 0.35;

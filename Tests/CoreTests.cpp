@@ -427,11 +427,50 @@ static void testChordTypes()
         const auto named = nameChord (notes);
         const std::string token = named.empty() ? "" : chordsForReharm ({ ChordSpan { 0.0, 4.0, named.front().name, {} } });
         const auto back = parseChordSymbol (token);
-        check (back && back->pitchClasses() == c.pitchClasses(),
+        auto sorted = [] (std::vector<PitchClass> v) { std::sort (v.begin(), v.end()); return v; };
+        check (back && sorted (back->pitchClasses()) == sorted (c.pitchClasses()),
                "chord type: played " + c.name() + " (named " + (named.empty() ? "-" : named.front().name) + ") comes back as " + token);
     }
 
+    // Slash chords and other symbols.
     const Key c { 0, false };
+    const auto gOverB
+ = parseChordSymbol ("G/B");
+    check (gOverB && gOverB->root == 7 && gOverB->bass == 11 && gOverB->quality == ChordQuality::Major, "slash chord: G/B");
+    checkEq (gOverB->name(), std::string ("G/B"), "slash chord: name G/B");
+    if (const auto v = findVoicings (*gOverB, guitar, VoicingOptions {}, 1); ! v.empty())
+        checkEq (pitchClassOf (v.front().notes (guitar).front()), 11, "slash chord: B is the lowest note of G/B");
+    else
+        check (false, "slash chord: G/B has a shape");
+    const auto sixNine = parseChordSymbol ("C6/9");
+    check (sixNine && sixNine->quality == ChordQuality::SixNine && sixNine->bass < 0, "slash chord: C6/9 is not a slash chord");
+    const auto amOverG = parseChordSymbol ("Am7/G");
+    check (amOverG && amOverG->quality == ChordQuality::Minor7 && amOverG->bass == 7, "slash chord: Am7/G");
+    check (! parseChordSymbol ("C/H"), "slash chord: C/H is not a chord");
+
+    const auto sharp11 = parseChordSymbol ("C7#11");
+    check (sharp11 && sharp11->quality == ChordQuality::Dominant7 && sharp11->name() == "C7#11", "other symbol: C7#11 (a dominant 7th for the rules)");
+    check (sharp11 && std::find (sharp11->pitchClasses().begin(), sharp11->pitchClasses().end(), 6) != sharp11->pitchClasses().end(),
+           "other symbol: C7#11 has F#");
+    for (const char* symbol : { "C7#11", "Ebmaj7#11", "G7alt", "Cmaj13", "Am7b9", "F7b5", "C5", "Bbm(add11)" })
+    {
+        const auto chord = parseChordSymbol (symbol);
+        VoicingOptions any;
+        any.rootInBass = false;
+        check (chord && chord->name (true).find (symbol + 1) != std::string::npos, std::string ("other symbol: ") + symbol + " reads back");
+        check (chord && ! findVoicings (*chord, guitar, any, 1).empty(), std::string ("other symbol: ") + symbol + " has a shape");
+    }
+
+    checkEq (romanLabel (*gOverB, c), std::string ("V/B"), "slash chord: V/B in C");
+    checkEq ((int) parseProgression ("C G/B Am C/G F", c).size(), 5, "slash chord: a walking bass progression reads");
+    checkEq (chordsForReharm ({ ChordSpan { 0.0, 4.0, "C/E", {} }, ChordSpan { 4.0, 8.0, "Cmaj7#11", {} } }), std::string ("C/E Cmaj7#11"),
+             "slash chord: kept for the Reharm Lab");
+    const auto walk = nextChordIdeas (parseProgression ("C G/B", c), c);
+    check (std::any_of (walk.begin(), walk.end(), [] (const ChordIdea& i)
+           { return i.chord == Chord { 9, ChordQuality::Minor } && i.reason.find ("walks down") != std::string::npos; }),
+           "slash chord: after C G/B, Am walks the bass down");
+    check (std::any_of (walk.begin(), walk.end(), [] (const ChordIdea& i) { return i.chord.bass >= 0; }), "slash chord: slash ideas exist");
+
     checkEq (parseRomanNumeral ("ii11", c)->quality, ChordQuality::Minor11, "chord type: ii11");
     checkEq (parseRomanNumeral ("V13", c)->quality, ChordQuality::Dominant13, "chord type: V13");
     checkEq (parseRomanNumeral ("I6", c)->quality, ChordQuality::Major6, "chord type: I6");

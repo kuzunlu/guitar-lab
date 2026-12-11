@@ -1,4 +1,5 @@
 #include "Theory/Chord.h"
+#include "Theory/ChordFinder.h"
 
 #include <algorithm>
 #include <cctype>
@@ -137,6 +138,8 @@ namespace gl
     // -----------------------------------------------------------------------
     std::vector<int> Chord::intervals() const
     {
+        if (! custom.empty())
+            return custom;
         switch (quality)
         {
             case ChordQuality::Major:           return { 0, 4, 7 };
@@ -175,7 +178,31 @@ namespace gl
         std::vector<PitchClass> pcs;
         for (int i : intervals())
             pcs.push_back (wrap12 (root + i));
+        if (bass >= 0 && std::find (pcs.begin(), pcs.end(), bass) == pcs.end())
+            pcs.push_back (bass);
         return pcs;
+    }
+
+    ChordQuality nearestQuality (const std::vector<int>& intervals)
+    {
+        auto has = [&] (int i) { return std::find (intervals.begin(), intervals.end(), i) != intervals.end(); };
+        using Q = ChordQuality;
+        if (has (3) && has (6) && has (9))        return Q::Diminished7;
+        if (has (3) && has (6) && has (10))       return Q::HalfDiminished7;
+        if (has (3) && has (6))                   return Q::Diminished;
+        if (has (4) && has (8) && ! has (7))      return has (10) ? Q::Augmented7 : Q::Augmented;
+        if (has (3) && ! has (4))
+            return has (11) ? Q::MinorMajor7 : has (10) ? (has (5) ? Q::Minor11 : has (2) ? Q::Minor9 : Q::Minor7)
+                 : has (9) ? Q::Minor6 : has (2) ? Q::MinorAdd9 : Q::Minor;
+        if (has (4))
+            return has (10) ? (has (3) ? Q::Dominant7Sharp9 : has (1) ? Q::Dominant7b9 : has (9) ? Q::Dominant13
+                               : has (5) ? Q::Dominant11 : has (2) ? Q::Dominant9 : Q::Dominant7)
+                 : has (11) ? (has (2) ? Q::Major9 : Q::Major7)
+                 : has (9)  ? (has (2) ? Q::SixNine : Q::Major6)
+                 : has (2)  ? Q::Add9 : Q::Major;
+        if (has (5))                              return has (10) ? (has (2) ? Q::Dominant11 : Q::Dominant7Sus4) : Q::Sus4;
+        if (has (2))                              return Q::Sus2;
+        return Q::Major;                          // power chord
     }
 
     std::string qualitySuffix (ChordQuality q)
@@ -215,23 +242,55 @@ namespace gl
 
     std::string Chord::name (bool preferFlats) const
     {
-        return pitchClassName (root, preferFlats) + qualitySuffix (quality);
+        return pitchClassName (root, preferFlats) + (custom.empty() ? qualitySuffix (quality) : suffix)
+             + (bass >= 0 ? "/" + pitchClassName (bass, preferFlats) : std::string());
     }
 
     std::optional<Chord> parseChordSymbol (const std::string& text)
     {
+        // Slash chord: the part after the last '/' is a note name ("G/B"; "C6/9" is a 6/9 chord, not a slash chord).
+        if (const auto slash = text.rfind ('/'); slash != std::string::npos && slash > 0)
+            if (const auto bass = parsePitchClass (text.substr (slash + 1)))
+                if (auto chord = parseChordSymbol (text.substr (0, slash)); chord && chord->bass < 0)
+                {
+                    chord->bass = *bass == chord->root ? -1 : *bass;   // "C/C" is just C
+                    return chord;
+                }
+
         size_t pos = 0;
         auto root = readRoot (text, pos);
         if (! root)
             return std::nullopt;
 
         const auto& table = suffixTable();
-        auto it = table.find (text.substr (pos));
-        if (it == table.end())
-            return std::nullopt;
+        if (auto it = table.find (text.substr (pos)); it != table.end())
+            return Chord { wrap12 (*root), it->second };
 
-        return Chord { wrap12 (*root), it->second };
+        // Any other symbol the chord finder reads ("C7#11", "Ebmaj7#11", "G7alt"): its own notes, and the nearest type
+        // for the rules. Notes a guitarist may leave out (ParsedChord::optional) are left out, so it stays playable.
+        const auto parsed = parseChordName (text);
+        if (! parsed || parsed->bass >= 0 || parsed->root != wrap12 (*root))
+            return std::nullopt;
+        std::vector<int> notes;
+        for (int i : parsed->intervals)
+            if (std::find (parsed->optional.begin(), parsed->optional.end(), i) == parsed->optional.end())
+                notes.push_back (i);
+        if (notes.size() < 2)
+            notes = parsed->intervals;
+
+        Chord c { wrap12 (*root), nearestQuality (parsed->intervals) };
+        std::vector<int> mine = c.intervals(), theirs = notes;
+        for (auto& i : mine) i = wrap12 (i);
+        std::sort (mine.begin(), mine.end());
+        std::sort (theirs.begin(), theirs.end());
+        if (mine != theirs)
+        {
+            c.custom = notes;
+            c.suffix = text.substr (pos);
+        }
+        return c;
     }
+
 
     // -----------------------------------------------------------------------
     std::string Key::name() const
@@ -415,7 +474,10 @@ namespace gl
 
             default:                            suffix = qualitySuffix (chord.quality); break;
         }
+        if (! chord.custom.empty())   // the symbol as written ("V7#11"; a minor one without its "m": "ii7b9")
+            suffix = isMinorFamily (chord.quality) && chord.suffix.rfind ("m", 0) == 0 && chord.suffix.rfind ("maj", 0) != 0
+                         ? chord.suffix.substr (1) : chord.suffix;
 
-        return prefix + numeral + suffix;
+        return prefix + numeral + suffix + (chord.bass >= 0 ? "/" + pitchClassName (chord.bass, key.prefersFlats()) : std::string());
     }
 }

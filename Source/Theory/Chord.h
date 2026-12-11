@@ -20,21 +20,31 @@ namespace gl
     struct Chord
     {
         PitchClass   root = 0;
-        ChordQuality quality = ChordQuality::Major;
+        ChordQuality quality = ChordQuality::Major;    // for other symbols: the nearest type (the rules use it)
+        PitchClass   bass = -1;                        // slash chord: this note is the lowest ("G/B"); -1 = none
+        std::vector<int> custom;                       // other symbols ("7#11", "maj7#11", "alt"): their intervals
+        std::string  suffix;                           // ... and their suffix as written; both empty = the quality's
 
-        // Intervals above the root, in semitones (root = 0 is included).
+        // Intervals above the root, in semitones (root = 0 is included). Without the slash bass.
         std::vector<int> intervals() const;
+        // The notes, root first; a slash bass that is not a chord note comes last.
         std::vector<PitchClass> pitchClasses() const;
 
-        // "Cmaj7", "F#m7b5", "Bb7" ...
+        // "Cmaj7", "F#m7b5", "Bb7", "G/B", "C7#11" ...
         std::string name (bool preferFlats = false) const;
+        // The same chord without its slash bass.
+        Chord withoutBass() const { auto c = *this; c.bass = -1; return c; }
 
         bool operator== (const Chord&) const = default;
     };
 
     std::string qualitySuffix (ChordQuality q);
 
-    // Parses a chord symbol like "C", "Am7", "F#m7b5", "Bbmaj7", "G7b9", "Edim7", "Dsus4".
+    // The nearest of the types above for intervals mod 12 (0 = root; 2 = 9th, 5 = 11th / 4th, 9 = 6th / 13th).
+    ChordQuality nearestQuality (const std::vector<int>& intervalsMod12);
+
+    // Parses a chord symbol like "C", "Am7", "F#m7b5", "Bbmaj7", "G7b9", "Edim7", "Dsus4", a slash chord ("G/B",
+    // "Am7/G") or any other symbol the chord finder reads ("C7#11", "Ebmaj7#11", "G7alt": custom intervals).
     std::optional<Chord> parseChordSymbol (const std::string& text);
 
     // A key: tonic + major or minor (natural minor for diatonic chords).

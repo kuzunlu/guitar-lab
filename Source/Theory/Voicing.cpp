@@ -213,6 +213,8 @@ namespace gl
         ShapeRequest r;
         r.root = chord.root;
         r.pitchClasses = chord.pitchClasses();
+        r.bass = chord.bass;   // slash chord: its own bass is the lowest note
+
 
         // Required: everything except the 5th (it may be dropped in chords with 4+ notes).
         const PitchClass fifth = wrap12 (chord.root + 7);
