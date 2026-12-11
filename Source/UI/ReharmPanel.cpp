@@ -1,4 +1,6 @@
 #include "UI/ReharmPanel.h"
+#include "Midi/ChordTimeline.h"
+#include "Theory/ChordFinder.h"
 
 #include <cmath>
 
@@ -20,6 +22,29 @@ namespace gl
                 names.add (juce::String (pitchClassName (pc, flats)));
             return names.joinIntoString (" ");
         }
+
+        // The chord these notes make, as the progression box reads it ("Am", "G7"; a power chord counts as major).
+        std::string chordToken (const std::vector<int>& notes, bool flats)
+        {
+            const auto names = nameChord (notes, flats);
+            return names.empty() ? std::string() : chordsForReharm ({ ChordSpan { 0.0, 4.0, names.front().name, {} } });
+        }
+    }
+
+    juce::String spiceTooltip()
+    {
+        return "Spice (for Shuffle)\nHow colourful the chords are that Shuffle brings.\n"
+               "0% = safe: mostly the plain chords of the key, the usual moves (when they run out, a mild colour may come).\n"
+               "100% = bold: borrowed chords, secondary dominants, the tritone sub, 9ths, sus chords and altered dominants "
+               "(7b9, 7#9) come first.\n"
+               "Recommend itself always shows the safest best ideas first; Spice only changes what Shuffle shows.";
+    }
+
+    juce::String scaleText (const ScaleIdea& scale)
+    {
+        juce::StringArray names;
+        for (auto& n : scale.names) names.add (juce::String (n));
+        return juce::String (scale.name) + " (" + names.joinIntoString (" ") + ")";
     }
 
     // =======================================================================
@@ -68,6 +93,18 @@ namespace gl
             const bool narrow = r.getWidth() < 64;
             g.setColour (theme::text);
             g.setFont (juce::FontOptions (narrow ? 13.0f : 18.0f, juce::Font::bold));
+            if (ideaCards)
+            {
+                g.drawText (juce::String (chordNameInKey (tc.chord, key)) + "   " + juce::String (romanInKey (tc.chord, key)),
+                            r.withHeight (r.getHeight() * 0.45f).translated (0, 2), juce::Justification::centred, true);
+                g.setColour (theme::accent.withAlpha (0.9f));
+                g.setFont (juce::FontOptions (11.0f));
+                // "V in D minor: builds tension ...": the card shows the part after the colon.
+                g.drawFittedText (juce::String (tc.reason).fromFirstOccurrenceOf (": ", false, false),
+                                  r.withTrimmedTop (r.getHeight() * 0.45f).reduced (4.0f, 1.0f).toNearestInt(),
+                                  juce::Justification::centredTop, 2, 1.0f);
+                continue;
+            }
             g.drawText (juce::String (tc.chord.name (key.prefersFlats())), r.withHeight (r.getHeight() * 0.5f).translated (0, 4),
                         juce::Justification::centred, true);
 
@@ -160,6 +197,12 @@ namespace gl
         repaint();
     }
 
+    void ChordStrip::mouseDoubleClick (const juce::MouseEvent& e)
+    {
+        if (const int i = cardAt (e.position); i >= 0 && onDoubleClick)
+            onDoubleClick (i);
+    }
+
     juce::String ChordStrip::getTooltip()
     {
         const int i = cardAt (getMouseXYRelative().toFloat());
@@ -172,6 +215,14 @@ namespace gl
                            "Drag the line between two chords to change their lengths.";
 
         const auto& tc = chords[(size_t) i];
+        if (ideaCards)
+        {
+            juce::String tip = juce::String (chordNameInKey (tc.chord, key)) + "\n" + juce::String (tc.reason)
+                             + "\nNotes: " + notesOf (tc.chord, key.prefersFlats());
+            for (const auto& sc : scalesForChord (tc.chord, key))
+                tip << "\nSolo over it: " << scaleText (sc);
+            return tip + "\n\nClick to hear it and see it on the fretboard. Double-click to use it.";
+        }
         juce::String tip = juce::String (tc.chord.name (key.prefersFlats())) + "   (" + juce::String (romanLabel (tc.chord, key))
                          + " in " + juce::String (key.name()) + ")\n"
                          + "Notes: " + notesOf (tc.chord, key.prefersFlats()) + "\n"
@@ -351,6 +402,72 @@ namespace gl
         };
         addAndMakeVisible (applyButton);
 
+        // Entering chords by playing them, and ideas for the next chord
+        hearToggle.setTooltip ("Guitar notes\nOn: play the notes of a chord on your guitar ONE BY ONE; each note is collected (blue "
+                               "rings), like Write mode's Vertical in Play & Write. Then press Add chord.\n"
+                               "Meanwhile the tracker listens like Mono (one note at a time), so a note's overtones are not taken "
+                               "for more notes. A wrong note: click it on the fretboard to take it away.");
+        addAndMakeVisible (hearToggle);
+
+        addChordButton.setTooltip ("Add chord\nAdds the collected notes as a chord to the end of the progression.\n"
+                                   "Collect them by clicking frets (one per string; click a note again to take it away) or, with "
+                                   "Guitar notes on, by playing them one by one on your guitar.\n"
+                                   "The button shows the chord it will add.");
+        addChordButton.onClick = [this] { addChord (chordToAdd()); };
+        addAndMakeVisible (addChordButton);
+
+        removeLastButton.setTooltip ("Remove last\nTakes the last chord off the end of the progression.");
+        removeLastButton.onClick = [this] { removeLastChord(); };
+        addAndMakeVisible (removeLastButton);
+
+        theme::primary (recommendButton);
+        recommendButton.setTooltip ("Recommend\nSuggests chords that could come next after your progression, each with the reason, "
+                                    "and shows the key and the scales that fit.\n"
+                                    "When the progression is chord names (not Roman numerals), the key boxes take the key your chords suggest.\n"
+                                    "The ideas follow the progression as it grows: add one and the ideas for the chord after it appear.");
+        recommendButton.onClick = [this] { ideaRound = 0; recommend(); };
+        addAndMakeVisible (recommendButton);
+
+        shuffleButton.setTooltip ("Shuffle\nDon't like these? Shows other chords that fit too. Press it again for more; "
+                                  "now and then the best ones come back.\nSpice (next to it) sets how colourful they are.");
+
+        shuffleButton.onClick = [this] { ++ideaRound; recommend(); };
+        addAndMakeVisible (shuffleButton);
+
+        useIdeaButton.setTooltip ("Use it\nAdds the idea you clicked to the end of your progression (double-clicking a card does the same).");
+        useIdeaButton.onClick = [this]
+        {
+            if (ideaSelected >= 0 && ideaSelected < (int) ideas.size())
+                addChord (chordNameInKey (ideas[(size_t) ideaSelected].chord, currentKey()));
+        };
+        addAndMakeVisible (useIdeaButton);
+
+        label (spiceLabel, "Spice", spiceTooltip());
+        spice.setRange (0, 100, 1);
+        spice.setValue (25, juce::dontSendNotification);
+        spice.setTextValueSuffix (" %");
+        spice.setTextBoxStyle (juce::Slider::TextBoxRight, false, 50, 20);
+        spice.setTooltip (spiceLabel.getTooltip());
+        spice.onValueChange = [this] { if (ideaRound > 0 && ! ideas.empty()) { makeIdeas(); updateView(); } };
+        addAndMakeVisible (spice);
+
+        ideaStrip.ideaCards = true;
+        ideaStrip.onClick = [this] (int i) { selectIdea (i); };
+        ideaStrip.onDoubleClick = [this] (int i)
+        {
+            if (i < (int) ideas.size())
+                addChord (chordNameInKey (ideas[(size_t) i].chord, currentKey()));
+        };
+        addAndMakeVisible (ideaStrip);
+
+        keyInfo.setFont (juce::FontOptions (13.5f));
+        keyInfo.setJustificationType (juce::Justification::topLeft);
+        keyInfo.setTooltip ("Key and scales\nThe key your chords suggest (with Roman numerals: the key in the key boxes), "
+                            "the scales for soloing over the whole progression, and for each chord the scale that fits it best.");
+        addAndMakeVisible (keyInfo);
+
+        memory.remember (hearToggle, "hearGuitar");
+        memory.remember (spice, "spice");
         memory.remember (amount, "amount");
         memory.remember (span, "stretch");
         memory.remember (area, "area");
@@ -391,6 +508,8 @@ namespace gl
         readOriginal();
         result = original;
         selectedIndex = -1;
+        if (! ideas.empty())
+            makeIdeas();   // the ideas follow the progression
         revoice();
     }
 
@@ -479,6 +598,15 @@ namespace gl
         resultStrip.key = currentKey();
         originalStrip.selected = selectedInResult ? -1 : selectedIndex;
         resultStrip.selected   = selectedInResult ? selectedIndex : -1;
+        ideaStrip.chords = ideas;
+        ideaStrip.key = currentKey();
+        ideaStrip.selected = ideaSelected;
+        ideaStrip.title = ideas.empty() ? "Next chord ideas: press Recommend"
+                                        : "Next chord ideas in " + juce::String (currentKey().name())
+                                          + " - click to hear, double-click to add (Shuffle = other ideas)";
+        shuffleButton.setEnabled (! ideas.empty());
+        useIdeaButton.setEnabled (ideaSelected >= 0);
+        updateKeyInfo();
 
         if (selectedInResult && selectedIndex >= 0 && selectedIndex < (int) voicings.size())
             shownVoicing = voicings[(size_t) selectedIndex];
@@ -496,6 +624,13 @@ namespace gl
     {
         selectedInResult = resultRow;
         selectedIndex = index;
+        if (ideaSelected >= 0)
+        {
+            ideaSelected = ideaStrip.selected = -1;
+            useIdeaButton.setEnabled (false);
+            ideaStrip.repaint();
+            updateKeyInfo();
+        }
         suggestionList.deselectAllRows();
         suggestionList.updateContent();
         updateSuggestionHeader();
@@ -585,11 +720,18 @@ namespace gl
     std::vector<FretboardComponent::Mark> ReharmPanel::marks() const
     {
         std::vector<FretboardComponent::Mark> m;
+        for (auto p : clicked)
+            m.push_back ({ p, theme::chordTone, {}, false });
+
         const auto& chords = selectedInResult ? result : original;
-        if (selectedIndex < 0 || selectedIndex >= (int) chords.size())
+        PitchClass root = 0;
+        if (ideaSelected >= 0 && ideaSelected < (int) ideas.size())
+            root = ideas[(size_t) ideaSelected].chord.root;
+        else if (selectedIndex >= 0 && selectedIndex < (int) chords.size())
+            root = chords[(size_t) selectedIndex].chord.root;
+        else
             return m;
 
-        const auto root = chords[(size_t) selectedIndex].chord.root;
         for (auto p : shownVoicing.positions())
         {
             if (! proc.instrument.isValid (p)) continue;
@@ -603,10 +745,11 @@ namespace gl
     {
         std::map<PitchClass, juce::Colour> layer;
         const auto& chords = selectedInResult ? result : original;
-        if (selectedIndex < 0 || selectedIndex >= (int) chords.size())
+        const bool idea = ideaSelected >= 0 && ideaSelected < (int) ideas.size();
+        if (! idea && (selectedIndex < 0 || selectedIndex >= (int) chords.size()))
             return layer;
 
-        const auto& c = chords[(size_t) selectedIndex].chord;
+        const auto& c = idea ? ideas[(size_t) ideaSelected].chord : chords[(size_t) selectedIndex].chord;
         for (auto pc : c.pitchClasses())
             layer[pc] = pc == c.root ? theme::root : theme::chordTone;
         return layer;
@@ -614,6 +757,16 @@ namespace gl
 
     void ReharmPanel::fretPressed (FretPos pos)
     {
+        // Collect the note for "Add chord" (one per string; the same note again takes it away).
+        if (auto same = std::find (clicked.begin(), clicked.end(), pos); same != clicked.end())
+            clicked.erase (same);
+        else
+        {
+            clicked.erase (std::remove_if (clicked.begin(), clicked.end(), [&] (FretPos p) { return p.string == pos.string; }), clicked.end());
+            clicked.push_back (pos);
+        }
+        updateAddButton();
+
         proc.liveNoteOn (pos.string, pos.fret);
         liveString = pos.string;
     }
@@ -622,6 +775,200 @@ namespace gl
     {
         proc.liveNoteOff (liveString);
         liveString = -1;
+    }
+
+    // -----------------------------------------------------------------------
+    // Chords entered by playing, ideas for the next chord
+    // -----------------------------------------------------------------------
+    void ReharmPanel::guitarNote (int string, int fret, int movedFrom)
+    {
+        if (! hearToggle.getToggleState() || ! proc.instrument.isValid ({ string, fret }))
+            return;
+
+        const int pitch = proc.instrument.noteAt ({ string, fret });
+        auto pitchOf = [this] (FretPos p) { return proc.instrument.noteAt (p); };
+        // The tracker moved this note from another string: the same note, not a second one.
+        if (movedFrom >= 0)
+            clicked.erase (std::remove_if (clicked.begin(), clicked.end(), [&] (FretPos p) { return p.string == movedFrom && pitchOf (p) == pitch; }),
+                           clicked.end());
+        // The same note again (picked twice): nothing new.
+        if (std::any_of (clicked.begin(), clicked.end(), [&] (FretPos p) { return pitchOf (p) == pitch; }))
+            return;
+
+        // The tracker only guesses the string: when it is taken, the same pitch on a free string (nearest fret),
+        // like Write mode's Vertical. No free string: the new note replaces the one on that string.
+        auto taken = [&] (int s) { return std::any_of (clicked.begin(), clicked.end(), [&] (FretPos p) { return p.string == s; }); };
+        FretPos spot { string, fret };
+        if (taken (string))
+        {
+            int nearest = 1000;
+            for (auto p : proc.instrument.positionsOf (pitch))
+                if (! taken (p.string) && std::abs (p.fret - fret) < nearest)
+                {
+                    spot = p;
+                    nearest = std::abs (p.fret - fret);
+                }
+        }
+        clicked.erase (std::remove_if (clicked.begin(), clicked.end(), [&] (FretPos p) { return p.string == spot.string; }), clicked.end());
+        clicked.push_back (spot);
+
+        updateAddButton();
+        if (onDisplayChanged) onDisplayChanged();
+    }
+
+    std::string ReharmPanel::chordToAdd() const
+    {
+        std::vector<int> notes;
+        for (auto p : clicked)
+            if (proc.instrument.isValid (p))
+                notes.push_back (proc.instrument.noteAt (p));
+        return chordToken (notes, currentKey().prefersFlats());
+    }
+
+    void ReharmPanel::updateAddButton()
+    {
+        const auto chord = chordToAdd();
+        addChordButton.setButtonText (chord.empty() ? juce::String ("Add chord") : "Add chord: " + juce::String (chord));
+    }
+
+    void ReharmPanel::addChord (const std::string& chord)
+    {
+        if (chord.empty())
+            return;
+        const auto text = input.getText().trim();
+        input.setText (text + (text.isEmpty() ? "" : " ") + juce::String (chord), juce::dontSendNotification);
+        clicked.clear();
+        updateAddButton();
+        parseInput();
+        if (! ideas.empty())
+        {
+            ideaRound = 0;
+            recommend();
+        }
+    }
+
+    void ReharmPanel::removeLastChord()
+    {
+        if (original.empty())
+            return;
+        auto rest = original;
+        rest.pop_back();
+        input.setText (progressionToText (rest, currentKey().prefersFlats()), juce::dontSendNotification);
+        parseInput();
+        if (! ideas.empty())
+        {
+            ideaRound = 0;
+            recommend();
+        }
+    }
+
+    bool ReharmPanel::typedNumerals() const
+    {
+        // Roman numerals start with I, V, i or v, maybe after b or # ("bVII"); chord names with a letter A-G.
+        auto numeral = [] (char c) { return c == 'I' || c == 'V' || c == 'i' || c == 'v'; };
+        return std::any_of (original.begin(), original.end(), [&] (const TimedChord& tc)
+        {
+            const auto& t = tc.text;
+            return ! t.empty() && (numeral (t[0]) || ((t[0] == 'b' || t[0] == '#') && t.size() > 1 && numeral (t[1])));
+        });
+    }
+
+    void ReharmPanel::followKey()
+    {
+        if (original.empty() || typedNumerals())
+            return;
+        std::vector<Chord> chords;
+        for (auto& tc : original) chords.push_back (tc.chord);
+        const auto key = guessKeys (chords).front().key;
+        if (key.tonic == currentKey().tonic && key.minor == currentKey().minor)
+            return;
+        keyRoot.setSelectedId (key.tonic + 1, juce::dontSendNotification);
+        keyMode.setSelectedId (key.minor ? 2 : 1, juce::dontSendNotification);
+        readOriginal();   // keeps the key; chord names read the same in any key
+    }
+
+    void ReharmPanel::recommend()
+    {
+        followKey();
+        makeIdeas();
+        updateView();
+    }
+
+    void ReharmPanel::makeIdeas()
+    {
+        std::vector<Chord> chords;
+        for (auto& tc : original) chords.push_back (tc.chord);
+        ideas.clear();
+        for (auto& idea : pickIdeas (nextChordIdeas (chords, currentKey()), 4, ideaRound, spice.getValue() / 100.0))
+            ideas.push_back ({ idea.chord, 4.0, true, idea.reason, {} });
+        ideaSelected = -1;
+    }
+
+    void ReharmPanel::selectIdea (int index)
+    {
+        if (index < 0 || index >= (int) ideas.size())
+            return;
+        selectCard (selectedInResult, -1);   // the cards above lose their selection
+        ideaSelected = ideaStrip.selected = index;
+        useIdeaButton.setEnabled (true);
+        ideaStrip.repaint();
+
+        const auto found = findVoicings (ideas[(size_t) index].chord, proc.instrument, voicingOptions(), 1);
+        shownVoicing = found.empty() ? Voicing{} : found.front();
+        playVoicing (shownVoicing);
+        updateKeyInfo();
+        if (onDisplayChanged) onDisplayChanged();
+    }
+
+    void ReharmPanel::updateKeyInfo()
+    {
+        juce::StringArray lines;
+        std::vector<Chord> chords;
+        for (auto& tc : original) chords.push_back (tc.chord);
+        const Key key = currentKey();
+
+        if (! chords.empty())
+        {
+            juce::String first = "Key: " + juce::String (key.name());
+            if (! typedNumerals())
+            {
+                const auto guesses = guessKeys (chords);
+                const auto& best = guesses.front().key;
+                if (best.tonic == key.tonic && best.minor == key.minor)
+                    first << " (from your chords" << (guesses[1].score >= guesses[0].score - 1.0 ? ", or " + juce::String (guesses[1].key.name()) : juce::String())
+                          << ")";
+                else
+                    first << " (your chords suggest " << juce::String (best.name()) << ": press Recommend to use it)";
+            }
+            const auto keyScales = scalesForKey (key);
+            first << ".   Solo over all of it: " << scaleText (keyScales[0]) << " or " << scaleText (keyScales[1]);
+            lines.add (first);
+
+            auto scaleLine = [&] (const juce::String& prefix, const Chord& c)
+            {
+                const auto scales = scalesForChord (c, key);
+                if (scales.empty()) return;
+                lines.add (prefix + juce::String (chordNameInKey (c, key)) + ":  " + scaleText (scales[0]) + "  - " + juce::String (scales[0].why)
+                           + (scales.size() > 1 ? "   (or " + juce::String (scales[1].name) + ")" : juce::String()));
+            };
+            std::vector<Chord> done;
+            for (auto& c : chords)
+                if (std::find (done.begin(), done.end(), c) == done.end() && done.size() < 8)
+                {
+                    done.push_back (c);
+                    scaleLine ({}, c);
+                }
+            if (ideaSelected >= 0 && ideaSelected < (int) ideas.size())
+                scaleLine ("Idea ", ideas[(size_t) ideaSelected].chord);
+        }
+
+        keyInfo.setText (lines.joinIntoString ("\n"), juce::dontSendNotification);
+        if (lines.size() != keyInfoLines)
+        {
+            keyInfoLines = lines.size();
+            resized();
+            if (onHeightChanged) onHeightChanged();
+        }
     }
 
     void ReharmPanel::refresh()
@@ -748,7 +1095,8 @@ namespace gl
         // Same rows as resized(): margin, three rows of controls, the two chord rows, the list header, then every
         // suggestion (at least a few rows, so the empty list still looks like a list).
         const int rows = std::max (6, getNumRows());
-        return 6 + 30 + 26 + 30 + kStripsHeight + 4 + 24 + rows * suggestionList.getRowHeight() + 4 + 6;
+        return 6 + 30 + 26 + 30 + 30 + kStripsHeight + 4 + kIdeasHeight + 4 + keyInfoLines * 17 + 4 + 4
+             + 24 + rows * suggestionList.getRowHeight() + 4 + 6;
     }
 
     // -----------------------------------------------------------------------
@@ -788,9 +1136,24 @@ namespace gl
         put (c, nextVoicingButton, 100);
         put (c, sendButton, 120);
 
+        auto d = row();
+        put (d, hearToggle, 104);
+        put (d, addChordButton, 150);
+        put (d, removeLastButton, 96);
+        d.removeFromLeft (20);
+        put (d, recommendButton, 110);
+        put (d, shuffleButton, 76);
+        put (d, useIdeaButton, 70);
+        put (d, spiceLabel, 44);
+        put (d, spice, 170);
+
         auto strips = r.removeFromTop (kStripsHeight);
         originalStrip.setBounds (strips.removeFromTop (strips.getHeight() / 2));
         resultStrip.setBounds (strips);
+        r.removeFromTop (4);
+        ideaStrip.setBounds (r.removeFromTop (kIdeasHeight));
+        r.removeFromTop (4);
+        keyInfo.setBounds (r.removeFromTop (keyInfoLines * 17 + 4));
         r.removeFromTop (4);
 
         auto listHeader = row (20);

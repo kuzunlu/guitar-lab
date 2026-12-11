@@ -37,8 +37,9 @@ GuitarLabEditor::GuitarLabEditor (GuitarLabProcessor& p)
         "Chord Shapes\nType or pick any chord (Cmaj7, F#m7b5, G7#9, D/F#...) and see every way to play it on your guitar "
         "and tuning, as chord diagrams. Click one to hear it and see it on the fretboard.");
     tabs.getTabbedButtonBar().getTabButton (ReharmTab)->setTooltip (
-        "Reharm Lab\nType a progression (like I V vi IV) and get tritone subs, borrowed chords, passing diminished chords "
-        "and more, with voicings you can actually play.");
+        "Reharm Lab\nType a progression (like I V vi IV), or play it on the guitar or the fretboard, and get tritone subs, "
+        "borrowed chords, passing diminished chords and more, with voicings you can actually play. "
+        "Recommend suggests the next chord, the key and the scales that fit.");
     tabs.getTabbedButtonBar().getTabButton (TrainerTab)->setTooltip (
         "Trainer\nQuizzes on note names, finding notes, arpeggios and intervals. Focus on any strings and frets "
         "(like only the 4th string, or past the 12th fret). It learns your weak spots.");
@@ -134,6 +135,7 @@ GuitarLabEditor::GuitarLabEditor (GuitarLabProcessor& p)
     trackerPanel.onTrackedNote    = [this] (int string, int fret, double seconds, int movedFrom)
     {
         if (currentTab() == PlayTab) phrasePanel.guitarNote (string, fret, seconds, movedFrom); // only writes what you see
+        if (currentTab() == ReharmTab) reharmPanel.guitarNote (string, fret, movedFrom);
     };
 
     proc.onStateLoaded = [this] { reloadAll(); };
@@ -303,6 +305,14 @@ void GuitarLabEditor::timerCallback()
     }
     if (currentTab() == TrainerTab)
         trainerPanel.heard (sounding); // "Ear: play it back" listens to the guitar
+    // Write mode (Play & Write) and Guitar notes (Reharm Lab): the notes come one at a time, so Poly listens like Mono
+    // meanwhile (Mono does not take a note's overtones for more notes). Back to Poly as soon as this ends.
+    const bool oneAtATime = phrasePanel.wantsOneAtATime() || reharmPanel.wantsOneAtATime();
+    if (oneAtATime != proc.stepInputMono.load())
+    {
+        proc.stepInputMono = oneAtATime;
+        proc.rebuildTracker();
+    }
     phrasePanel.timerTick();
     trackerPanel.timerTick(); // always: the frame queue must be emptied even when the tab is hidden
 }
@@ -357,7 +367,7 @@ int GuitarLabEditor::panelHeight (int width)
         case ShapesTab:  return shapesPanel.heightFor (width);
         case ReharmTab:  return reharmPanel.heightFor (width);
         case TrackerTab: return 430;
-        case PlayTab:    return 400;
+        case PlayTab:    return 480;
         case TrainerTab: return 330;
         default:         return 400;
     }

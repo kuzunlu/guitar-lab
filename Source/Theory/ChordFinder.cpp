@@ -396,7 +396,7 @@ namespace gl
             const char c = rest[k];
             if (c == '(' || c == ')' || c == ',') { ++k; continue; }
 
-            if (take ("maj") || take ("Maj") || take ("MAJ") || take ("ma") || take ("\xCE\x94") || take ("^")
+            if (take ("maj") || take ("Maj") || take ("MAJ") || (rest.compare (k, 4, "madd") != 0 && take ("ma")) || take ("\xCE\x94") || take ("^")
                 || (rest[k] == 'M' && (++k, true)))
             {
                 majorSeventh = true;

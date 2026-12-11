@@ -557,6 +557,41 @@ namespace gl
         };
         addAndMakeVisible (toReharmButton);
 
+        theme::primary (recommendButton);
+        recommendButton.setTooltip ("Recommend\nSuggests chords that could come next at the cursor, from the chords written before it "
+                                    "(the gold names under the bar numbers), each with the reason. The key they suggest and the scales "
+                                    "for soloing show below the tab.\n"
+                                    "Write a chord with Shift + click and Add chord, or in Write mode with Vertical (also from the guitar).");
+        recommendButton.onClick = [this] { ideaRound = 0; recommend(); };
+        addAndMakeVisible (recommendButton);
+
+        shuffleButton.setTooltip ("Shuffle\nDon't like these? Shows other chords that fit too. Press it again for more; "
+                                  "now and then the best ones come back.\nSpice (next to it) sets how colourful they are.");
+
+        shuffleButton.onClick = [this] { ++ideaRound; recommend(); };
+        addAndMakeVisible (shuffleButton);
+
+        spiceLabel.setText ("Spice", juce::dontSendNotification);
+        spiceLabel.setTooltip (spiceTooltip());
+        addAndMakeVisible (spiceLabel);
+        spice.setRange (0, 100, 1);
+        spice.setValue (25, juce::dontSendNotification);
+        spice.setTextValueSuffix (" %");
+        spice.setTextBoxStyle (juce::Slider::TextBoxRight, false, 44, 20);
+        spice.setTooltip (spiceTooltip());
+        spice.onValueChange = [this] { if (ideaRound > 0 && ! ideas.empty()) recommend(); };
+        addAndMakeVisible (spice);
+        memory.remember (spice, "spice");
+
+        ideaStrip.ideaCards = true;
+        ideaStrip.onClick = [this] (int i) { selectIdea (i); };
+        ideaStrip.onDoubleClick = [this] (int i) { writeIdea (i); };
+        ideaStrip.chords = ideas;
+        ideaStrip.key = ideaKey;
+        ideaStrip.title = ideas.empty() ? "Next chord ideas: press Recommend"
+                                        : "Next chord ideas in " + juce::String (ideaKey.name()) + "  -  click to hear, double-click to write it at the cursor";
+        addAndMakeVisible (ideaStrip);
+
         statusLabel.setColour (juce::Label::textColourId, theme::textDim);
         addAndMakeVisible (statusLabel);
 
@@ -978,7 +1013,10 @@ namespace gl
         {
             tab.cursor += stepBeats();
             if (tab.cursor >= proc.phrase.lengthBeats - 1e-9)
-                tab.cursor = 0.0;
+            {
+                if (proc.phrase.lengthBeats < 512 * 4.0) proc.phrase.lengthBeats += 4.0;   // past the end: one more bar
+                else tab.cursor = 0.0;
+            }
         }
         commit();
     }
@@ -987,7 +1025,11 @@ namespace gl
     {
         tab.cursor += stepBeats();
         if (tab.cursor >= proc.phrase.lengthBeats - 1e-9)
-            tab.cursor = 0.0;
+        {
+            if (proc.phrase.lengthBeats < 512 * 4.0) proc.phrase.lengthBeats += 4.0;   // past the end: one more bar
+            else tab.cursor = 0.0;
+            proc.phraseChanged();
+        }
         refresh();
     }
 
@@ -1063,10 +1105,107 @@ namespace gl
 
         tab.cursor += stepBeats();
         if (tab.cursor >= proc.phrase.lengthBeats - 1e-9)
-            tab.cursor = 0.0;
+        {
+            if (proc.phrase.lengthBeats < 512 * 4.0) proc.phrase.lengthBeats += 4.0;   // past the end: one more bar
+            else tab.cursor = 0.0;
+        }
 
         chordBuilder.clear();
         commit();
+    }
+
+    // -----------------------------------------------------------------------
+    void PhrasePanel::recommend()
+    {
+        // The chords before the cursor (all of them when the cursor is at the start).
+        std::vector<ChordSpan> before;
+        for (const auto& s : tab.chords)
+            if (s.start < tab.cursor - 1.0e-9 || tab.cursor <= 1.0e-9)
+                before.push_back (s);
+        std::vector<Chord> chords;
+        for (const auto& tc : parseTimedProgression (chordsForReharm (before), Key {}))
+            chords.push_back (tc.chord);
+
+        ideas.clear();
+        if (chords.empty())
+        {
+            ideaStrip.chords.clear();
+            ideaStrip.title = "Next chord ideas: press Recommend";
+            ideaStrip.repaint();
+            statusLabel.setText ("Write a chord or two first (Shift + click and Add chord, or Write mode with Vertical), "
+                                 "then press Recommend.", juce::dontSendNotification);
+            return;
+        }
+
+        const auto keys = guessKeys (chords);
+        ideaKey = keys.front().key;
+        for (auto& idea : pickIdeas (nextChordIdeas (chords, ideaKey), 4, ideaRound, spice.getValue() / 100.0))
+            ideas.push_back ({ idea.chord, 4.0, true, idea.reason, {} });
+
+        ideaStrip.chords = ideas;
+        ideaStrip.key = ideaKey;
+        ideaStrip.selected = -1;
+        ideaKeyText = "key " + juce::String (ideaKey.name())
+                    + (keys[1].score >= keys[0].score - 1.0 ? " (or " + juce::String (keys[1].key.name()) + ")" : juce::String())
+                    + ", solo with " + scaleText (scalesForKey (ideaKey).back());
+        ideaStrip.title = "After " + juce::String (chordNameInKey (chords.back(), ideaKey)) + ":  " + ideaKeyText
+                        + "  -  click to hear, double-click to write it at the cursor";
+        ideaStrip.repaint();
+    }
+
+    void PhrasePanel::selectIdea (int index)
+    {
+        if (index < 0 || index >= (int) ideas.size())
+            return;
+        ideaStrip.selected = index;
+        ideaStrip.repaint();
+
+        // A shape near the chord before the cursor.
+        int area = 3;
+        for (const auto& n : proc.phrase.notes)
+            if (n.start < tab.cursor - 1.0e-9 && n.fret > 0)
+                area = n.fret;   // notes are sorted by start: this ends with the last one before the cursor
+        VoicingOptions near;
+        near.minFret = std::max (0, area - 3);
+        near.maxFret = std::min (kNumFrets, area + 7);
+        const auto& chord = ideas[(size_t) index].chord;
+        auto found = findVoicings (chord, proc.instrument, near, 1);
+        if (found.empty())
+            found = findVoicings (chord, proc.instrument, VoicingOptions {}, 1);
+        if (found.empty())
+            return;
+
+        chordBuilder = found.front().positions();
+        board.setMarks (marks());
+
+        // Hear it.
+        proc.allLiveNotesOff();
+        for (auto p : chordBuilder)
+            proc.liveNoteOn (p.string, p.fret);
+        const int token = ++ideaToken;
+        juce::Component::SafePointer<PhrasePanel> safe (this);
+        const int strings = proc.instrument.numStrings();
+        juce::Timer::callAfterDelay (1400, [safe, token, strings]
+        {
+            if (safe == nullptr || safe->ideaToken != token) return;
+            for (int s = 0; s < strings; ++s)
+                safe->proc.liveNoteOff (s);
+        });
+
+        juce::String title = juce::String (chordNameInKey (chord, ideaKey)) + ":  ";
+        if (const auto scales = scalesForChord (chord, ideaKey); ! scales.empty())
+            title << "solo over it with " << scaleText (scales.front()) << "  -  ";
+        ideaStrip.title = title + ideaKeyText + "  -  double-click to write it at the cursor";
+    }
+
+    void PhrasePanel::writeIdea (int index)
+    {
+        selectIdea (index);
+        if (chordBuilder.empty())
+            return;
+        addChordFromBuilder();
+        ideaRound = 0;
+        recommend();   // ideas for the chord after it
     }
 
     // -----------------------------------------------------------------------
@@ -1141,17 +1280,13 @@ namespace gl
         board.setMarks (marks());
     }
 
+    bool PhrasePanel::wantsOneAtATime() const
+    {
+        return isShowing() && writeToggle.getToggleState() && ! proc.recordingGuitar.load();
+    }
+
     void PhrasePanel::timerTick()
     {
-        // Write mode: the notes come one at a time, so Poly listens like Mono meanwhile (Mono does not take a note's
-        // overtones for more notes). Back to Poly as soon as this ends.
-        const bool oneAtATime = isShowing() && writeToggle.getToggleState() && ! proc.recordingGuitar.load();
-        if (oneAtATime != proc.stepInputMono.load())
-        {
-            proc.stepInputMono = oneAtATime;
-            proc.rebuildTracker();
-        }
-
         playButton.setButtonText (proc.isInternalPlaying() ? "Stop" : "Play");
 
         if (proc.isCountingIn())
@@ -1544,6 +1679,21 @@ namespace gl
         put (d, copyButton, 50);       put (d, cutButton, 44);         put (d, pasteButton, 52);
         put (d, earlierButton, 28);    put (d, laterButton, 28);       put (d, pitchUpButton, 32); put (d, pitchDownButton, 32);
         statusLabel.setBounds (d);
+
+        auto e = r.removeFromTop (kIdeasHeight);
+        r.removeFromTop (4);
+        auto buttons = e.removeFromLeft (190).withTrimmedTop (18);
+        auto top = buttons.removeFromTop (24);
+        recommendButton.setBounds (top.removeFromLeft (100));
+        top.removeFromLeft (4);
+        shuffleButton.setBounds (top);
+        buttons.removeFromTop (4);
+        auto bottom = buttons.removeFromTop (24);
+        spiceLabel.setBounds (bottom.removeFromLeft (40));
+        spice.setBounds (bottom);
+
+        e.removeFromLeft (4);
+        ideaStrip.setBounds (e);
 
         tabViewport.setBounds (r);
         refresh();

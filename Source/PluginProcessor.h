@@ -116,6 +116,9 @@ public:
         bool reharmSelectedInResult = true;
         int  reharmSelected = -1;
         unsigned reharmSeed = 1;
+        std::vector<gl::TimedChord> reharmIdeas;  // "Recommend": ideas for the next chord
+        unsigned reharmIdeaRound = 0;
+        int reharmIdeaSelected = -1;
 
         // Trainer
         std::optional<gl::Question> question;
@@ -152,6 +155,9 @@ public:
         float phraseZoom = 1.0f;
         bool phraseAutoFit = true;
         int phraseViewX = 0;
+        std::vector<gl::TimedChord> phraseIdeas;  // "Recommend": ideas for the chord at the cursor
+        unsigned phraseIdeaRound = 0;
+        gl::Key phraseIdeaKey;
     } work;
     int  reharmKeyTonic = 0;
     bool reharmKeyMinor = false;

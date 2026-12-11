@@ -12,7 +12,9 @@ namespace gl
     {
         Major, Minor, Diminished, Augmented,
         Major7, Minor7, Dominant7, HalfDiminished7, Diminished7,
-        Sus2, Sus4, Dominant9, Minor9, Major9, Dominant7b9, Dominant7Sharp9
+        Sus2, Sus4, Dominant9, Minor9, Major9, Dominant7b9, Dominant7Sharp9,
+        // Added later (keep the order: new types only at the end)
+        Major6, Minor6, Add9, MinorAdd9, SixNine, Dominant11, Dominant13, Dominant7Sus4, MinorMajor7, Augmented7, Minor11
     };
 
     struct Chord

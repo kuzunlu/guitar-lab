@@ -5,6 +5,7 @@
 #include "Midi/TabExport.h"
 #include "PluginProcessor.h"
 #include "UI/FretboardComponent.h"
+#include "UI/ReharmPanel.h"
 #include "UI/Theme.h"
 #include "UI/UiMemory.h"
 
@@ -91,6 +92,7 @@ namespace gl
         void restoreUi();          // after a project was loaded: the controls come back
         std::function<void (const juce::String&)> onSendChords; // "To Reharm Lab": the chords as a progression
         void timerTick();          // called by the editor ~30 times a second
+        bool wantsOneAtATime() const; // Write mode: the tracker listens like Mono (the editor switches it)
 
         void resized() override;
         void paint (juce::Graphics&) override;
@@ -123,6 +125,11 @@ namespace gl
         void selectAll();
         void selectMatching (const std::vector<NoteEvent>& notes);
         std::vector<int> selectedIndices() const;
+
+        // Ideas for the next chord (from the chords written before the cursor)
+        void recommend();
+        void selectIdea (int index);    // into the chord builder (blue rings) and heard
+        void writeIdea (int index);     // written at the cursor, then the ideas for the chord after it
 
         void setZoom (float factor);    // 0 = fit the whole phrase
         void updateLoopButton();
@@ -165,6 +172,17 @@ namespace gl
         bool  playbackForRecording = false; // Play was started by the count-in: stop it with the recording
         DragMidiArea dragArea;
         juce::TextButton toReharmButton { "To Reharm Lab" };
+        juce::TextButton recommendButton { "Recommend" }, shuffleButton { "Shuffle" };
+        ChordStrip ideaStrip;
+        juce::Label spiceLabel;
+        juce::Slider spice;                 // 0..100 %: how colourful Shuffle's chords are
+
+        static constexpr int kIdeasHeight = 74;
+        std::vector<TimedChord>& ideas = proc.work.phraseIdeas;
+        unsigned& ideaRound = proc.work.phraseIdeaRound;
+        Key& ideaKey = proc.work.phraseIdeaKey;
+        juce::String ideaKeyText;           // "key F major (or D minor), solo with F major pentatonic (F G A C D)"
+        int ideaToken = 0;                  // the idea heard last (its notes stop after a while)
 
         // Recording the real guitar (tracked notes) into the phrase
         juce::TextButton recordButton { "Record guitar" };

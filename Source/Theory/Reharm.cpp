@@ -12,12 +12,16 @@ namespace gl
         bool isDominantQuality (ChordQuality q)
         {
             return q == ChordQuality::Dominant7 || q == ChordQuality::Dominant9
-                || q == ChordQuality::Dominant7b9 || q == ChordQuality::Dominant7Sharp9;
+                || q == ChordQuality::Dominant7b9 || q == ChordQuality::Dominant7Sharp9
+                || q == ChordQuality::Dominant11 || q == ChordQuality::Dominant13
+                || q == ChordQuality::Dominant7Sus4 || q == ChordQuality::Augmented7;
         }
 
         bool isMinorQuality (ChordQuality q)
         {
-            return q == ChordQuality::Minor || q == ChordQuality::Minor7 || q == ChordQuality::Minor9;
+            return q == ChordQuality::Minor || q == ChordQuality::Minor7 || q == ChordQuality::Minor9
+                || q == ChordQuality::Minor6 || q == ChordQuality::MinorAdd9 || q == ChordQuality::MinorMajor7
+                || q == ChordQuality::Minor11;
         }
 
         bool isDiminishedQuality (ChordQuality q)
@@ -28,7 +32,10 @@ namespace gl
         bool hasSeventh (ChordQuality q)
         {
             return q != ChordQuality::Major && q != ChordQuality::Minor && q != ChordQuality::Diminished
-                && q != ChordQuality::Augmented && q != ChordQuality::Sus2 && q != ChordQuality::Sus4;
+                && q != ChordQuality::Augmented && q != ChordQuality::Sus2 && q != ChordQuality::Sus4
+                && q != ChordQuality::Major6 && q != ChordQuality::Minor6 && q != ChordQuality::Add9
+                && q != ChordQuality::MinorAdd9 && q != ChordQuality::SixNine;
+
         }
 
         // A chord "acts as a dominant" when it is a 7th chord, the major V of the key,
@@ -362,14 +369,24 @@ namespace gl
                 {
                     case ChordQuality::Major:
                         if (actsAsDominant (c, next, key))  { ext.push_back ({ c.root, ChordQuality::Dominant7 }); ext.push_back ({ c.root, ChordQuality::Dominant9 }); }
-                        else                           { ext.push_back ({ c.root, ChordQuality::Major7 });    ext.push_back ({ c.root, ChordQuality::Major9 }); }
+                        else
+                        {
+                            ext.push_back ({ c.root, ChordQuality::Major7 });  ext.push_back ({ c.root, ChordQuality::Major9 });
+                            ext.push_back ({ c.root, ChordQuality::Major6 });  ext.push_back ({ c.root, ChordQuality::Add9 });
+                            ext.push_back ({ c.root, ChordQuality::SixNine });
+                        }
                         break;
-                    case ChordQuality::Minor:      ext.push_back ({ c.root, ChordQuality::Minor7 }); ext.push_back ({ c.root, ChordQuality::Minor9 }); break;
-                    case ChordQuality::Minor7:     ext.push_back ({ c.root, ChordQuality::Minor9 }); break;
+                    case ChordQuality::Minor:
+                        ext.push_back ({ c.root, ChordQuality::Minor7 }); ext.push_back ({ c.root, ChordQuality::Minor9 });
+                        ext.push_back ({ c.root, ChordQuality::MinorAdd9 });
+                        break;
+                    case ChordQuality::Minor7:     ext.push_back ({ c.root, ChordQuality::Minor9 }); ext.push_back ({ c.root, ChordQuality::Minor11 }); break;
                     case ChordQuality::Major7:     ext.push_back ({ c.root, ChordQuality::Major9 }); break;
                     case ChordQuality::Dominant7:
                         ext.push_back ({ c.root, isMinorQuality (next.quality) ? ChordQuality::Dominant7b9 : ChordQuality::Dominant9 });
+                        if (! isMinorQuality (next.quality)) ext.push_back ({ c.root, ChordQuality::Dominant13 });
                         break;
+
                     default: break;
                 }
 

@@ -5,6 +5,7 @@
 #include "Midi/TabExport.h"
 #include "Midi/ChordTimeline.h"
 #include "Theory/ChordFinder.h"
+#include "Theory/ChordSuggest.h"
 #include "Theory/Reharm.h"
 #include "Theory/Trainer.h"
 #include "Theory/Voicing.h"
@@ -397,6 +398,108 @@ static void testReharm()
     none.amount = 0.0;
     auto same = reharmonize (prog, c, none);
     checkEq ((int) same.size(), 4, "amount 0 changes nothing");
+}
+
+static void testChordTypes()
+{
+    // Every chord type: its name reads back, it has a playable shape, and played notes come back as the same type.
+    const Instrument guitar;
+    for (int q = 0; q <= (int) ChordQuality::Minor11; ++q)
+        for (int root = 0; root < 12; ++root)
+            for (bool flats : { false, true })
+            {
+                const Chord c { root, (ChordQuality) q };
+                const auto back = parseChordSymbol (c.name (flats));
+                check (back && *back == c, "chord type: " + c.name (flats) + " reads back");
+                if (! flats)
+                {
+                    VoicingOptions any;
+                    any.rootInBass = false;
+                    check (! findVoicings (c, guitar, any, 1).empty(), "chord type: " + c.name() + " has a shape");
+                }
+            }
+
+    for (int q = 0; q <= (int) ChordQuality::Minor11; ++q)
+    {
+        const Chord c { 0, (ChordQuality) q };
+        std::vector<int> notes;
+        for (int i : c.intervals()) notes.push_back (48 + i);
+        const auto named = nameChord (notes);
+        const std::string token = named.empty() ? "" : chordsForReharm ({ ChordSpan { 0.0, 4.0, named.front().name, {} } });
+        const auto back = parseChordSymbol (token);
+        check (back && back->pitchClasses() == c.pitchClasses(),
+               "chord type: played " + c.name() + " (named " + (named.empty() ? "-" : named.front().name) + ") comes back as " + token);
+    }
+
+    const Key c { 0, false };
+    checkEq (parseRomanNumeral ("ii11", c)->quality, ChordQuality::Minor11, "chord type: ii11");
+    checkEq (parseRomanNumeral ("V13", c)->quality, ChordQuality::Dominant13, "chord type: V13");
+    checkEq (parseRomanNumeral ("I6", c)->quality, ChordQuality::Major6, "chord type: I6");
+    checkEq (romanLabel ({ 2, ChordQuality::Minor6 }, c), std::string ("ii6"), "chord type: Dm6 = ii6");
+}
+
+static void testChordSuggest()
+{
+    const Key cMajor { 0, false }, aMinor { 9, true }, dMinor { 2, true }, fMajor { 5, false };
+    auto chords = [] (const char* text) { return parseProgression (text, Key {}); };
+    auto same = [] (const Key& a, const Key& b) { return a.tonic == b.tonic && a.minor == b.minor; };
+
+    // The key.
+    check (same (guessKeys (chords ("C G Am F")).front().key, cMajor), "C G Am F is in C major");
+    check (same (guessKeys (chords ("Am Dm E7 Am")).front().key, aMinor), "Am Dm E7 Am is in A minor");
+    const auto phrygian = guessKeys (chords ("Am F Gm")).front().key;
+    check (same (phrygian, dMinor) || same (phrygian, fMajor), "Am F Gm is in D minor or F major");
+    check (same (guessKeys (chords ("Am F Gm C")).front().key, fMajor), "Am F Gm C is in F major (Gm is not the V of C)");
+
+    // Next chords: after a V7 the home chord comes first; after ii, V.
+    checkEq (nextChordIdeas (chords ("C Am F G7"), cMajor).front().chord.root, 0, "after G7 in C: C first");
+    checkEq (nextChordIdeas (chords ("Dm7"), cMajor).front().chord.root, 7, "after Dm7 in C: G first");
+    const auto ideas = nextChordIdeas (chords ("Am F Gm"), dMinor);
+    check (! ideas.empty() && ! ideas.front().reason.empty(), "ideas have a reason");
+    check (std::none_of (ideas.begin(), ideas.end(), [] (const ChordIdea& i) { return i.chord == Chord { 7, ChordQuality::Minor }; }),
+           "the last chord is never suggested again");
+    checkEq (nextChordIdeas ({}, cMajor).front().chord, (Chord { 0, ChordQuality::Major }), "nothing yet: start at home");
+
+    // Shuffle: one chord per root, other chords than the round before, always from the ideas.
+    const auto first = pickIdeas (ideas, 4, 0), second = pickIdeas (ideas, 4, 1);
+    checkEq ((int) first.size(), 4, "four ideas shown");
+    checkEq ((int) second.size(), 4, "four ideas after shuffle");
+    for (const auto* shown : { &first, &second })
+    {
+        std::set<int> roots;
+        for (auto& i : *shown) roots.insert (i.chord.root);
+        checkEq (roots.size(), shown->size(), "one idea per root");
+    }
+    check (std::none_of (second.begin(), second.end(), [&] (const ChordIdea& s)
+           { return std::any_of (first.begin(), first.end(), [&] (const ChordIdea& f) { return f.chord == s.chord; }); }),
+           "shuffle shows other chords");
+    const auto spicy = pickIdeas (ideas, 4, 1, 1.0);
+    check (std::none_of (spicy.begin(), spicy.end(), [&] (const ChordIdea& s)
+           { return std::any_of (first.begin(), first.end(), [&] (const ChordIdea& f) { return f.chord.root == s.chord.root; }); }),
+           "a spicy shuffle shows other roots");
+    check (pickIdeas (ideas, 4, 5).size() == 4 && pickIdeas (ideas, 4, 5)[0].chord == pickIdeas (ideas, 4, 5)[0].chord,
+           "the same round gives the same chords");
+
+    // Spice: Shuffle gets more colourful; Recommend itself (round 0) stays the safe best.
+    auto colourful = [&] (double spice)   // cards with some colour in 10 shuffles (40 cards)
+    {
+        int n = 0;
+        for (unsigned r = 1; r <= 10; ++r)
+            for (auto& i : pickIdeas (ideas, 4, r, spice)) n += i.colour > 0 ? 1 : 0;
+        return n;
+    };
+    std::printf ("  spice: colourful cards in 40: %d at 0%%, %d at 50%%, %d at 100%%\n", colourful (0.0), colourful (0.5), colourful (1.0));
+    check (colourful (1.0) > colourful (0.0) + 10, "more spice = more colourful shuffles");
+    check (colourful (0.0) < 20, "no spice = mostly plain chords");
+    for (auto& i : pickIdeas (ideas, 4, 0, 1.0))
+        checkEq (i.colour, 0, "Recommend shows plain chords at any spice");
+
+    // Scales.
+    checkEq (scalesForChord ({ 9, ChordQuality::Minor }, dMinor).front().name, std::string ("A Phrygian"), "Am in D minor: A Phrygian");
+    checkEq (scalesForChord ({ 9, ChordQuality::Dominant7 }, dMinor).front().name, std::string ("A Phrygian dominant"), "A7 in D minor");
+    checkEq (scalesForChord ({ 7, ChordQuality::Dominant7 }, cMajor).front().name, std::string ("G Mixolydian"), "G7 in C: Mixolydian");
+    checkEq (scalesForChord ({ 2, ChordQuality::Minor7 }, cMajor).front().name, std::string ("D Dorian"), "Dm7 in C: Dorian");
+    checkEq (scalesForKey (dMinor).back().name, std::string ("D minor pentatonic"), "D minor pentatonic");
 }
 
 static void testTimedProgression()
@@ -2103,6 +2206,9 @@ int main()
     testInstrument();
     testChords();
     testReharm();
+    testChordTypes();
+    testChordSuggest();
+
     testTimedProgression();
     testVoicings();
     testTrainer();

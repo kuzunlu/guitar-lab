@@ -52,6 +52,7 @@ add_library(GuitarLabCore STATIC
     Source/Theory/Voicing.cpp
     Source/Theory/Trainer.cpp
     Source/Theory/ChordFinder.cpp
+    Source/Theory/ChordSuggest.cpp
     Source/Midi/Phrase.cpp
     Source/Midi/MidiRenderer.cpp
     Source/Midi/PhraseRecorder.cpp

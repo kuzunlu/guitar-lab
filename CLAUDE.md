@@ -25,17 +25,31 @@ Tab order (= the `Tab` enum in `PluginEditor.h`, = the `addTab` order):
    (`freeSpot`). A note the tracker moves to another string (note-off + note-on of the same pitch at the same sample)
    moves in the phrase too; a real unison keeps both. While Write mode is on (tab open, not recording),
    `proc.stepInputMono` makes `rebuildTracker` swap Poly for Mono (one note at a time: no overtone ghosts);
-   `PhrasePanel::timerTick` sets it back. Practice/edit tools: loop a section (drag in the ruler), metronome, zoom, multi-select
+   the editor timer sets it from `PhrasePanel::wantsOneAtATime` / `ReharmPanel::wantsOneAtATime` (and back).
+   Writing past the end of the phrase adds a bar (up to 512) instead of going back to bar 1. Practice/edit tools: loop a section (drag in the ruler), metronome, zoom, multi-select
    (Ctrl + click, box drag), copy/cut/paste, move/transpose with buttons or keys. Export: MIDI, text tab, PDF,
    MusicXML, Guitar Pro 3 (`Midi/TabExport`). Gold chord names under the bar numbers show the harmony over time
-   (`Midi/ChordTimeline`); "To Reharm Lab" sends them there.
+   (`Midi/ChordTimeline`); "To Reharm Lab" sends them there. **Recommend** (below the controls): ideas for the chord at
+   the cursor from the chords before it (`PhrasePanel::recommend`); click = into the chord builder + heard, double-click
+   = written at the cursor (`addChordFromBuilder`), then the ideas for the next chord.
 3. **Chord Shapes** – type or pick any chord symbol (`Cmaj7`, `F#m7b5`, `G7#9`, `D/F#`, `E7alt`) and see every
    playable shape for this tuning as chord diagrams (`parseChordName` + `findShapes`).
 4. **Reharm Lab** – (pointing at a chord card pops up its chord diagram: `ReharmPanel::showHoverShape`, a `ShapeGrid`)
    type a progression (`I V vi IV`, `Dm7 G7 Cmaj7`, lengths `C:2 G:2 Am F:8` or `| C G | Am |`,
    or drag the line between two chord cards), get substitutions
    (tritone sub, secondary dominant, borrowed chord, passing diminished, related ii-V, diatonic sub,
-   backdoor dominant, extensions) with playable, voice-led voicings.
+   backdoor dominant, extensions) with playable, voice-led voicings. Chords can also be entered by playing, note by
+   note (the owner does NOT want strummed chords taken): clicked frets (one per string, toggle) or, with **Guitar
+   notes** on, tracked notes one at a time (`ReharmPanel::guitarNote`, tracker like Mono meanwhile, a taken string ->
+   same pitch on a free string) -> **Add chord**. **Recommend** shows 4 ideas for the next chord
+   (`Theory/ChordSuggest`: `guessKeys`, `nextChordIdeas` = hand-weighted harmony rules (role home/away/tension, root
+   motion, shared notes, return home) with a reason each, `pickIdeas` = one per root; **Shuffle** = a seeded weighted
+   random mix that avoids the chords shown before; **Spice** slider (both tabs) = how colourful Shuffle is: each idea
+   has `colour` 0 plain / 1 some (9th, sus, secondary dominant, most borrowed) / 2 bold (tritone sub, 7b9 / 7#9, bVI,
+   bIII), spice moves them up or down; Recommend itself (round 0) always shows the safe best), and a "Key and scales" box (`scalesForKey`, `scalesForChord` =
+   the scale on the chord's root that holds its notes and stays closest to the key). With chord names (no Roman
+   numerals) Recommend sets the key boxes to the guessed key. Names are spelled for the key (`chordNameInKey`: Eb for
+   bIII, C#dim7 in D minor).
 5. **Trainer** – note-name, find-the-note, arpeggio and interval quizzes, focused on chosen strings
    and frets, weighted toward the player's weak spots, with a heat map. Ear training: interval, chord type, and
    "play it back" (answered with the real guitar through tracking, or a click).
@@ -79,7 +93,7 @@ Inno Setup 6.7.3 is installed for the owner's user only (`%LOCALAPPDATA%\Program
 
 | Folder | What | Depends on JUCE? |
 |---|---|---|
-| `Source/Theory/` | Notes, instrument + tunings, chords + Roman numerals, reharm engine, voicing search (`findVoicings`, `findShapes` for any note set), trainer logic, `ChordFinder` (notes -> chord names, chord symbol -> notes) | **No** |
+| `Source/Theory/` | Notes, instrument + tunings, chords + Roman numerals, reharm engine, voicing search (`findVoicings`, `findShapes` for any note set), trainer logic, `ChordFinder` (notes -> chord names, chord symbol -> notes), `ChordSuggest` (key guess, next-chord ideas, scales) | **No** |
 | `Source/Midi/` | `Phrase` (the note/technique model), `MidiRenderer` (phrase -> MIDI events), `PhraseRecorder` (tracked MIDI -> phrase notes), `TabExport` (tab text for a note; text tab, PDF, MusicXML and GP3 files), `ChordTimeline` (phrase -> chord names over time) | **No** |
 | `Source/Tracking/` | `PitchDetector` (YIN on a downsampled copy), `Spectrum` (FFT, tone colour, chroma), `Calibration` + `CalibrationSession` (wizard logic), `GuitarTracker` (audio -> notes/bends/velocity/chords; runs `PolyTracker` in poly mode) | **No** |
 | `Source/Audio/` | `PluckSynth`: small built-in plucked-string sound (one voice per MIDI channel) | Yes |
@@ -243,6 +257,11 @@ Keep `Theory/`, `Midi/` and `Tracking/` free of JUCE, so they stay testable and 
   names (C Eb Ab = Ab/C). `testChordNames` has ~50 cases and checks all 4095 note sets; add a case for any
   change. `parseChordName` is the reverse (symbol -> intervals + optional notes + slash bass); the round-trip
   test keeps both in step.
+- **Two chord models:** `Chord` (`Theory/Chord.h`: root + one of 27 `ChordQuality` types; used by the Reharm Lab,
+  Recommend, Roman numerals, `findVoicings`) and `ParsedChord` (`ChordFinder`: any symbol, slash bass; Chord Shapes).
+  New `ChordQuality` values go at the END of the enum; each needs intervals, suffix, parse table, minor-family /
+  dominant checks (Chord.cpp, Reharm.cpp, ChordSuggest.cpp) and the mapping in `chordsForReharm`. `testChordTypes`
+  checks every type: name reads back, a shape exists, played notes come back as the same type.
 - Voicing search: the **bass is the lowest pitch**, not the lowest string (an open A is below fret 14 on the
   low E). `findShapes` takes any pitch-class set; `findVoicings` is a wrapper for the Reharm Lab.
 - **Presets (the whole setup):** `%APPDATA%\Guitar Lab\Calibrations\<name>.glcal` (old folder and extension kept, so

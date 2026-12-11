@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "Theory/ChordSuggest.h"
 #include "Theory/Reharm.h"
 #include "Theory/Voicing.h"
 #include "UI/FretboardComponent.h"
@@ -11,6 +12,9 @@
 
 namespace gl
 {
+    juce::String scaleText (const ScaleIdea& scale);   // "A Phrygian (A Bb C D E F G)"
+    juce::String spiceTooltip();                       // the Spice slider (Reharm Lab and Play & Write)
+
     // A row of chord "cards". The width of a card is its length. Dragging the line after a card changes its length.
     class ChordStrip : public juce::Component,
                        public juce::TooltipClient
@@ -20,7 +24,9 @@ namespace gl
         Key key;
         int selected = -1;
         juce::String title;
+        bool ideaCards = false;     // chord ideas: names spelled for the key, no lengths, the reason on two lines
         std::function<void (int)> onClick;                                  // -1 = empty space
+        std::function<void (int)> onDoubleClick;
         std::function<void (const std::vector<double>&)> onLengthsChanged;  // new beats per chord, after a drag
         std::function<void (int)> onHover;                                  // the card under the mouse changed (-1 = none)
         juce::Rectangle<int> cardArea (int i) const { return cardBounds (i).toNearestInt(); }
@@ -29,6 +35,7 @@ namespace gl
         void mouseDown (const juce::MouseEvent&) override;
         void mouseDrag (const juce::MouseEvent&) override;
         void mouseUp (const juce::MouseEvent&) override;
+        void mouseDoubleClick (const juce::MouseEvent&) override;
         void mouseMove (const juce::MouseEvent&) override;
         void mouseExit (const juce::MouseEvent&) override;
         juce::String getTooltip() override;
@@ -59,6 +66,9 @@ namespace gl
 
         void fretPressed (FretPos pos);
         void fretReleased();
+        // A note the tracker sent (real guitar). With "Guitar notes" on it is collected like a fretboard click.
+        void guitarNote (int string, int fret, int movedFrom);
+        bool wantsOneAtATime() const { return isShowing() && hearToggle.getToggleState(); } // the tracker listens like Mono
 
         std::function<void()> onPhraseReplaced; // "Send to phrase" wrote new notes
         std::function<void()> onDisplayChanged; // fretboard / piano should redraw marks
@@ -95,6 +105,18 @@ namespace gl
         void sendToPhrase();
         VoicingOptions voicingOptions() const;
 
+        // Chords entered by playing, and ideas for the next chord
+        std::string chordToAdd() const;         // "Am": the notes collected (clicked or played); "" = none
+        void addChord (const std::string& chord);
+        void removeLastChord();
+        bool typedNumerals() const;             // the progression has Roman numerals: it needs the key boxes
+        void followKey();                       // chord names only: the key boxes take the key the chords suggest
+        void recommend();                       // the key boxes follow the chords, then makeIdeas
+        void makeIdeas();                       // ideas for the chord after the progression (round = ideaRound)
+        void selectIdea (int index);
+        void updateAddButton();
+        void updateKeyInfo();
+
         GuitarLabProcessor& proc;
         FretboardComponent& board;
         PianoComponent& piano;
@@ -108,8 +130,15 @@ namespace gl
         juce::TextButton reharmButton { "Reharmonize" }, newIdeaButton { "New idea" }, resetButton { "Reset" },
                          nextVoicingButton { "Next voicing" }, applyButton { "Apply suggestion" }, sendButton { "Send to phrase" },
                          showAllButton { "Show all" };
+        juce::ToggleButton hearToggle { "Guitar notes" };
+        juce::TextButton addChordButton { "Add chord" }, removeLastButton { "Remove last" },
+                         recommendButton { "Recommend" }, shuffleButton { "Shuffle" }, useIdeaButton { "Use it" };
+        juce::Label keyInfo, spiceLabel;
+        juce::Slider spice;                      // 0..100 %: how colourful Shuffle's chords are
+        static constexpr int kIdeasHeight = 86;
+        int keyInfoLines = 1;
 
-        ChordStrip originalStrip, resultStrip;
+        ChordStrip originalStrip, resultStrip, ideaStrip;
         juce::ListBox suggestionList { "Suggestions", this };
 
         // The result and the choices live in the processor, so they are still there when the window opens again.
@@ -122,6 +151,10 @@ namespace gl
         int&  selectedIndex = proc.work.reharmSelected;
         Voicing& shownVoicing = proc.work.reharmShown;
         unsigned& seed = proc.work.reharmSeed;
+        std::vector<TimedChord>& ideas = proc.work.reharmIdeas;           // the chord ideas shown (empty = not asked)
+        unsigned& ideaRound = proc.work.reharmIdeaRound;                   // 0 = the best ones; Shuffle counts up
+        int& ideaSelected = proc.work.reharmIdeaSelected;
+        std::vector<FretPos> clicked;            // notes clicked or played for "Add chord" (one per string)
         int liveString = -1;
         int playToken = 0;
         ShapeGrid hoverShape;                    // pops up next to the chord card under the mouse

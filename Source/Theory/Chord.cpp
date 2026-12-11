@@ -54,6 +54,17 @@ namespace gl
                 { "maj9",  ChordQuality::Major9 },     { "M9",    ChordQuality::Major9 },
                 { "7b9",   ChordQuality::Dominant7b9 },
                 { "7#9",   ChordQuality::Dominant7Sharp9 },
+                { "6",     ChordQuality::Major6 },     { "maj6",  ChordQuality::Major6 },
+                { "m6",    ChordQuality::Minor6 },     { "min6",  ChordQuality::Minor6 },
+                { "add9",  ChordQuality::Add9 },       { "add2",  ChordQuality::Add9 },
+                { "madd9", ChordQuality::MinorAdd9 },  { "m(add9)", ChordQuality::MinorAdd9 },
+                { "6/9",   ChordQuality::SixNine },    { "69",    ChordQuality::SixNine },
+                { "11",    ChordQuality::Dominant11 }, { "9sus4", ChordQuality::Dominant11 },
+                { "13",    ChordQuality::Dominant13 },
+                { "7sus4", ChordQuality::Dominant7Sus4 }, { "7sus", ChordQuality::Dominant7Sus4 },
+                { "m(maj7)", ChordQuality::MinorMajor7 }, { "mmaj7", ChordQuality::MinorMajor7 }, { "mM7", ChordQuality::MinorMajor7 },
+                { "7#5",   ChordQuality::Augmented7 }, { "aug7",  ChordQuality::Augmented7 }, { "+7", ChordQuality::Augmented7 },
+                { "m11",   ChordQuality::Minor11 },
             };
             return table;
         }
@@ -64,6 +75,9 @@ namespace gl
             if (suffix.empty())                                   return ChordQuality::Minor;
             if (suffix == "7")                                    return ChordQuality::Minor7;
             if (suffix == "9")                                    return ChordQuality::Minor9;
+            if (suffix == "6")                                    return ChordQuality::Minor6;
+            if (suffix == "11")                                   return ChordQuality::Minor11;
+            if (suffix == "add9")                                 return ChordQuality::MinorAdd9;
             if (suffix == "o" || suffix == "dim")                 return ChordQuality::Diminished;
             if (suffix == "o7" || suffix == "dim7")               return ChordQuality::Diminished7;
             if (suffix == kHalfDimUtf8 || suffix == std::string (kHalfDimUtf8) + "7"
@@ -112,6 +126,7 @@ namespace gl
                 case ChordQuality::Minor: case ChordQuality::Minor7: case ChordQuality::Minor9:
                 case ChordQuality::Diminished: case ChordQuality::Diminished7:
                 case ChordQuality::HalfDiminished7:
+                case ChordQuality::Minor6: case ChordQuality::MinorAdd9: case ChordQuality::MinorMajor7: case ChordQuality::Minor11:
                     return true;
                 default:
                     return false;
@@ -140,6 +155,17 @@ namespace gl
             case ChordQuality::Major9:          return { 0, 4, 7, 11, 14 };
             case ChordQuality::Dominant7b9:     return { 0, 4, 7, 10, 13 };
             case ChordQuality::Dominant7Sharp9: return { 0, 4, 7, 10, 15 };
+            case ChordQuality::Major6:          return { 0, 4, 7, 9 };
+            case ChordQuality::Minor6:          return { 0, 3, 7, 9 };
+            case ChordQuality::Add9:            return { 0, 4, 7, 14 };
+            case ChordQuality::MinorAdd9:       return { 0, 3, 7, 14 };
+            case ChordQuality::SixNine:         return { 0, 4, 7, 9, 14 };
+            case ChordQuality::Dominant11:      return { 0, 7, 10, 14, 17 };   // as guitarists play it: no 3rd (= 9sus4)
+            case ChordQuality::Dominant13:      return { 0, 4, 7, 10, 21 };    // as guitarists play it: no 9th, no 11th
+            case ChordQuality::Dominant7Sus4:   return { 0, 5, 7, 10 };
+            case ChordQuality::MinorMajor7:     return { 0, 3, 7, 11 };
+            case ChordQuality::Augmented7:      return { 0, 4, 8, 10 };
+            case ChordQuality::Minor11:         return { 0, 3, 7, 10, 14, 17 };
         }
         return { 0, 4, 7 };
     }
@@ -172,6 +198,17 @@ namespace gl
             case ChordQuality::Major9:          return "maj9";
             case ChordQuality::Dominant7b9:     return "7b9";
             case ChordQuality::Dominant7Sharp9: return "7#9";
+            case ChordQuality::Major6:          return "6";
+            case ChordQuality::Minor6:          return "m6";
+            case ChordQuality::Add9:            return "add9";
+            case ChordQuality::MinorAdd9:       return "madd9";
+            case ChordQuality::SixNine:         return "6/9";
+            case ChordQuality::Dominant11:      return "11";
+            case ChordQuality::Dominant13:      return "13";
+            case ChordQuality::Dominant7Sus4:   return "7sus4";
+            case ChordQuality::MinorMajor7:     return "m(maj7)";
+            case ChordQuality::Augmented7:      return "7#5";
+            case ChordQuality::Minor11:         return "m11";
         }
         return "";
     }
@@ -371,6 +408,11 @@ namespace gl
             case ChordQuality::HalfDiminished7: suffix = std::string (kHalfDimUtf8) + "7"; break;
             case ChordQuality::Minor7:          suffix = "7"; break;
             case ChordQuality::Minor9:          suffix = "9"; break;
+            case ChordQuality::Minor6:          suffix = "6"; break;
+            case ChordQuality::Minor11:         suffix = "11"; break;
+            case ChordQuality::MinorAdd9:       suffix = "add9"; break;
+            case ChordQuality::MinorMajor7:     suffix = "(maj7)"; break;
+
             default:                            suffix = qualitySuffix (chord.quality); break;
         }
 
