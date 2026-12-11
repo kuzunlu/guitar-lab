@@ -176,7 +176,6 @@ namespace gl
         ChordStrip ideaStrip;
         juce::Label spiceLabel;
         juce::Slider spice;                 // 0..100 %: how colourful Shuffle's chords are
-
         static constexpr int kIdeasHeight = 74;
         std::vector<TimedChord>& ideas = proc.work.phraseIdeas;
         unsigned& ideaRound = proc.work.phraseIdeaRound;

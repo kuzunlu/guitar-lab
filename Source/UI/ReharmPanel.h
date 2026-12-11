@@ -8,6 +8,7 @@
 #include "UI/PianoComponent.h"
 #include "UI/ShapesPanel.h"
 #include "UI/Theme.h"
+#include "UI/TonnetzView.h"
 #include "UI/UiMemory.h"
 
 namespace gl
@@ -135,10 +136,11 @@ namespace gl
                          recommendButton { "Recommend" }, shuffleButton { "Shuffle" }, useIdeaButton { "Use it" };
         juce::Label keyInfo, spiceLabel;
         juce::Slider spice;                      // 0..100 %: how colourful Shuffle's chords are
-        static constexpr int kIdeasHeight = 86;
+        static constexpr int kIdeasHeight = 86, kTonnetzHeight = 240;
         int keyInfoLines = 1;
 
         ChordStrip originalStrip, resultStrip, ideaStrip;
+        TonnetzView tonnetz;
         juce::ListBox suggestionList { "Suggestions", this };
 
         // The result and the choices live in the processor, so they are still there when the window opens again.

@@ -1,0 +1,45 @@
+#pragma once
+
+#include "Theory/ChordSuggest.h"
+#include "Theory/Tonnetz.h"
+#include "UI/Theme.h"
+
+namespace gl
+{
+    // The Tonnetz as a picture: every major chord is a triangle pointing up, every minor chord one pointing down, and
+    // two triangles that touch share two notes. The progression is drawn as a numbered path, the chord ideas are lit.
+    class TonnetzView : public juce::Component,
+                        public juce::TooltipClient
+    {
+    public:
+        std::vector<Chord> path;    // the progression (chords that are no major or minor triad are left out)
+        std::vector<Chord> ideas;   // Recommend's ideas
+        Key key;
+        std::function<void (const Chord&)> onClick, onDoubleClick;
+
+        void paint (juce::Graphics&) override;
+        void resized() override { layout(); }
+        void mouseDown (const juce::MouseEvent&) override;
+        void mouseDoubleClick (const juce::MouseEvent&) override;
+        void mouseMove (const juce::MouseEvent&) override;
+        void mouseExit (const juce::MouseEvent&) override;
+        juce::String getTooltip() override;
+
+    private:
+        static constexpr int kTitle = 18;
+        int fMin = -6, fMax = 8, tMin = -1, tMax = 2;   // the grid points shown
+        float unit = 60.0f;                              // the side of a triangle in pixels
+        juce::Point<float> origin;                       // where grid point (fMin, tMin) is drawn
+
+        void layout();
+        juce::Point<float> pointAt (int fifths, int thirds) const;
+        juce::Path triangle (const TonnetzCell& cell) const;
+        juce::Point<float> centre (const TonnetzCell& cell) const;
+        std::vector<TonnetzCell> allCells() const;
+        std::optional<TonnetzCell> cellAt (juce::Point<float> p) const;
+        // Each path chord's triangle: the one nearest the chord before, so the path is one line over the grid.
+        std::vector<std::pair<TonnetzCell, int>> placedPath() const;
+
+        std::optional<TonnetzCell> hovered;
+    };
+}

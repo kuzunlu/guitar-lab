@@ -10,6 +10,7 @@ namespace gl
     // A chord's name spelled for the key: flats for lowered degrees (Eb, not D#, for bIII in C major), sharps for the
     // raised 7th of minor keys (C#dim7 in D minor).
     std::string chordNameInKey (const Chord& chord, const Key& key);
+    std::string noteNameInKey (PitchClass note, const Key& key);   // the same spelling for a single note
 
     // Roman numeral like romanLabel, but the raised 7th of minor keys is "viio7", not "bio7".
     std::string romanInKey (const Chord& chord, const Key& key);

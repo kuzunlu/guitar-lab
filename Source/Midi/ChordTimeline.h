@@ -21,6 +21,5 @@ namespace gl
 
     // The chords as one line for the Reharm Lab ("Am F:2 C/E:6 G"): names it can read (slash chords too), with
     // ":beats" when a chord is not one bar (4 beats) long. The same chord twice in a row is one longer chord.
-
     std::string chordsForReharm (const std::vector<ChordSpan>& spans);
 }

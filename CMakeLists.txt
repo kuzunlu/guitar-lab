@@ -53,6 +53,7 @@ add_library(GuitarLabCore STATIC
     Source/Theory/Trainer.cpp
     Source/Theory/ChordFinder.cpp
     Source/Theory/ChordSuggest.cpp
+    Source/Theory/Tonnetz.cpp
     Source/Midi/Phrase.cpp
     Source/Midi/MidiRenderer.cpp
     Source/Midi/PhraseRecorder.cpp
@@ -100,6 +101,7 @@ target_sources(GuitarLab PRIVATE
     Source/UI/ShapesPanel.cpp
     Source/UI/IntonationView.cpp
     Source/UI/LighthouseTuner.cpp
+    Source/UI/TonnetzView.cpp
 )
 
 target_compile_definitions(GuitarLab PUBLIC

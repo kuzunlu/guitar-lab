@@ -49,7 +49,10 @@ Tab order (= the `Tab` enum in `PluginEditor.h`, = the `addTab` order):
    bIII), spice moves them up or down; Recommend itself (round 0) always shows the safe best), and a "Key and scales" box (`scalesForKey`, `scalesForChord` =
    the scale on the chord's root that holds its notes and stays closest to the key). With chord names (no Roman
    numerals) Recommend sets the key boxes to the guessed key. Names are spelled for the key (`chordNameInKey`: Eb for
-   bIII, C#dim7 in D minor).
+   bIII, C#dim7 in D minor). **Tonnetz** (`Theory/Tonnetz`, `UI/TonnetzView` below the key box): the note grid
+   (right = a fifth, up = a major third; major chord = triangle up, minor = down), the progression as a numbered path
+   (each chord on its triangle nearest the one before), ideas outlined; click = hear, double-click = add. Recommend
+   names one-step neighbours ("one Tonnetz step (R)") and adds triads 2-3 P/L/R steps away as bold (colour 2) ideas.
 5. **Trainer** – note-name, find-the-note, arpeggio and interval quizzes, focused on chosen strings
    and frets, weighted toward the player's weak spots, with a heat map. Ear training: interval, chord type, and
    "play it back" (answered with the real guitar through tracking, or a click).
@@ -93,7 +96,7 @@ Inno Setup 6.7.3 is installed for the owner's user only (`%LOCALAPPDATA%\Program
 
 | Folder | What | Depends on JUCE? |
 |---|---|---|
-| `Source/Theory/` | Notes, instrument + tunings, chords + Roman numerals, reharm engine, voicing search (`findVoicings`, `findShapes` for any note set), trainer logic, `ChordFinder` (notes -> chord names, chord symbol -> notes), `ChordSuggest` (key guess, next-chord ideas, scales) | **No** |
+| `Source/Theory/` | Notes, instrument + tunings, chords + Roman numerals, reharm engine, voicing search (`findVoicings`, `findShapes` for any note set), trainer logic, `ChordFinder` (notes -> chord names, chord symbol -> notes), `ChordSuggest` (key guess, next-chord ideas, scales), `Tonnetz` (P/L/R moves, the grid) | **No** |
 | `Source/Midi/` | `Phrase` (the note/technique model), `MidiRenderer` (phrase -> MIDI events), `PhraseRecorder` (tracked MIDI -> phrase notes), `TabExport` (tab text for a note; text tab, PDF, MusicXML and GP3 files), `ChordTimeline` (phrase -> chord names over time) | **No** |
 | `Source/Tracking/` | `PitchDetector` (YIN on a downsampled copy), `Spectrum` (FFT, tone colour, chroma), `Calibration` + `CalibrationSession` (wizard logic), `GuitarTracker` (audio -> notes/bends/velocity/chords; runs `PolyTracker` in poly mode) | **No** |
 | `Source/Audio/` | `PluckSynth`: small built-in plucked-string sound (one voice per MIDI channel) | Yes |

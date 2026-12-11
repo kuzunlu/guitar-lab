@@ -378,7 +378,6 @@ namespace gl
                 int degree = -1;
                 for (int d = 0; d < 7; ++d)
                     if (key.diatonicChord (d, hasSeventh (c.quality)) == Chord { c.root, c.quality }) // a slash chord counts too
-
                         degree = d;
 
                 if (degree >= 0)

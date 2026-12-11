@@ -1,4 +1,5 @@
 #include "Theory/ChordSuggest.h"
+#include "Theory/Tonnetz.h"
 
 #include <algorithm>
 #include <cmath>
@@ -266,6 +267,11 @@ namespace gl
         return chord.name (flatsFor (chord.root, key));
     }
 
+    std::string noteNameInKey (PitchClass note, const Key& key)
+    {
+        return pitchClassName (note, flatsFor (note, key));
+    }
+
     std::string romanInKey (const Chord& chord, const Key& key)
     {
         if (key.minor && wrap12 (chord.root - key.tonic) == 11)
@@ -320,7 +326,23 @@ namespace gl
         const bool sevenths = withSeventh * 2 > (std::ptrdiff_t) before.size();
         std::vector<ChordIdea> ideas;
 
-        for (const auto& cand : candidatesFor (key))
+        auto candidates = candidatesFor (key);
+        // Tonnetz jumps from the last chord: triads 2 or 3 steps away that are not ideas yet (C -> Ab, C -> E: film music).
+        if (! before.empty())
+            for (int root = 0; root < 12; ++root)
+                for (auto q : { ChordQuality::Major, ChordQuality::Minor })
+                {
+                    const Chord t { root, q };
+                    const auto moves = tonnetzMoves (before.back(), t, 3);
+                    if (! moves || moves->size() < 2
+                        || std::any_of (candidates.begin(), candidates.end(), [&] (const Candidate& x) { return x.chord == t; }))
+                        continue;
+                    candidates.push_back ({ t, moves->size() == 2 ? 1.2 : 0.8,
+                                            "Tonnetz: " + tonnetzMovesText (*moves) + " from " + name (before.back(), key)
+                                                + (moves->size() == 2 ? ": a surprising, film-music move" : ": a far, dramatic jump"), 2 });
+                }
+
+        for (const auto& cand : candidates)
         {
             const auto& c = cand.chord;
             std::vector<std::pair<double, std::string>> parts;
@@ -366,8 +388,12 @@ namespace gl
                 }
 
                 if (const int shared = commonNotes (c, last); shared >= 2)
+                {
+                    const auto moves = tonnetzMoves (last, c, 1);
+                    parts.push_back ({ 0.35 * std::min (shared, 3), (moves && moves->size() == 1 ? "one Tonnetz step (" + *moves + "): " : std::string())
+                                                                    + "keeps " + std::to_string (shared) + " notes of " + from + " (smooth)" });
+                }
 
-                    parts.push_back ({ 0.35 * std::min (shared, 3), "keeps " + std::to_string (shared) + " notes of " + from + " (smooth)" });
                 else if (shared == 1)
                     score += 0.35;
 

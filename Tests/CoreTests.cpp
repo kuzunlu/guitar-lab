@@ -6,6 +6,7 @@
 #include "Midi/ChordTimeline.h"
 #include "Theory/ChordFinder.h"
 #include "Theory/ChordSuggest.h"
+#include "Theory/Tonnetz.h"
 #include "Theory/Reharm.h"
 #include "Theory/Trainer.h"
 #include "Theory/Voicing.h"
@@ -507,6 +508,52 @@ static void testChordTypes()
     checkEq (parseRomanNumeral ("V13", c)->quality, ChordQuality::Dominant13, "chord type: V13");
     checkEq (parseRomanNumeral ("I6", c)->quality, ChordQuality::Major6, "chord type: I6");
     checkEq (romanLabel ({ 2, ChordQuality::Minor6 }, c), std::string ("ii6"), "chord type: Dm6 = ii6");
+}
+
+static void testTonnetz()
+{
+    const Chord cMaj { 0, ChordQuality::Major }, am { 9, ChordQuality::Minor };
+    checkEq (tonnetzMove (cMaj, 'P'), (Chord { 0, ChordQuality::Minor }), "tonnetz: C -P-> Cm");
+    checkEq (tonnetzMove (cMaj, 'R'), am, "tonnetz: C -R-> Am");
+    checkEq (tonnetzMove (cMaj, 'L'), (Chord { 4, ChordQuality::Minor }), "tonnetz: C -L-> Em");
+    checkEq (tonnetzMove (am, 'R'), cMaj, "tonnetz: Am -R-> C");
+    checkEq (tonnetzMove (Chord { 4, ChordQuality::Minor }, 'L'), cMaj, "tonnetz: Em -L-> C");
+
+    checkEq (tonnetzMoves (cMaj, am).value_or ("?"), std::string ("R"), "tonnetz: C to Am is one step");
+    checkEq (tonnetzMoves (cMaj, { 0, ChordQuality::Dominant7 }).value_or ("?"), std::string (), "tonnetz: C7 is on the C triangle");
+    checkEq ((int) tonnetzMoves (cMaj, { 8, ChordQuality::Major }).value_or ("????").size(), 2, "tonnetz: C to Ab is two steps");
+    checkEq ((int) tonnetzMoves (cMaj, { 4, ChordQuality::Major }).value_or ("????").size(), 2, "tonnetz: C to E is two steps");
+    check (! tonnetzMoves (cMaj, { 11, ChordQuality::Diminished }), "tonnetz: a dim chord is not a triangle");
+    checkEq (tonnetzMoves (Chord { 0, ChordQuality::Major, 4 }, am).value_or ("?"), std::string ("R"), "tonnetz: C/E counts as C");
+
+    // The grid the view shows holds every major and minor chord, and each triangle is the chord it says.
+    for (int root = 0; root < 12; ++root)
+        for (auto q : { ChordQuality::Major, ChordQuality::Minor })
+        {
+            const auto cells = tonnetzCells ({ root, q }, -3, 9, -1, 2);
+            check (! cells.empty(), "tonnetz: " + Chord { root, q }.name() + " is on the grid");
+            for (auto& cell : cells)
+            {
+                const auto notes = tonnetzChordAt (cell).pitchClasses();
+                std::vector<PitchClass> corners = cell.major
+                    ? std::vector<PitchClass> { tonnetzNote (cell.fifths, cell.thirds), tonnetzNote (cell.fifths + 1, cell.thirds), tonnetzNote (cell.fifths, cell.thirds + 1) }
+                    : std::vector<PitchClass> { tonnetzNote (cell.fifths, cell.thirds + 1), tonnetzNote (cell.fifths + 1, cell.thirds), tonnetzNote (cell.fifths + 1, cell.thirds + 1) };
+                std::sort (corners.begin(), corners.end());
+                auto sortedNotes = notes;
+                std::sort (sortedNotes.begin(), sortedNotes.end());
+                check (corners == sortedNotes, "tonnetz: the corners of a triangle are its chord's notes");
+            }
+        }
+
+    // Recommend: one step is named, two steps are new bold ideas.
+    const Key c { 0, false };
+    const auto ideas = nextChordIdeas ({ cMaj }, c);
+    check (std::any_of (ideas.begin(), ideas.end(), [] (const ChordIdea& i)
+           { return i.chord == Chord { 9, ChordQuality::Minor } && i.reason.find ("Tonnetz step (R)") != std::string::npos; }),
+           "tonnetz: after C, Am is one Tonnetz step");
+    check (std::any_of (ideas.begin(), ideas.end(), [] (const ChordIdea& i)
+           { return i.chord == Chord { 4, ChordQuality::Major } && i.colour == 2 && i.reason.find ("Tonnetz") != std::string::npos; }),
+           "tonnetz: after C, E major is a bold two-step idea");
 }
 
 static void testChordSuggest()
@@ -2278,6 +2325,7 @@ int main()
     testChords();
     testReharm();
     testChordTypes();
+    testTonnetz();
     testChordSuggest();
 
     testTimedProgression();

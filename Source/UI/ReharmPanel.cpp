@@ -251,7 +251,6 @@ namespace gl
             "Roman numerals (in the key on the right): I V vi IV, ii7 V7 Imaj7, bVII, iv, V/V, viio7, iiø7\n"
             "Or chord names: C G Am F, Dm7 G7 Cmaj7, F#m7b5, Bb7#9, Esus4, C6/9, G13\n"
             "Slash chords (the bass note after /): C G/B Am C/G F. Other symbols work too: C7#11, Ebmaj7#11, G7alt.\n"
-
             "UPPER case numeral = major, lower case = minor.\n"
             "Lengths: each chord gets one bar (4 beats). Write C:2 for 2 beats (any length: G:1.5, F:8).\n"
             "Bar lines share a bar: | C G | Am | = C and G 2 beats each, Am 4 beats.\n"
@@ -468,6 +467,14 @@ namespace gl
                             "the scales for soloing over the whole progression, and for each chord the scale that fits it best.");
         addAndMakeVisible (keyInfo);
 
+        tonnetz.onClick = [this] (const Chord& c)
+        {
+            if (const auto found = findVoicings (c, proc.instrument, voicingOptions(), 1); ! found.empty())
+                playVoicing (found.front());
+        };
+        tonnetz.onDoubleClick = [this] (const Chord& c) { addChord (chordNameInKey (c, currentKey())); };
+        addAndMakeVisible (tonnetz);
+
         memory.remember (hearToggle, "hearGuitar");
         memory.remember (spice, "spice");
         memory.remember (amount, "amount");
@@ -606,6 +613,12 @@ namespace gl
         ideaStrip.title = ideas.empty() ? "Next chord ideas: press Recommend"
                                         : "Next chord ideas in " + juce::String (currentKey().name())
                                           + " - click to hear, double-click to add (Shuffle = other ideas)";
+        tonnetz.path.clear();
+        for (auto& tc : original) tonnetz.path.push_back (tc.chord);
+        tonnetz.ideas.clear();
+        for (auto& tc : ideas) tonnetz.ideas.push_back (tc.chord);
+        tonnetz.key = currentKey();
+        tonnetz.repaint();
         shuffleButton.setEnabled (! ideas.empty());
         useIdeaButton.setEnabled (ideaSelected >= 0);
         updateKeyInfo();
@@ -1097,7 +1110,7 @@ namespace gl
         // Same rows as resized(): margin, three rows of controls, the two chord rows, the list header, then every
         // suggestion (at least a few rows, so the empty list still looks like a list).
         const int rows = std::max (6, getNumRows());
-        return 6 + 30 + 26 + 30 + 30 + kStripsHeight + 4 + kIdeasHeight + 4 + keyInfoLines * 17 + 4 + 4
+        return 6 + 30 + 26 + 30 + 30 + kStripsHeight + 4 + kIdeasHeight + 4 + keyInfoLines * 17 + 4 + 4 + kTonnetzHeight + 4
              + 24 + rows * suggestionList.getRowHeight() + 4 + 6;
     }
 
@@ -1156,6 +1169,8 @@ namespace gl
         ideaStrip.setBounds (r.removeFromTop (kIdeasHeight));
         r.removeFromTop (4);
         keyInfo.setBounds (r.removeFromTop (keyInfoLines * 17 + 4));
+        r.removeFromTop (4);
+        tonnetz.setBounds (r.removeFromTop (kTonnetzHeight));
         r.removeFromTop (4);
 
         auto listHeader = row (20);
