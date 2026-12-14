@@ -31,14 +31,29 @@ Tab order (= the `Tab` enum in `PluginEditor.h`, = the `addTab` order):
    MusicXML, Guitar Pro 3 (`Midi/TabExport`). Gold chord names under the bar numbers show the harmony over time
    (`Midi/ChordTimeline`); "To Reharm Lab" sends them there. **Recommend** (below the controls): ideas for the chord at
    the cursor from the chords before it (`PhrasePanel::recommend`); click = into the chord builder + heard, double-click
-   = written at the cursor (`addChordFromBuilder`), then the ideas for the next chord.
+   = written at the cursor (`addChordFromBuilder`), then the ideas for the next chord. A chosen chord's shapes come from
+   `voicingsFrom` (the smoothest move from the chord before the cursor first); < > or clicking the idea again shows the
+   others, and the shape shown is the one written. **Chord length** box (half bar / next bar = default / 2 bars / 4 bars /
+   one step; ids 5, 1, 3, 4, 2): a written chord rings to the next half bar or bar line (plus 1 or 3 bars) and the cursor
+   goes there. **Shorter / Longer** (Shift + Left / Right): the selected notes ring one Step shorter / longer; one note of
+   a strummed chord (same `group`) takes the whole chord along; the phrase grows past the end.
+   Layout: the commands (play, record, undo, delete, cut/copy/paste, selection tools, zoom, export) sit in their own
+   strip at the top (`commandArea`, drawn in `paint`); the rows under it hold only writing settings. Keep it that way. The **Tonnetz** (switch, `PhrasePanel::updateTonnetz`) shows
+   the chords before the cursor, like Recommend; `heightFor` makes the page taller for it. A double-click on a chord card
+   sends no second click (`ChordStrip::mouseDown`), so it never moves to the next shape.
 3. **Chord Shapes** – type or pick any chord symbol (`Cmaj7`, `F#m7b5`, `G7#9`, `D/F#`, `E7alt`) and see every
    playable shape for this tuning as chord diagrams (`parseChordName` + `findShapes`).
 4. **Reharm Lab** – (pointing at a chord card pops up its chord diagram: `ReharmPanel::showHoverShape`, a `ShapeGrid`)
    type a progression (`I V vi IV`, `Dm7 G7 Cmaj7`, lengths `C:2 G:2 Am F:8` or `| C G | Am |`,
    or drag the line between two chord cards), get substitutions
    (tritone sub, secondary dominant, borrowed chord, passing diminished, related ii-V, diatonic sub,
-   backdoor dominant, extensions) with playable, voice-led voicings. Chords can also be entered by playing, note by
+   backdoor dominant, extensions) with playable, voice-led voicings. **Undo** (`ReharmPanel::pushUndo` / `undo`, history in
+   `proc.work.reharmUndo`): the input as last read (`proc.reharmInput`), key, bottom row and its voicings before each
+   change (`parseInput` pushes unless called with false, e.g. by `refresh`; also Reharmonize, Reset, applied suggestions,
+   dragged lengths, Next voicing). **Play** loops the bottom row with its voicings, strummed, at `internalBpm`
+   (a 5 ms `juce::Timer`, live notes; stops when the tab is hidden; `ChordStrip::playing` lights the card).
+   **Send to phrase** (replace) and **Add at cursor** go through `onWriteToPhrase` -> `PhrasePanel::writeChords`, so
+   Play & Write's Undo takes them back. Chords can also be entered by playing, note by
    note (the owner does NOT want strummed chords taken): clicked frets (one per string, toggle) or, with **Guitar
    notes** on, tracked notes one at a time (`ReharmPanel::guitarNote`, tracker like Mono meanwhile, a taken string ->
    same pitch on a free string) -> **Add chord**. **Recommend** shows 4 ideas for the next chord
@@ -53,6 +68,17 @@ Tab order (= the `Tab` enum in `PluginEditor.h`, = the `addTab` order):
    (right = a fifth, up = a major third; major chord = triangle up, minor = down), the progression as a numbered path
    (each chord on its triangle nearest the one before), ideas outlined; click = hear, double-click = add. Recommend
    names one-step neighbours ("one Tonnetz step (R)") and adds triads 2-3 P/L/R steps away as bold (colour 2) ideas.
+   Spice on the grid: every triangle is tinted by its P/L/R steps from the last chord (green 1 = smooth, orange 2 =
+   surprising, red 3+ = wild) and the Spice slider lights up one band (`TonnetzView::spice`); letters mark the moves
+   from the last chord (P, L, R and the named bigger moves `tonnetzJump`: N = C <-> Fm, S slide = C <-> C#m,
+   H hexatonic pole = C <-> Abm); dashed lines are the two cycles through it (`tonnetzCycle`: hexatonic = P and L in
+   turn, 6 chords; octatonic = P and R in turn, 8). Recommend names N/S/H and, after one P/L/R step, suggests the
+   next step round a cycle (with the whole cycle in the reason).
+   Any chord is drawn by its notes (`tonnetzShape`: the closest set of grid points, `tonnetzFilled` / `tonnetzTouch`):
+   maj7 / m7 = two triangles, 7 = a triangle and a note, dim / aug / sus / power chords = a line with a boxed name.
+   **Tonnetz walk** (Reharm Lab, `tonnetzWalk`): a whole progression from the key's home chord, 1-3 steps a chord,
+   weighted by Spice (in-key smooth steps .. N/S/H and cycles), the last chord close to the first; it replaces the
+   progression and lists its moves in the key box. Chord cards spell names for the key (`chordNameInKey`).
 5. **Trainer** – note-name, find-the-note, arpeggio and interval quizzes, focused on chosen strings
    and frets, weighted toward the player's weak spots, with a heat map. Ear training: interval, chord type, and
    "play it back" (answered with the real guitar through tracking, or a click).

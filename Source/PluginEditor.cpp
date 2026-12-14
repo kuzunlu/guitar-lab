@@ -122,7 +122,12 @@ GuitarLabEditor::GuitarLabEditor (GuitarLabProcessor& p)
     reharmPanel.onDisplayChanged  = [this] { updateDisplay(); };
     reharmPanel.onHeightChanged   = [this] { if (currentTab() == ReharmTab) layoutPage(); };
     shapesPanel.onHeightChanged   = [this] { if (currentTab() == ShapesTab) layoutPage(); };
-    reharmPanel.onPhraseReplaced  = [this] { phrasePanel.refresh(); tabs.setCurrentTabIndex (PlayTab); };
+    phrasePanel.onHeightChanged   = [this] { if (currentTab() == PlayTab) layoutPage(); };
+    reharmPanel.onWriteToPhrase   = [this] (const std::vector<std::pair<gl::Voicing, double>>& chords, bool replace)
+    {
+        phrasePanel.writeChords (chords, replace);
+        tabs.setCurrentTabIndex (PlayTab);
+    };
     trainerPanel.onDisplayChanged = [this] { updateDisplay(); };
     trackerPanel.onDisplayChanged = [this] { if (currentTab() == TrackerTab) updateDisplay(); };
     shapesPanel.onDisplayChanged  = [this] { if (currentTab() == ShapesTab) updateDisplay(); };
@@ -367,7 +372,7 @@ int GuitarLabEditor::panelHeight (int width)
         case ShapesTab:  return shapesPanel.heightFor (width);
         case ReharmTab:  return reharmPanel.heightFor (width);
         case TrackerTab: return 430;
-        case PlayTab:    return 480;
+        case PlayTab:    return phrasePanel.heightFor();
         case TrainerTab: return 330;
         default:         return 400;
     }

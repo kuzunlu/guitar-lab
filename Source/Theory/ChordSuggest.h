@@ -62,4 +62,15 @@ namespace gl
     // Scales rooted on the chord's root that hold every chord note and stay as close to the key as they can.
     // Best first, at most two.
     std::vector<ScaleIdea> scalesForChord (const Chord& chord, const Key& key);
+
+    // A whole progression drawn as a walk over the Tonnetz, from the key's home chord: `length` major and minor
+    // chords, each 1-3 P/L/R steps from the one before. Spice 0 = smooth steps that stay in the key; 0.5 = two-step
+    // film moves too; 1 = far jumps (N, S, H) and runs round the hexatonic / octatonic cycles. The last chord leads
+    // back to the first, so the walk can loop. The same seed gives the same walk.
+    struct WalkStep
+    {
+        Chord chord;
+        std::string move;   // how it got there: "R", "P then L", "S (slide)", "L (round the hexatonic cycle)"; "" = start
+    };
+    std::vector<WalkStep> tonnetzWalk (const Key& key, int length, double spice, unsigned seed);
 }

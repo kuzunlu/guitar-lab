@@ -93,6 +93,11 @@ namespace gl
         std::function<void (const juce::String&)> onSendChords; // "To Reharm Lab": the chords as a progression
         void timerTick();          // called by the editor ~30 times a second
         bool wantsOneAtATime() const; // Write mode: the tracker listens like Mono (the editor switches it)
+        int heightFor() const;     // the page height this tab needs (taller with the Tonnetz shown)
+        // Chords from the Reharm Lab (shape, beats): replace = the whole phrase, else at the cursor (the cursor moves on).
+        // One Undo step.
+        void writeChords (const std::vector<std::pair<Voicing, double>>& chords, bool replace);
+        std::function<void()> onHeightChanged;
 
         void resized() override;
         void paint (juce::Graphics&) override;
@@ -120,6 +125,7 @@ namespace gl
         void deleteSelection();
         void pasteClipboard();
         void moveSelection (double beats);
+        void lengthenSelection (double beats);  // the selected notes (and the rest of their chords) ring longer / shorter
         void transposeSelection (int semitones);
         void moveSelectionString (int direction); // -1 = to the next higher string, +1 = lower; same pitch
         void selectAll();
@@ -130,6 +136,11 @@ namespace gl
         void recommend();
         void selectIdea (int index);    // into the chord builder (blue rings) and heard
         void writeIdea (int index);     // written at the cursor, then the ideas for the chord after it
+        void chooseChord (const Chord& chord);   // its shapes, smoothest from the chord before first; shows the first
+        void showShape (int which);     // one of those shapes into the chord builder, heard
+        void writeChosen();             // the chord builder written at the cursor, then the next ideas
+        Voicing chordBefore() const;    // the shape written last before the cursor (empty: none)
+        void updateTonnetz();
 
         void setZoom (float factor);    // 0 = fit the whole phrase
         void updateLoopButton();
@@ -163,7 +174,8 @@ namespace gl
         juce::ToggleButton loopToggle { "Loop section" }, metronomeToggle { "Metronome" }, countInToggle { "Count-in" };
         juce::TextButton zoomOutButton { "-" }, zoomInButton { "+" }, zoomFitButton { "Fit" },
                          copyButton { "Copy" }, cutButton { "Cut" }, pasteButton { "Paste" },
-                         earlierButton { "<" }, laterButton { ">" }, pitchUpButton { "+1" }, pitchDownButton { "-1" };
+                         earlierButton { "<" }, laterButton { ">" }, pitchUpButton { "+1" }, pitchDownButton { "-1" },
+                         shorterButton { "Shorter" }, longerButton { "Longer" };
         juce::Label zoomLabel, editLabel;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> metronomeAtt;
         std::vector<NoteEvent>& clipboard = proc.work.clipboard; // starts relative to the first copied note (kept in the processor)
@@ -182,6 +194,14 @@ namespace gl
         Key& ideaKey = proc.work.phraseIdeaKey;
         juce::String ideaKeyText;           // "key F major (or D minor), solo with F major pentatonic (F G A C D)"
         int ideaToken = 0;                  // the idea heard last (its notes stop after a while)
+        juce::TextButton prevShapeButton { "<" }, nextShapeButton { ">" };
+        std::vector<Voicing> shapes;        // the shapes of the chosen idea, the smoothest move first
+        int shapeIndex = 0;
+        juce::String shapeTitle;            // the strip title while a chord is chosen
+        juce::ComboBox chordStepBox;        // after a chord: 1 = the cursor goes to the next bar, 2 = one step
+        juce::ToggleButton tonnetzToggle { "Tonnetz" };
+        TonnetzView tonnetz;
+        static constexpr int kTonnetzHeight = 260;
 
         // Recording the real guitar (tracked notes) into the phrase
         juce::TextButton recordButton { "Record guitar" };
@@ -195,6 +215,7 @@ namespace gl
         std::vector<FretPos> chordBuilder;
         std::vector<std::string>& undoStack = proc.work.phraseUndo; // kept in the processor: survives closing the window
         int restoreViewX = -1;                 // scroll position to put back after the first layout
+        juce::Rectangle<int> commandArea;      // the strip with play / record / edit / export (drawn in paint)
         bool loadingControls = false;
         int  liveString = -1;
 

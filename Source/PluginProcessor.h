@@ -119,6 +119,16 @@ public:
         std::vector<gl::TimedChord> reharmIdeas;  // "Recommend": ideas for the next chord
         unsigned reharmIdeaRound = 0;
         int reharmIdeaSelected = -1;
+        struct ReharmState   // the Reharm Lab before a change (its Undo)
+        {
+            juce::String input;
+            int keyTonic = 0;
+            bool keyMinor = false;
+            std::vector<gl::TimedChord> result;
+            std::vector<gl::Voicing> voicings;
+            std::vector<int> voicingChoice;
+        };
+        std::vector<ReharmState> reharmUndo;
 
         // Trainer
         std::optional<gl::Question> question;

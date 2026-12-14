@@ -588,6 +588,120 @@ static void testTonnetz()
                 any.rootInBass = false;
                 check (! findVoicings (i.chord, guitar, any, 1).empty(), "rich ideas: " + i.chord.name() + " has a shape");
             }
+
+    // The named bigger moves: each is three P/L/R steps, and goes back the same way.
+    const Chord cm { 0, ChordQuality::Minor };
+    checkEq (tonnetzMove (cMaj, 'N'), (Chord { 5, ChordQuality::Minor }), "tonnetz: C -N-> Fm");
+    checkEq (tonnetzMove (cMaj, 'S'), (Chord { 1, ChordQuality::Minor }), "tonnetz: C -S-> C#m");
+    checkEq (tonnetzMove (cMaj, 'H'), (Chord { 8, ChordQuality::Minor }), "tonnetz: C -H-> Abm");
+    checkEq (tonnetzMove (cm, 'N'), (Chord { 7, ChordQuality::Major }), "tonnetz: Cm -N-> G");
+    checkEq (tonnetzMove (cm, 'S'), (Chord { 11, ChordQuality::Major }), "tonnetz: Cm -S-> B");
+    checkEq (tonnetzMove (cm, 'H'), (Chord { 4, ChordQuality::Major }), "tonnetz: Cm -H-> E");
+    for (int root = 0; root < 12; ++root)
+        for (auto q : { ChordQuality::Major, ChordQuality::Minor })
+            for (char m : { 'N', 'S', 'H' })
+            {
+                const Chord from { root, q }, to = tonnetzMove (from, m);
+                checkEq (tonnetzMove (to, m), from, "tonnetz: " + std::string (1, m) + " goes back the same way");
+                checkEq ((int) tonnetzMoves (from, to, 6).value_or ("").size(), 3, "tonnetz: " + std::string (1, m) + " is three steps");
+                checkEq (tonnetzJump (from, to).value_or ('?'), m, "tonnetz: the jump is named");
+            }
+    check (! tonnetzJump (cMaj, am), "tonnetz: C -> Am is no named jump");
+    checkEq (tonnetzJump (Chord { 0, ChordQuality::Major7 }, Chord { 1, ChordQuality::Minor7 }).value_or ('?'), 'S', "tonnetz: Cmaj7 -> C#m7 is a slide");
+
+    // The cycles: 6 chords (hexatonic) and 8 (octatonic), each one P, L/R step from the one before, and round again.
+    const auto hexatonic = tonnetzCycle (cMaj, 'L'), octatonic = tonnetzCycle (cMaj, 'R');
+    checkEq ((int) hexatonic.size(), 6, "tonnetz: the hexatonic cycle has 6 chords");
+    checkEq ((int) octatonic.size(), 8, "tonnetz: the octatonic cycle has 8 chords");
+    checkEq (hexatonic[2], (Chord { 8, ChordQuality::Major }), "tonnetz: C Cm Ab ...");
+    checkEq (octatonic[2], (Chord { 3, ChordQuality::Major }), "tonnetz: C Cm Eb ...");
+    for (const auto* cycle : { &hexatonic, &octatonic })
+        for (size_t i = 0; i < cycle->size(); ++i)
+            checkEq ((int) tonnetzMoves ((*cycle)[i], (*cycle)[(i + 1) % cycle->size()], 3).value_or ("??").size(), 1,
+                     "tonnetz: a cycle goes one step at a time");
+
+    // Any chord as notes on the grid: triads are their triangle, 7ths two triangles or a triangle and a note,
+    // dim / aug / sus chords a line.
+    auto shapeOf = [] (const char* symbol)
+    {
+        const auto chord = parseChordSymbol (symbol);
+        check (chord.has_value(), std::string ("tonnetz shape: reads ") + symbol);
+        return tonnetzShape (chord.value_or (Chord {}), -6, 8, -1, 2, 0.0, 0.0);
+    };
+    auto inLine = [] (const std::vector<TonnetzPoint>& p, int df, int dt)
+    {
+        for (size_t i = 0; i < p.size(); ++i)
+            for (size_t j = 0; j < p.size(); ++j)
+                if (i != j && (p[j].fifths - p[i].fifths) * dt != (p[j].thirds - p[i].thirds) * df) return false;
+        return true;
+    };
+    checkEq ((int) tonnetzFilled (shapeOf ("C")).size(), 1, "tonnetz shape: C is one triangle");
+    checkEq ((int) tonnetzFilled (shapeOf ("Cmaj7")).size(), 2, "tonnetz shape: Cmaj7 is two triangles");
+    checkEq ((int) tonnetzFilled (shapeOf ("Am7")).size(), 2, "tonnetz shape: Am7 is two triangles");
+    const auto g7 = shapeOf ("G7");
+    checkEq ((int) g7.size(), 4, "tonnetz shape: G7 has 4 points");
+    checkEq ((int) tonnetzFilled (g7).size(), 1, "tonnetz shape: G7 is one triangle and a note");
+    check (std::count_if (g7.begin(), g7.end(), [&] (const TonnetzPoint& p)
+           { return std::any_of (g7.begin(), g7.end(), [&] (const TonnetzPoint& q) { return tonnetzTouch (p, q); }); }) == 4,
+           "tonnetz shape: the 7th of G7 touches its triangle");
+    check (inLine (shapeOf ("Bdim"), 1, -1) && inLine (shapeOf ("Cdim7"), 1, -1), "tonnetz shape: dim chords are a line of minor thirds");
+    check (inLine (shapeOf ("Caug"), 0, 1), "tonnetz shape: an aug chord is a line of major thirds");
+    check (inLine (shapeOf ("Csus4"), 1, 0) && inLine (shapeOf ("Csus2"), 1, 0), "tonnetz shape: sus chords are a line of fifths");
+    checkEq ((int) shapeOf ("Cdim7").size(), 4, "tonnetz shape: Cdim7 has 4 points");
+    for (const char* big : { "C13", "Cmaj7#11", "G7alt" })
+    {
+        auto notes = parseChordSymbol (big).value_or (Chord {}).pitchClasses();
+        std::sort (notes.begin(), notes.end());
+        notes.erase (std::unique (notes.begin(), notes.end()), notes.end());
+        checkEq (shapeOf (big).size(), notes.size(), std::string ("tonnetz shape: ") + big + " has all its notes");
+    }
+    for (const auto& p : shapeOf ("F#m7b5"))
+        check (p.fifths >= -6 && p.fifths <= 8 && p.thirds >= -1 && p.thirds <= 2, "tonnetz shape: inside the grid");
+
+    // The Tonnetz walk: from home, 1-3 steps each, the same seed = the same walk, spice makes it wilder.
+    double stepsAt[2] = { 0, 0 };
+    int inKeyAt[2] = { 0, 0 }, named = 0, count = 0;
+    std::vector<Chord> cTriads;
+    for (int d = 0; d < 7; ++d)
+        if (auto t = tonnetzTriad (c.diatonicChord (d, false))) cTriads.push_back (*t);
+    for (unsigned seed = 0; seed < 30; ++seed)
+        for (int s = 0; s < 2; ++s)
+        {
+            const auto walk = tonnetzWalk (c, 8, s == 0 ? 0.0 : 1.0, seed);
+            checkEq ((int) walk.size(), 8, "tonnetz walk: 8 chords");
+            checkEq (walk.front().chord, cMaj, "tonnetz walk: starts at home");
+            check (! (walk.back().chord == cMaj), "tonnetz walk: does not end on the first chord (it loops back to it)");
+            for (size_t i = 1; i < walk.size(); ++i)
+            {
+                const auto n = tonnetzMoves (walk[i - 1].chord, walk[i].chord, 3);
+                check (n && ! n->empty(), "tonnetz walk: each chord is 1-3 steps from the one before");
+                stepsAt[s] += n ? (double) n->size() : 9.0;
+                inKeyAt[s] += std::find (cTriads.begin(), cTriads.end(), walk[i].chord) != cTriads.end() ? 1 : 0;
+                check (! walk[i].move.empty(), "tonnetz walk: every move is named");
+                if (s == 1 && (walk[i].move.find ("(") != std::string::npos || walk[i].move == "N")) ++named;
+            }
+            if (s == 0) count += 7;
+        }
+    check (stepsAt[0] < stepsAt[1] * 0.7, "tonnetz walk: spice 0 takes shorter steps than spice 1");
+    check (inKeyAt[0] >= count * 8 / 10, "tonnetz walk: spice 0 stays mostly in the key");
+    check (inKeyAt[1] < inKeyAt[0], "tonnetz walk: spice 1 leaves the key more");
+    check (named >= 10, "tonnetz walk: spice 1 uses N/S/H jumps and cycles");
+    check (tonnetzWalk (c, 6, 0.5, 3)[3].chord == tonnetzWalk (c, 6, 0.5, 3)[3].chord, "tonnetz walk: the same seed, the same walk");
+    std::printf ("  tonnetz walk: steps per move %.2f at 0%%, %.2f at 100%%; in key %d/%d at 0%%, %d/%d at 100%%; named %d\n",
+                 stepsAt[0] / count, stepsAt[1] / count, inKeyAt[0], count, inKeyAt[1], count, named);
+
+    // Recommend goes on round a cycle and names the jumps.
+    const auto afterP = nextChordIdeas (parseProgression ("C Cm", c), c);
+    auto findIdea = [] (const std::vector<ChordIdea>& list, const Chord& chord, const char* text)
+    {
+        return std::any_of (list.begin(), list.end(), [&] (const ChordIdea& i) { return i.chord == chord && i.reason.find (text) != std::string::npos; });
+    };
+    check (findIdea (afterP, { 8, ChordQuality::Major }, "hexatonic cycle (C Cm Ab Abm E Em)"), "tonnetz: after C Cm, Ab goes on round the hexatonic cycle");
+    check (findIdea (afterP, { 3, ChordQuality::Major }, "octatonic cycle"), "tonnetz: after C Cm, Eb goes on round the octatonic cycle");
+    const auto afterL = nextChordIdeas (parseProgression ("C Em", c), c);
+    check (findIdea (afterL, { 4, ChordQuality::Major }, "hexatonic cycle (C Em E Abm Ab Cm)"), "tonnetz: after C Em, E goes on the other way round");
+    check (findIdea (ideas, { 1, ChordQuality::Minor }, "slide (S)"), "tonnetz: after C, C#m is named the slide");
+    check (findIdea (ideas, { 8, ChordQuality::Minor }, "hexatonic pole (H)"), "tonnetz: after C, Abm is named the hexatonic pole");
 }
 
 static void testChordSuggest()
@@ -595,6 +709,14 @@ static void testChordSuggest()
     const Key cMajor { 0, false }, aMinor { 9, true }, dMinor { 2, true }, fMajor { 5, false };
     auto chords = [] (const char* text) { return parseProgression (text, Key {}); };
     auto same = [] (const Key& a, const Key& b) { return a.tonic == b.tonic && a.minor == b.minor; };
+
+    // Names spelled for the key: flats for borrowed chords, sharps for a diminished chord leading up a half step.
+    checkEq (chordNameInKey ({ 10, ChordQuality::Minor }, cMajor), std::string ("Bbm"), "spelling: Bbm in C");
+    checkEq (chordNameInKey ({ 8, ChordQuality::Major }, cMajor), std::string ("Ab"), "spelling: Ab (bVI) in C");
+    checkEq (chordNameInKey ({ 8, ChordQuality::Diminished7 }, cMajor), std::string ("G#dim7"), "spelling: G#dim7 into Am in C");
+    checkEq (chordNameInKey ({ 1, ChordQuality::Diminished7 }, cMajor), std::string ("C#dim7"), "spelling: C#dim7 into Dm in C");
+    checkEq (chordNameInKey ({ 8, ChordQuality::Diminished7 }, fMajor), std::string ("G#dim7"), "spelling: G#dim7 into Am in F");
+    checkEq (chordNameInKey ({ 1, ChordQuality::Diminished7 }, dMinor), std::string ("C#dim7"), "spelling: C#dim7 in D minor");
 
     // The key.
     check (same (guessKeys (chords ("C G Am F")).front().key, cMajor), "C G Am F is in C major");

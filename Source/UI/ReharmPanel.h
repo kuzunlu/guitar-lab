@@ -26,6 +26,7 @@ namespace gl
         int selected = -1;
         juce::String title;
         bool ideaCards = false;     // chord ideas: names spelled for the key, no lengths, the reason on two lines
+        int playing = -1;           // the card sounding now (Play), lit
         std::function<void (int)> onClick;                                  // -1 = empty space
         std::function<void (int)> onDoubleClick;
         std::function<void (const std::vector<double>&)> onLengthsChanged;  // new beats per chord, after a drag
@@ -54,10 +55,12 @@ namespace gl
     };
 
     class ReharmPanel : public juce::Component,
-                        private juce::ListBoxModel
+                        private juce::ListBoxModel,
+                        private juce::Timer
     {
     public:
         ReharmPanel (GuitarLabProcessor& p, FretboardComponent& board, PianoComponent& piano);
+        ~ReharmPanel() override;
 
         void refresh();                 // after the instrument changed or a project was loaded
         void restoreUi();               // after a project was loaded: the controls come back
@@ -71,13 +74,15 @@ namespace gl
         void guitarNote (int string, int fret, int movedFrom);
         bool wantsOneAtATime() const { return isShowing() && hearToggle.getToggleState(); } // the tracker listens like Mono
 
-        std::function<void()> onPhraseReplaced; // "Send to phrase" wrote new notes
+        // "Send to phrase" / "Add at cursor": these shapes and lengths (beats) go into the phrase (replace = all of it)
+        std::function<void (const std::vector<std::pair<Voicing, double>>&, bool replace)> onWriteToPhrase;
         std::function<void()> onDisplayChanged; // fretboard / piano should redraw marks
         std::function<void()> onHeightChanged;  // the number of suggestions changed: the page must be laid out again
         int heightFor (int width);              // height that shows every suggestion (the whole page scrolls)
 
         void resized() override;
         void paint (juce::Graphics&) override;
+        void visibilityChanged() override;
 
     private:
         // ListBoxModel (suggestion list)
@@ -93,7 +98,7 @@ namespace gl
         void updateSuggestionHeader();
 
         Key currentKey() const;
-        void parseInput();
+        void parseInput (bool undoable = true);   // undoable = Undo can go back to before it
         void readOriginal();            // reads the typed progression into `original` (the result stays)
         void runReharm();
         void revoice();
@@ -103,7 +108,12 @@ namespace gl
         void showHoverShape (bool resultRow, int index); // the chord diagram of the card under the mouse (-1 = hide)
         void nextVoicing();
         void playVoicing (const Voicing& v);
-        void sendToPhrase();
+        void sendToPhrase (bool atCursor);
+        void pushUndo();                // the progression, key and bottom row as they are now, for Undo
+        void undo();
+        void startPlaying();            // Play: the bottom row, looped, strummed, at the tempo
+        void stopPlaying();
+        void timerCallback() override;
         VoicingOptions voicingOptions() const;
 
         // Chords entered by playing, and ideas for the next chord
@@ -117,6 +127,7 @@ namespace gl
         void selectIdea (int index);
         void updateAddButton();
         void updateKeyInfo();
+        void makeWalk();                        // "Tonnetz walk": a new progression from the key's home chord
 
         GuitarLabProcessor& proc;
         FretboardComponent& board;
@@ -130,13 +141,22 @@ namespace gl
         juce::ToggleButton rootBass { "Root in bass" }, openStrings { "Open strings" };
         juce::TextButton reharmButton { "Reharmonize" }, newIdeaButton { "New idea" }, resetButton { "Reset" },
                          nextVoicingButton { "Next voicing" }, applyButton { "Apply suggestion" }, sendButton { "Send to phrase" },
-                         showAllButton { "Show all" };
+                         showAllButton { "Show all" }, undoButton { "Undo" }, playButton { "Play" }, sendAtCursorButton { "Add at cursor" };
+        std::vector<GuitarLabProcessor::PanelWork::ReharmState>& undoStack = proc.work.reharmUndo;
+        // Play: when it started, the chord sounding (loop * 1000 + card), when that chord started, the strings still to strum
+        double playStartMs = 0.0, chordStartMs = 0.0;
+        int playingKey = -1;
+        std::vector<FretPos> strumLeft;
         juce::ToggleButton hearToggle { "Guitar notes" };
         juce::TextButton addChordButton { "Add chord" }, removeLastButton { "Remove last" },
                          recommendButton { "Recommend" }, shuffleButton { "Shuffle" }, useIdeaButton { "Use it" };
         juce::Label keyInfo, spiceLabel;
+        juce::ComboBox walkLengthBox;
+        juce::TextButton walkButton { "Tonnetz walk" };
+        unsigned walkRound = 0;
+        juce::String walkInput, walkMoves;       // the last walk's progression and its moves (shown while it is the input)
         juce::Slider spice;                      // 0..100 %: how colourful Shuffle's chords are
-        static constexpr int kIdeasHeight = 86, kTonnetzHeight = 240;
+        static constexpr int kIdeasHeight = 86, kTonnetzHeight = 260;
         int keyInfoLines = 1;
 
         ChordStrip originalStrip, resultStrip, ideaStrip;

@@ -55,6 +55,11 @@ namespace gl
     std::vector<Voicing> voiceLead (const std::vector<Chord>& chords, const Instrument& inst,
                                     const VoicingOptions& options, int startFret = 3);
 
+    // Every voicing of a chord (up to maxResults), the one the hand reaches most easily from `previous` first
+    // (the shape before it; empty frets = nothing before: the ones near startFret first).
+    std::vector<Voicing> voicingsFrom (const Chord& chord, const Voicing& previous, const Instrument& inst,
+                                       const VoicingOptions& options, int startFret = 3, int maxResults = 40);
+
     // Text like "x32010" (low to high). Frets above 9 are written in brackets: "x(10)(12)..."
     std::string voicingToText (const Voicing& v);
 }

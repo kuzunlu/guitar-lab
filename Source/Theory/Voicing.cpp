@@ -266,6 +266,34 @@ namespace gl
         }
     }
 
+    std::vector<Voicing> voicingsFrom (const Chord& chord, const Voicing& previous, const Instrument& inst,
+                                       const VoicingOptions& opt, int startFret, int maxResults)
+    {
+        auto found = findVoicings (chord, inst, opt, maxResults);
+        if (found.empty())   // relax the rules so there is always something
+        {
+            auto loose = opt;
+            loose.rootInBass = false;
+            loose.maxSpan = 5;
+            loose.minStrings = 2;
+            found = findVoicings (chord, inst, loose, maxResults);
+        }
+
+        // Same cost as voiceLead: the search's own rank plus how far the hand moves.
+        const bool none = previous.numPlayed() == 0;
+        std::vector<std::pair<double, size_t>> order;
+        for (size_t j = 0; j < found.size(); ++j)
+        {
+            Voicing from = previous;
+            from.frets.resize (found[j].frets.size(), kMuted);
+            order.push_back ({ (double) j * 0.15 + (none ? std::abs (centre (found[j]) - startFret) * 0.3 : moveCost (from, found[j])), j });
+        }
+        std::stable_sort (order.begin(), order.end());
+        std::vector<Voicing> out;
+        for (auto& o : order) out.push_back (found[o.second]);
+        return out;
+    }
+
     std::vector<Voicing> voiceLead (const std::vector<Chord>& chords, const Instrument& inst,
                                     const VoicingOptions& opt, int startFret)
     {

@@ -286,6 +286,11 @@ namespace gl
     // -----------------------------------------------------------------------
     std::string chordNameInKey (const Chord& chord, const Key& key)
     {
+        // A diminished chord outside the key is a raised note leading up a half step (G#dim7 -> Am in C): sharps.
+        const auto scale = key.scale();
+        if ((chord.quality == ChordQuality::Diminished || chord.quality == ChordQuality::Diminished7)
+            && ! has (scale, chord.root) && has (scale, wrap12 (chord.root - 1)))
+            return chord.name (false);
         return chord.name (flatsFor (chord.root, key));
     }
 
@@ -359,10 +364,35 @@ namespace gl
                     if (! moves || moves->size() < 2
                         || std::any_of (candidates.begin(), candidates.end(), [&] (const Candidate& x) { return x.chord == t; }))
                         continue;
-                    candidates.push_back ({ t, moves->size() == 2 ? 1.2 : 0.8,
-                                            "Tonnetz: " + tonnetzMovesText (*moves) + " from " + name (before.back(), key)
-                                                + (moves->size() == 2 ? ": a surprising, film-music move" : ": a far, dramatic jump"), 2 });
+                    const auto jump = tonnetzJump (before.back(), t);
+                    candidates.push_back ({ t, jump ? 1.2 : moves->size() == 2 ? 1.2 : 0.8,
+                                            jump ? "Tonnetz: " + tonnetzJumpText (*jump, name (before.back(), key))
+                                                 : "Tonnetz: " + tonnetzMovesText (*moves) + " from " + name (before.back(), key)
+                                                       + (moves->size() == 2 ? ": a surprising, film-music move" : ": a far, dramatic jump"), 2 });
                 }
+
+        // The Tonnetz "highways": after one P, L or R step, the next step that goes on round the hexatonic cycle
+        // (P and L in turn) or the octatonic cycle (P and R in turn). Film composers circle on these.
+        struct CycleStep { Chord chord; std::string why; };
+        std::vector<CycleStep> cycleSteps;
+        if (before.size() >= 2)
+            if (const auto a = tonnetzTriad (before[before.size() - 2]), b = tonnetzTriad (before.back()); a && b)
+                if (const auto moves = tonnetzMoves (*a, *b, 1); moves && moves->size() == 1)
+                    for (char other : { 'L', 'R' })
+                    {
+                        const char last = (*moves)[0];
+                        if (last != 'P' && last != other)
+                            continue;
+                        const Chord next = tonnetzMove (*b, last == 'P' ? other : 'P');
+                        auto cycle = tonnetzCycle (*a, other);   // P first; the other way round when they began with L or R
+                        if (last != 'P') std::reverse (cycle.begin() + 1, cycle.end());
+                        std::string round;
+                        for (const auto& c : cycle) round += (round.empty() ? "" : " ") + name (c, key);
+                        cycleSteps.push_back ({ next, std::string (other == 'L' ? "goes on round the hexatonic cycle" : "goes on round the octatonic cycle")
+                                                          + " (" + round + ")" });
+                        if (std::none_of (candidates.begin(), candidates.end(), [&] (const Candidate& x) { return x.chord == next; }))
+                            candidates.push_back ({ next, 1.0, "", 2 });
+                    }
 
         for (const auto& cand : candidates)
         {
@@ -418,6 +448,12 @@ namespace gl
 
                 else if (shared == 1)
                     score += 0.35;
+
+                for (const auto& step : cycleSteps)
+                    if (const auto t = tonnetzTriad (c); t && *t == step.chord && c.bass < 0)
+                        parts.push_back ({ 1.6, step.why });
+                if (const auto jump = tonnetzJump (last, c); jump && cand.kind.rfind ("Tonnetz", 0) != 0)
+                    parts.push_back ({ 0.5, tonnetzJumpText (*jump, from) });
 
                 const Role a = roleOf (last, key), b = roleOf (c, key);
                 if (a == Role::Home && b == Role::Away)            parts.push_back ({ 1.5, "moves away from home" });
@@ -578,6 +614,74 @@ namespace gl
             for (int s : steps) notes.push_back (wrap12 (root + s));
             return notes;
         }
+    }
+
+    std::vector<WalkStep> tonnetzWalk (const Key& key, int length, double spice, unsigned seed)
+    {
+        spice = std::clamp (spice, 0.0, 1.0);
+        const Chord home { key.tonic, key.minor ? ChordQuality::Minor : ChordQuality::Major };
+        std::vector<WalkStep> walk { { home, "" } };
+        std::mt19937 random (seed * 2654435761u + 7u);
+
+        std::vector<Chord> inKey;
+        for (int d = 0; d < 7; ++d)
+            if (auto t = tonnetzTriad (key.diatonicChord (d, false))) inKey.push_back (*t);
+        auto steps = [] (const Chord& a, const Chord& b) { return (int) tonnetzMoves (a, b, 6).value_or ("??????").size(); };
+
+        // Each next chord is drawn at random, weighted: the step count spice asks for (1 = smooth .. 3 = wild), the
+        // key's own chords at low spice, N/S/H jumps and runs round a cycle at high spice, few repeats, and the last
+        // chord close to the first so the walk can loop.
+        const double wantSteps = 1.0 + 2.0 * spice;
+        for (int i = 1; i < length; ++i)
+        {
+            const Chord& now = walk.back().chord;
+            std::optional<char> lastMove;
+            if (walk.size() >= 2)
+                if (const auto m = tonnetzMoves (walk[walk.size() - 2].chord, now, 1); m && m->size() == 1) lastMove = (*m)[0];
+
+            std::vector<std::pair<double, WalkStep>> options;
+            for (int root = 0; root < 12; ++root)
+                for (auto q : { ChordQuality::Major, ChordQuality::Minor })
+                {
+                    const Chord c { root, q };
+                    const int n = steps (now, c);
+                    if (n == 0 || n > 3) continue;
+                    double w = std::exp (-1.2 * (n - wantSteps) * (n - wantSteps));
+                    if (std::find (inKey.begin(), inKey.end(), c) != inKey.end()) w *= 1.0 + 25.0 * (1.0 - spice) * (1.0 - spice);
+                    std::string move = tonnetzMovesText (*tonnetzMoves (now, c, 3));
+                    if (const auto jump = tonnetzJump (now, c))
+                    {
+                        w *= 1.0 + 2.0 * spice;
+                        move = jump == 'N' ? "N" : jump == 'S' ? "S (slide)" : "H (hexatonic pole)";
+                    }
+                    if (lastMove && n == 1)
+                        for (char other : { 'L', 'R' })
+                            if ((*lastMove == 'P' || *lastMove == other) && c == tonnetzMove (now, *lastMove == 'P' ? other : 'P'))
+                            {
+                                w *= 1.0 + 4.0 * spice;
+                                move += other == 'L' ? " (round the hexatonic cycle)" : " (round the octatonic cycle)";
+                            }
+                    if (std::any_of (walk.begin(), walk.end(), [&] (const WalkStep& s) { return s.chord == c; })) w *= 0.3;
+                    if (walk.size() >= 2 && walk[walk.size() - 2].chord == c) w *= 0.15;
+                    if (i == length - 1)
+                    {
+                        if (c == home) continue;
+                        w *= std::exp (-1.5 * (steps (c, home) - 1));   // back home in one step is best
+                    }
+                    options.push_back ({ w, { c, move } });
+                }
+
+            double total = 0.0;
+            for (auto& o : options) total += o.first;
+            double pick = std::uniform_real_distribution<double> (0.0, total) (random);
+            for (auto& o : options)
+                if ((pick -= o.first) <= 0.0 || &o == &options.back())
+                {
+                    walk.push_back (o.second);
+                    break;
+                }
+        }
+        return walk;
     }
 
     std::vector<ScaleIdea> scalesForKey (const Key& key)

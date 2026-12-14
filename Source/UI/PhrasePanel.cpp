@@ -579,12 +579,66 @@ namespace gl
         spice.setTextValueSuffix (" %");
         spice.setTextBoxStyle (juce::Slider::TextBoxRight, false, 44, 20);
         spice.setTooltip (spiceTooltip());
-        spice.onValueChange = [this] { if (ideaRound > 0 && ! ideas.empty()) recommend(); };
+        spice.onValueChange = [this]
+        {
+            tonnetz.spice = spice.getValue() / 100.0;
+            tonnetz.repaint();
+            if (ideaRound > 0 && ! ideas.empty()) recommend();
+        };
         addAndMakeVisible (spice);
         memory.remember (spice, "spice");
 
+        prevShapeButton.setTooltip ("Other shape (back)\nThe chosen chord (click an idea first) in another fingering. The first shape "
+                                    "is the one your hand reaches most easily from the chord before the cursor; the others come in "
+                                    "order of how far the hand moves.\nClicking the chosen idea again also shows the next shape.");
+        prevShapeButton.onClick = [this] { showShape (shapeIndex - 1); };
+        addAndMakeVisible (prevShapeButton);
+        nextShapeButton.setTooltip ("Other shape (next)\nThe chosen chord (click an idea first) in another fingering: the next one "
+                                    "in order of how far the hand moves from the chord before the cursor.\n"
+                                    "Clicking the chosen idea again does the same. Double-click (or Add chord) writes the shape shown.");
+        nextShapeButton.onClick = [this] { showShape (shapeIndex + 1); };
+        addAndMakeVisible (nextShapeButton);
+        prevShapeButton.setEnabled (false);
+        nextShapeButton.setEnabled (false);
+
+        chordStepBox.addItem ("Chord: half bar", 5);
+        chordStepBox.addItem ("Chord: next bar", 1);
+        chordStepBox.addItem ("Chord: 2 bars", 3);
+        chordStepBox.addItem ("Chord: 4 bars", 4);
+        chordStepBox.addItem ("Chord: one step", 2);
+        chordStepBox.setSelectedId (1, juce::dontSendNotification);
+        chordStepBox.setTooltip ("How long a chord lasts\nFor Add chord and the Recommend ideas you write. The chord rings until "
+                                 "then, and the cursor jumps there for the next chord.\n"
+                                 "Half bar: to the next half bar (two chords a bar).\n"
+                                 "Next bar: to the end of its bar (one chord a bar, the usual way to sketch a progression).\n"
+                                 "2 bars / 4 bars: to the end of its bar, then 1 or 3 bars more (slow songs, long pads).\n"
+                                 "One step: one Step, the cursor moves on one Step (for rhythm parts).\n"
+                                 "To change a chord already written: select one of its notes, then Shorter / Longer.");
+        addAndMakeVisible (chordStepBox);
+        memory.remember (chordStepBox, "chordStep");
+
+        tonnetzToggle.setToggleState (true, juce::dontSendNotification);
+        tonnetzToggle.setTooltip ("Tonnetz\nShows the Tonnetz under the tab: your chords before the cursor as a path over the grid of "
+                                  "chords, the ideas outlined in blue, and how smooth or spicy every move from the last chord is. "
+                                  "Click a triangle to hear it, double-click to write it at the cursor.\nOff: more room for the tab.");
+        tonnetzToggle.onClick = [this]
+        {
+            resized();
+            if (onHeightChanged) onHeightChanged();
+        };
+        addAndMakeVisible (tonnetzToggle);
+        memory.remember (tonnetzToggle, "tonnetz");
+
+        tonnetz.onClick = [this] (const Chord& c) { ideaStrip.selected = -1; ideaStrip.repaint(); chooseChord (c); };
+        tonnetz.onDoubleClick = [this] (const Chord& c) { chooseChord (c); writeChosen(); };
+        addChildComponent (tonnetz);
+
         ideaStrip.ideaCards = true;
-        ideaStrip.onClick = [this] (int i) { selectIdea (i); };
+        ideaStrip.onClick = [this] (int i)
+        {
+            if (i >= 0 && i == ideaStrip.selected && ! shapes.empty()) showShape (shapeIndex + 1);   // again: the next shape
+            else selectIdea (i);
+        };
         ideaStrip.onDoubleClick = [this] (int i) { writeIdea (i); };
         ideaStrip.chords = ideas;
         ideaStrip.key = ideaKey;
@@ -702,7 +756,15 @@ namespace gl
         laterButton.onClick     = [this] { moveSelection (stepBeats()); };
         pitchUpButton.onClick   = [this] { transposeSelection (1); };
         pitchDownButton.onClick = [this] { transposeSelection (-1); };
-        for (auto* eb : { &copyButton, &cutButton, &pasteButton, &earlierButton, &laterButton, &pitchUpButton, &pitchDownButton })
+        shorterButton.setTooltip ("Shorter (Shift + Left)\nThe selected notes ring one Step shorter. Selecting one note of a "
+                                  "strummed chord changes the whole chord.");
+        longerButton.setTooltip ("Longer (Shift + Right)\nThe selected notes ring one Step longer (set Step to 1 bar for big "
+                                 "jumps). Selecting one note of a strummed chord changes the whole chord. Past the end, the "
+                                 "phrase grows.");
+        shorterButton.onClick   = [this] { lengthenSelection (-stepBeats()); };
+        longerButton.onClick    = [this] { lengthenSelection (stepBeats()); };
+        for (auto* eb : { &copyButton, &cutButton, &pasteButton, &earlierButton, &laterButton, &pitchUpButton, &pitchDownButton,
+                          &shorterButton, &longerButton })
             addAndMakeVisible (eb);
 
         // --- Tab view ---
@@ -1099,18 +1161,28 @@ namespace gl
             if (p.string < proc.instrument.numStrings())
                 v.frets[(size_t) p.string] = p.fret;
 
+        // The chord rings to the next half bar / the end of its bar (4 beats a bar), plus 1 or 3 bars for 2 / 4 bars;
+        // the cursor goes there.
+        const int choice = chordStepBox.getSelectedId();
+        const double grid = choice == 5 ? 2.0 : 4.0;
+        const double extra = choice == 3 ? 4.0 : choice == 4 ? 12.0 : 0.0;
+        const double length = choice == 2 ? stepBeats() : (std::floor (tab.cursor / grid + 1.0e-9) + 1.0) * grid + extra - tab.cursor;
         const double bpm = proc.params.getRawParameterValue (ParamIDs::internalBpm)->load();
-        proc.phrase.addChord (v, tab.cursor, stepBeats(), (int) velocity.getValue(), strumDownToggle.getToggleState(),
+        proc.phrase.addChord (v, tab.cursor, length, (int) velocity.getValue(), strumDownToggle.getToggleState(),
                               strumMs.getValue(), bpm, (Technique) (techniqueBox.getSelectedId() - 1));
 
-        tab.cursor += stepBeats();
+        tab.cursor += length;
         if (tab.cursor >= proc.phrase.lengthBeats - 1e-9)
         {
-            if (proc.phrase.lengthBeats < 512 * 4.0) proc.phrase.lengthBeats += 4.0;   // past the end: one more bar
+            if (proc.phrase.lengthBeats < 512 * 4.0)   // past the end: the phrase grows to hold the chord and one more bar
+                proc.phrase.lengthBeats = std::min (512 * 4.0, (std::floor (tab.cursor / 4.0 + 1.0e-9) + 1.0) * 4.0);
             else tab.cursor = 0.0;
         }
 
         chordBuilder.clear();
+        shapes.clear();
+        prevShapeButton.setEnabled (false);
+        nextShapeButton.setEnabled (false);
         commit();
     }
 
@@ -1149,8 +1221,9 @@ namespace gl
                     + (keys[1].score >= keys[0].score - 1.0 ? " (or " + juce::String (keys[1].key.name()) + ")" : juce::String())
                     + ", solo with " + scaleText (scalesForKey (ideaKey).back());
         ideaStrip.title = "After " + juce::String (chordNameInKey (chords.back(), ideaKey)) + ":  " + ideaKeyText
-                        + "  -  click to hear, double-click to write it at the cursor";
+                        + "  -  click to hear (again = other shape), double-click to write it at the cursor";
         ideaStrip.repaint();
+        updateTonnetz();
     }
 
     void PhrasePanel::selectIdea (int index)
@@ -1159,24 +1232,50 @@ namespace gl
             return;
         ideaStrip.selected = index;
         ideaStrip.repaint();
+        chooseChord (ideas[(size_t) index].chord);
+    }
 
-        // A shape near the chord before the cursor.
-        int area = 3;
+    Voicing PhrasePanel::chordBefore() const
+    {
+        // The last note before the cursor, and the notes of its chord (same group, or the same start).
+        Voicing v { std::vector<int> ((size_t) proc.instrument.numStrings(), kMuted) };
+        const NoteEvent* last = nullptr;
         for (const auto& n : proc.phrase.notes)
-            if (n.start < tab.cursor - 1.0e-9 && n.fret > 0)
-                area = n.fret;   // notes are sorted by start: this ends with the last one before the cursor
-        VoicingOptions near;
-        near.minFret = std::max (0, area - 3);
-        near.maxFret = std::min (kNumFrets, area + 7);
-        const auto& chord = ideas[(size_t) index].chord;
-        auto found = findVoicings (chord, proc.instrument, near, 1);
-        if (found.empty())
-            found = findVoicings (chord, proc.instrument, VoicingOptions {}, 1);
-        if (found.empty())
-            return;
+            if (n.start < tab.cursor - 1.0e-9)
+                last = &n;   // notes are sorted by start: this ends with the last one before the cursor
+        if (last == nullptr)
+            return v;
+        for (const auto& n : proc.phrase.notes)
+            if (n.string >= 0 && n.string < (int) v.frets.size()
+                && (last->group >= 0 ? n.group == last->group : std::abs (n.start - last->start) < 1.0e-6))
+                v.frets[(size_t) n.string] = n.fret;
+        return v;
+    }
 
-        chordBuilder = found.front().positions();
+    void PhrasePanel::chooseChord (const Chord& chord)
+    {
+        // Every shape, the one the hand reaches most easily from the chord before the cursor first.
+        shapes = voicingsFrom (chord, chordBefore(), proc.instrument, VoicingOptions {});
+        const Key key = ideas.empty() ? Key {} : ideaKey;
+        shapeTitle = juce::String (chordNameInKey (chord, key)) + ":  ";
+        if (const auto scales = scalesForChord (chord, key); ! scales.empty())
+            shapeTitle << "solo over it with " << scaleText (scales.front()) << "  -  ";
+        if (! ideas.empty()) shapeTitle << ideaKeyText << "  -  ";
+        showShape (0);
+    }
+
+    void PhrasePanel::showShape (int which)
+    {
+        prevShapeButton.setEnabled (shapes.size() > 1);
+        nextShapeButton.setEnabled (shapes.size() > 1);
+        if (shapes.empty())
+            return;
+        shapeIndex = (which % (int) shapes.size() + (int) shapes.size()) % (int) shapes.size();
+        chordBuilder = shapes[(size_t) shapeIndex].positions();
         board.setMarks (marks());
+        ideaStrip.title = shapeTitle + "shape " + juce::String (shapeIndex + 1) + " of " + juce::String ((int) shapes.size())
+                        + (shapeIndex == 0 ? " (the smoothest move)" : "") + "  -  double-click to write it";
+        ideaStrip.repaint();
 
         // Hear it.
         proc.allLiveNotesOff();
@@ -1191,21 +1290,76 @@ namespace gl
             for (int s = 0; s < strings; ++s)
                 safe->proc.liveNoteOff (s);
         });
-
-        juce::String title = juce::String (chordNameInKey (chord, ideaKey)) + ":  ";
-        if (const auto scales = scalesForChord (chord, ideaKey); ! scales.empty())
-            title << "solo over it with " << scaleText (scales.front()) << "  -  ";
-        ideaStrip.title = title + ideaKeyText + "  -  double-click to write it at the cursor";
     }
 
     void PhrasePanel::writeIdea (int index)
     {
-        selectIdea (index);
+        // The shape shown stays (the player may have picked another one); a new idea starts with the smoothest.
+        if (index != ideaStrip.selected || shapes.empty())
+            selectIdea (index);
+        writeChosen();
+    }
+
+    void PhrasePanel::writeChosen()
+    {
         if (chordBuilder.empty())
             return;
         addChordFromBuilder();
         ideaRound = 0;
         recommend();   // ideas for the chord after it
+    }
+
+    void PhrasePanel::updateTonnetz()
+    {
+        // The same chords Recommend looks at: the ones before the cursor (all of them when it is at the start).
+        std::vector<ChordSpan> before;
+        for (const auto& s : tab.chords)
+            if (s.start < tab.cursor - 1.0e-9 || tab.cursor <= 1.0e-9)
+                before.push_back (s);
+        tonnetz.path.clear();
+        for (const auto& tc : parseTimedProgression (chordsForReharm (before), Key {}))
+            tonnetz.path.push_back (tc.chord);
+        tonnetz.ideas.clear();
+        for (const auto& tc : ideas) tonnetz.ideas.push_back (tc.chord);
+        tonnetz.key = ! ideas.empty() ? ideaKey : tonnetz.path.empty() ? Key {} : guessKeys (tonnetz.path).front().key;
+        tonnetz.spice = spice.getValue() / 100.0;
+        tonnetz.repaint();
+    }
+
+    void PhrasePanel::writeChords (const std::vector<std::pair<Voicing, double>>& chords, bool replace)
+    {
+        if (chords.empty())
+            return;
+        pushUndo();
+        if (replace)
+        {
+            proc.phrase.clear();
+            tab.cursor = 0.0;
+        }
+        const double bpm = proc.params.getRawParameterValue (ParamIDs::internalBpm)->load();
+        double beat = tab.cursor;
+        for (const auto& [v, beats] : chords)
+        {
+            proc.phrase.addChord (v, beat, beats, 96, true, 20.0, bpm);
+            beat += beats;
+        }
+        if (replace)
+            proc.phrase.lengthBeats = std::max (4.0, std::ceil (beat / 4.0 - 1.0e-9) * 4.0);
+        else
+        {
+            // The cursor goes after the chords; the phrase grows so the cursor stays inside it (up to 512 bars).
+            tab.cursor = beat;
+            proc.phrase.lengthBeats = std::min (512 * 4.0, std::max (proc.phrase.lengthBeats, (std::floor (beat / 4.0 + 1.0e-9) + 1.0) * 4.0));
+            tab.cursor = std::min (tab.cursor, proc.phrase.lengthBeats - stepBeats());
+        }
+        commit();
+        statusLabel.setText (juce::String ((int) chords.size()) + (replace ? " chords written (the phrase was replaced; Undo brings it back)"
+                                                                            : " chords added at the cursor"), juce::dontSendNotification);
+    }
+
+    int PhrasePanel::heightFor() const
+    {
+        return 520 + (tonnetzToggle.getToggleState() ? kTonnetzHeight + 4 : 0);
     }
 
     // -----------------------------------------------------------------------
@@ -1267,6 +1421,7 @@ namespace gl
 
         tab.gridStep = stepBeats();
         tab.chords = chordTimeline (proc.phrase, proc.instrument);
+        updateTonnetz();
         // Zoom. "Auto" (the start): short phrases fill the width, long ones scroll.
         const float fit = (tabViewport.getWidth() - kTabLeft * 2) / (float) std::max (1.0, proc.phrase.lengthBeats);
         tab.pxPerBeat = autoFit ? std::max (kPxPerBeat, fit) : juce::jlimit (1.0f, 400.0f, kPxPerBeat * zoom);
@@ -1538,6 +1693,39 @@ namespace gl
         selectMatching (moved);
     }
 
+    void PhrasePanel::lengthenSelection (double beats)
+    {
+        auto idx = selectedIndices();
+        if (idx.empty())
+        {
+            statusLabel.setText ("Select a note first (click it; one note of a chord changes the whole chord).", juce::dontSendNotification);
+            return;
+        }
+        // One note of a strummed chord takes the rest of its chord along.
+        auto& notes = proc.phrase.notes;
+        for (size_t k = 0, count = idx.size(); k < count; ++k)
+            if (const int group = notes[(size_t) idx[k]].group; group >= 0)
+                for (int i = 0; i < (int) notes.size(); ++i)
+                    if (notes[(size_t) i].group == group && std::find (idx.begin(), idx.end(), i) == idx.end())
+                        idx.push_back (i);
+
+        pushUndo();
+        std::vector<NoteEvent> changed;
+        double end = 0.0;
+        for (int i : idx)
+        {
+            auto& n = notes[(size_t) i];
+            n.length = std::max (0.0625, n.length + beats);   // never shorter than a 64th
+            end = std::max (end, n.start + n.length);
+            changed.push_back (n);
+        }
+        if (end > proc.phrase.lengthBeats)   // longer than the phrase: it grows (whole bars, up to 512)
+            proc.phrase.lengthBeats = std::min (512 * 4.0, std::ceil (end / 4.0 - 1.0e-9) * 4.0);
+        commit();
+        selectMatching (changed);
+        statusLabel.setText ("Length: " + juce::String (changed.front().length, 2) + " beats", juce::dontSendNotification);
+    }
+
     void PhrasePanel::transposeSelection (int semitones)
     {
         const auto idx = selectedIndices();
@@ -1600,6 +1788,8 @@ namespace gl
         if (ctrl && (code == 'A' || code == 'a')) { selectAll(); return true; }
         if (ctrl && (code == 'Z' || code == 'z')) { undo(); return true; }
         if (k == juce::KeyPress::returnKey && writeToggle.getToggleState()) { nextStep(); return true; }
+        if (code == juce::KeyPress::leftKey && mods.isShiftDown())  { lengthenSelection (-stepBeats()); return true; }
+        if (code == juce::KeyPress::rightKey && mods.isShiftDown()) { lengthenSelection (stepBeats()); return true; }
         if (code == juce::KeyPress::leftKey)  { moveSelection (-stepBeats()); return true; }
         if (code == juce::KeyPress::rightKey) { moveSelection (stepBeats()); return true; }
         if (code == juce::KeyPress::upKey)    { if (mods.isShiftDown()) moveSelectionString (-1); else transposeSelection (1); return true; }
@@ -1635,6 +1825,11 @@ namespace gl
     void PhrasePanel::paint (juce::Graphics& g)
     {
         g.fillAll (theme::background);
+        // The command bar (play, record, edit, export) on a strip of its own, apart from the writing settings.
+        g.setColour (theme::panel);
+        g.fillRoundedRectangle (commandArea.toFloat(), 6.0f);
+        g.setColour (theme::outline);
+        g.drawRoundedRectangle (commandArea.toFloat().reduced (0.5f), 6.0f, 1.0f);
     }
 
     void PhrasePanel::resized()
@@ -1643,14 +1838,40 @@ namespace gl
         auto row = [&r] { auto x = r.removeFromTop (26); r.removeFromTop (4); return x; };
         auto put = [] (juce::Rectangle<int>& x, juce::Component& c, int w) { c.setBounds (x.removeFromLeft (w)); x.removeFromLeft (4); };
 
+        // The command bar: playing and recording, then editing, then getting the phrase out. Groups are set apart.
+        commandArea = r.removeFromTop (2 * 26 + 4 + 8);
+        r.removeFromTop (6);
+        auto bar = commandArea.reduced (6, 4);
+        auto gap = [] (juce::Rectangle<int>& x) { x.removeFromLeft (16); };
+
+        auto t1 = bar.removeFromTop (26);
+        bar.removeFromTop (4);
+        put (t1, playButton, 70);      put (t1, recordButton, 120);    put (t1, countInToggle, 90);
+        put (t1, loopToggle, 110);     put (t1, metronomeToggle, 100);
+        gap (t1);
+        put (t1, exportButton, 100);   put (t1, dragArea, 120);        put (t1, toReharmButton, 110);
+
+        auto t2 = bar.removeFromTop (26);
+        put (t2, undoButton, 60);      put (t2, clearButton, 60);
+        gap (t2);
+        put (t2, deleteButton, 90);    put (t2, cutButton, 44);        put (t2, copyButton, 50);   put (t2, pasteButton, 52);
+        gap (t2);
+        put (t2, editLabel, 66);
+        put (t2, earlierButton, 28);   put (t2, laterButton, 28);      put (t2, pitchUpButton, 32); put (t2, pitchDownButton, 32);
+        put (t2, shorterButton, 62);   put (t2, longerButton, 58);
+        gap (t2);
+        put (t2, zoomLabel, 44);       put (t2, zoomOutButton, 28);    put (t2, zoomInButton, 28); put (t2, zoomFitButton, 40);
+        gap (t2);
+        statusLabel.setBounds (t2);
+
+        // The writing settings.
         auto a = row();
         put (a, writeToggle, 110);
         put (a, stepLabel, 40);        put (a, stepBox, 80);
         put (a, barsLabel, 52);        put (a, barsBox, 90);
+        put (a, snapLabel, 40);        put (a, snapBox, 80);
         put (a, techniqueLabel, 72);   put (a, techniqueBox, 150);
         put (a, velLabel, 60);         put (a, velocity, 170);
-        put (a, recordButton, 120);
-        put (a, snapLabel, 40);        put (a, snapBox, 80);
 
         auto b = row();
         put (b, bendLabel, 40);        put (b, bendBox, 150);   put (b, bendAmountBox, 110);
@@ -1664,33 +1885,33 @@ namespace gl
         put (c, strumLabel, 44);       put (c, strumMs, 150);
         put (c, chordButton, 90);
         put (c, directionBox, 120);    put (c, nextStepButton, 76);
-        put (c, deleteButton, 90);
-        put (c, undoButton, 60);
-        put (c, clearButton, 60);
-        put (c, playButton, 60);
-        put (c, exportButton, 100);
-        put (c, dragArea, 120);
-        put (c, toReharmButton, 110);
-
-        auto d = row();
-        put (d, loopToggle, 110);      put (d, metronomeToggle, 100);  put (d, countInToggle, 90);
-        put (d, zoomLabel, 44);        put (d, zoomOutButton, 28);     put (d, zoomInButton, 28);  put (d, zoomFitButton, 40);
-        put (d, editLabel, 66);
-        put (d, copyButton, 50);       put (d, cutButton, 44);         put (d, pasteButton, 52);
-        put (d, earlierButton, 28);    put (d, laterButton, 28);       put (d, pitchUpButton, 32); put (d, pitchDownButton, 32);
-        statusLabel.setBounds (d);
 
         auto e = r.removeFromTop (kIdeasHeight);
         r.removeFromTop (4);
-        auto buttons = e.removeFromLeft (190).withTrimmedTop (18);
+        auto buttons = e.removeFromLeft (330).withTrimmedTop (18);
         auto top = buttons.removeFromTop (24);
         recommendButton.setBounds (top.removeFromLeft (100));
         top.removeFromLeft (4);
-        shuffleButton.setBounds (top);
+        shuffleButton.setBounds (top.removeFromLeft (76));
+        top.removeFromLeft (4);
+        chordStepBox.setBounds (top);
         buttons.removeFromTop (4);
         auto bottom = buttons.removeFromTop (24);
         spiceLabel.setBounds (bottom.removeFromLeft (40));
-        spice.setBounds (bottom);
+        spice.setBounds (bottom.removeFromLeft (110));
+        bottom.removeFromLeft (4);
+        prevShapeButton.setBounds (bottom.removeFromLeft (24));
+        bottom.removeFromLeft (2);
+        nextShapeButton.setBounds (bottom.removeFromLeft (24));
+        bottom.removeFromLeft (4);
+        tonnetzToggle.setBounds (bottom);
+
+        tonnetz.setVisible (tonnetzToggle.getToggleState());
+        if (tonnetzToggle.getToggleState())
+        {
+            tonnetz.setBounds (r.removeFromBottom (kTonnetzHeight));
+            r.removeFromBottom (4);
+        }
 
         e.removeFromLeft (4);
         ideaStrip.setBounds (e);

@@ -87,6 +87,11 @@ namespace gl
 
             g.setColour (tc.substituted ? theme::accent.withAlpha (0.16f) : theme::panelLight);
             g.fillRoundedRectangle (r, 5.0f);
+            if (i == playing)
+            {
+                g.setColour (theme::sounding.withAlpha (0.22f));
+                g.fillRoundedRectangle (r, 5.0f);
+            }
             g.setColour (i == selected ? theme::sounding : (tc.substituted ? theme::accent : theme::panelLight.brighter (0.3f)));
             g.drawRoundedRectangle (r.reduced (0.5f), 5.0f, i == selected ? 2.5f : 1.0f);
 
@@ -105,7 +110,7 @@ namespace gl
                                   juce::Justification::centredTop, 2, 1.0f);
                 continue;
             }
-            g.drawText (juce::String (tc.chord.name (key.prefersFlats())), r.withHeight (r.getHeight() * 0.5f).translated (0, 4),
+            g.drawText (juce::String (chordNameInKey (tc.chord, key)), r.withHeight (r.getHeight() * 0.5f).translated (0, 4),
                         juce::Justification::centred, true);
 
             g.setColour (theme::textDim);
@@ -165,7 +170,7 @@ namespace gl
             dragPxPerBeat = (float) (area.getWidth() / std::max (0.5, dragTotal));
             return;
         }
-        if (onClick)
+        if (onClick && e.getNumberOfClicks() < 2)   // the second click of a double-click is the double-click
             onClick (cardAt (e.position));
     }
 
@@ -307,8 +312,15 @@ namespace gl
         addAndMakeVisible (newIdeaButton);
 
         resetButton.setTooltip ("Reset\nGoes back to your original progression.");
-        resetButton.onClick = [this] { result = original; revoice(); };
+        resetButton.onClick = [this] { pushUndo(); result = original; revoice(); };
         addAndMakeVisible (resetButton);
+
+        undoButton.setTooltip ("Undo\nGoes back one change: the progression, the key and the bottom row as they were before it. "
+                               "Works for typing, Add chord, Remove last, Use it, Tonnetz walk, Reharmonize, New idea, Reset, "
+                               "applied suggestions, dragged lengths and Next voicing. Press again to go back further.");
+        undoButton.onClick = [this] { undo(); };
+        undoButton.setEnabled (false);
+        addAndMakeVisible (undoButton);
 
         // Voicing options
         label (spanLabel, "Hand stretch", "Hand stretch (frets)\nThe largest number of frets the voicing may cover. "
@@ -347,11 +359,24 @@ namespace gl
         nextVoicingButton.onClick = [this] { nextVoicing(); };
         addAndMakeVisible (nextVoicingButton);
 
-        sendButton.setTooltip ("Send to phrase\nWrites the reharmonized progression into the phrase as strummed chords "
-                               "(one chord per card, using the voicings shown), so it plays in your DAW and can be exported as MIDI.\n"
-                               "Warning: this REPLACES the notes in the current phrase.");
-        sendButton.onClick = [this] { sendToPhrase(); };
+        playButton.setTooltip ("Play / Stop\nPlays the bottom row over and over: each chord strummed with the shape shown, as long "
+                               "as its card, at Guitar Lab's tempo (the Tempo of Play & Write). The card sounding is lit.\n"
+                               "Press again to stop. Changing the chords while it plays is fine: it plays the new ones.");
+        playButton.onClick = [this] { if (isTimerRunning()) stopPlaying(); else startPlaying(); };
+        addAndMakeVisible (playButton);
+
+        sendButton.setTooltip ("Send to phrase\nWrites the bottom row into the phrase of Play & Write as strummed chords "
+                               "(one chord per card, with the shapes shown, as long as the cards), so it plays in your DAW and can "
+                               "be exported as MIDI.\nThis REPLACES the notes in the phrase (Undo in Play & Write brings them back). "
+                               "To keep them, use Add at cursor.");
+        sendButton.onClick = [this] { sendToPhrase (false); };
         addAndMakeVisible (sendButton);
+
+        sendAtCursorButton.setTooltip ("Add at cursor\nWrites the bottom row into the phrase of Play & Write at its yellow cursor, "
+                                       "after what is already there: the notes in the phrase stay. The cursor moves to the end of "
+                                       "the chords, and the phrase grows if needed.\nUndo in Play & Write takes it back.");
+        sendAtCursorButton.onClick = [this] { sendToPhrase (true); };
+        addAndMakeVisible (sendAtCursorButton);
 
         errorLabel.setColour (juce::Label::textColourId, theme::bad);
         addAndMakeVisible (errorLabel);
@@ -372,6 +397,7 @@ namespace gl
         resultStrip.onClick = [this] (int i) { selectCard (true, i); };
         resultStrip.onLengthsChanged = [this] (const std::vector<double>& beats)
         {
+            pushUndo();
             for (size_t i = 0; i < beats.size() && i < result.size(); ++i) result[i].beats = beats[i];
             revoice();
         };
@@ -443,14 +469,34 @@ namespace gl
         };
         addAndMakeVisible (useIdeaButton);
 
-        label (spiceLabel, "Spice", spiceTooltip());
+        label (spiceLabel, "Spice", spiceTooltip() + "\nOn the Tonnetz below it also lights up the triangles of that "
+                                                     "colour: low = smooth (green), middle = surprising (orange), high = wild (red).");
         spice.setRange (0, 100, 1);
         spice.setValue (25, juce::dontSendNotification);
         spice.setTextValueSuffix (" %");
         spice.setTextBoxStyle (juce::Slider::TextBoxRight, false, 50, 20);
         spice.setTooltip (spiceLabel.getTooltip());
-        spice.onValueChange = [this] { if (ideaRound > 0 && ! ideas.empty()) { makeIdeas(); updateView(); } };
+        spice.onValueChange = [this]
+        {
+            tonnetz.spice = spice.getValue() / 100.0;
+            tonnetz.repaint();
+            if (ideaRound > 0 && ! ideas.empty()) { makeIdeas(); updateView(); }
+        };
         addAndMakeVisible (spice);
+
+        for (int n : { 4, 6, 8, 12, 16 })
+            walkLengthBox.addItem (juce::String (n) + " chords", n);
+        walkLengthBox.setSelectedId (8, juce::dontSendNotification);
+        walkLengthBox.setTooltip ("Walk length\nHow many chords the Tonnetz walk draws.");
+        addAndMakeVisible (walkLengthBox);
+        walkButton.setTooltip ("Tonnetz walk\nDraws a whole progression as a walk over the Tonnetz, starting on the home chord of "
+                               "the key in the key boxes. Each chord is 1 to 3 steps from the one before; the last one leads "
+                               "back to the first, so it loops.\nSpice sets the style: low = smooth steps that stay in the key "
+                               "(pop), middle = surprising two-step moves (film), high = far jumps (N, S, H) and runs round the "
+                               "hexatonic and octatonic cycles (mystery).\nPress again for another walk. It REPLACES the "
+                               "progression above; the moves are listed in the key box.");
+        walkButton.onClick = [this] { makeWalk(); };
+        addAndMakeVisible (walkButton);
 
         ideaStrip.ideaCards = true;
         ideaStrip.onClick = [this] (int i) { selectIdea (i); };
@@ -477,6 +523,7 @@ namespace gl
 
         memory.remember (hearToggle, "hearGuitar");
         memory.remember (spice, "spice");
+        memory.remember (walkLengthBox, "walkLength");
         memory.remember (amount, "amount");
         memory.remember (span, "stretch");
         memory.remember (area, "area");
@@ -512,8 +559,62 @@ namespace gl
         return o;
     }
 
-    void ReharmPanel::parseInput()
+    ReharmPanel::~ReharmPanel()
     {
+        if (isTimerRunning())
+            proc.allLiveNotesOff();
+    }
+
+    void ReharmPanel::pushUndo()
+    {
+        // The state before the change: the input as last read (the text box may already hold the new text).
+        GuitarLabProcessor::PanelWork::ReharmState s { proc.reharmInput, proc.reharmKeyTonic, proc.reharmKeyMinor, result, voicings, voicingChoice };
+        if (! undoStack.empty())
+        {
+            const auto& top = undoStack.back();
+            auto sameChords = [] (const std::vector<TimedChord>& a, const std::vector<TimedChord>& b)
+            {
+                return a.size() == b.size() && std::equal (a.begin(), a.end(), b.begin(), [] (const TimedChord& x, const TimedChord& y)
+                                                           { return x.chord == y.chord && x.beats == y.beats && x.substituted == y.substituted; });
+            };
+            if (top.input == s.input && top.keyTonic == s.keyTonic && top.keyMinor == s.keyMinor && sameChords (top.result, s.result)
+                && top.voicings == s.voicings)
+                return;   // nothing changed since the last one
+        }
+        undoStack.push_back (std::move (s));
+        if (undoStack.size() > 100)
+            undoStack.erase (undoStack.begin());
+        undoButton.setEnabled (true);
+    }
+
+    void ReharmPanel::undo()
+    {
+        if (undoStack.empty())
+            return;
+        const auto s = undoStack.back();
+        undoStack.pop_back();
+        input.setText (s.input, juce::dontSendNotification);
+        keyRoot.setSelectedId (s.keyTonic + 1, juce::dontSendNotification);
+        keyMode.setSelectedId (s.keyMinor ? 2 : 1, juce::dontSendNotification);
+        readOriginal();
+        result = s.result;
+        selectedIndex = -1;
+        if (! ideas.empty())
+            makeIdeas();   // the ideas follow the progression
+        if (s.voicings.size() == result.size())
+        {
+            voicings = s.voicings;
+            voicingChoice = s.voicingChoice;
+            updateView();
+        }
+        else
+            revoice();
+    }
+
+    void ReharmPanel::parseInput (bool undoable)
+    {
+        if (undoable)
+            pushUndo();
         readOriginal();
         result = original;
         selectedIndex = -1;
@@ -537,6 +638,7 @@ namespace gl
 
     void ReharmPanel::runReharm()
     {
+        pushUndo();
         ReharmOptions o;
         for (int k = 0; k < (int) SubKind::NumKinds; ++k)
             o.enabled[k] = kindToggles[k]->getToggleState();
@@ -618,9 +720,11 @@ namespace gl
         tonnetz.ideas.clear();
         for (auto& tc : ideas) tonnetz.ideas.push_back (tc.chord);
         tonnetz.key = currentKey();
+        tonnetz.spice = spice.getValue() / 100.0;
         tonnetz.repaint();
         shuffleButton.setEnabled (! ideas.empty());
         useIdeaButton.setEnabled (ideaSelected >= 0);
+        undoButton.setEnabled (! undoStack.empty());
         updateKeyInfo();
 
         if (selectedInResult && selectedIndex >= 0 && selectedIndex < (int) voicings.size())
@@ -686,6 +790,7 @@ namespace gl
         const auto alts = findVoicings (result[(size_t) selectedIndex].chord, proc.instrument, voicingOptions(), 16);
         if (alts.empty()) return;
 
+        pushUndo();
         auto& choice = voicingChoice[(size_t) selectedIndex];
         choice = (choice + 1) % (int) alts.size();
         voicings[(size_t) selectedIndex] = alts[(size_t) choice];
@@ -713,23 +818,88 @@ namespace gl
         });
     }
 
-    void ReharmPanel::sendToPhrase()
+    void ReharmPanel::sendToPhrase (bool atCursor)
     {
-        if (result.empty()) return;
+        if (result.empty() || onWriteToPhrase == nullptr) return;
 
-        const double bpm = proc.params.getRawParameterValue (ParamIDs::internalBpm)->load();
-        proc.phrase.clear();
-
-        double beat = 0;
+        // Play & Write writes them (so its Undo can take them back).
+        std::vector<std::pair<Voicing, double>> chords;
         for (size_t i = 0; i < result.size() && i < voicings.size(); ++i)
-        {
-            proc.phrase.addChord (voicings[i], beat, result[i].beats, 96, true, 20.0, bpm);
-            beat += result[i].beats;
-        }
-        proc.phrase.lengthBeats = std::max (4.0, std::ceil (beat / 4.0) * 4.0);
-        proc.phraseChanged();
+            chords.push_back ({ voicings[i], result[i].beats });
+        onWriteToPhrase (chords, ! atCursor);
+    }
 
-        if (onPhraseReplaced) onPhraseReplaced();
+    // -----------------------------------------------------------------------
+    // Play: the bottom row, looped
+    void ReharmPanel::startPlaying()
+    {
+        if (result.empty())
+            return;
+        playStartMs = juce::Time::getMillisecondCounterHiRes();
+        playingKey = -1;
+        playButton.setButtonText ("Stop");
+        startTimer (5);
+        timerCallback();
+    }
+
+    void ReharmPanel::stopPlaying()
+    {
+        if (! isTimerRunning())
+            return;
+        stopTimer();
+        proc.allLiveNotesOff();
+        playingKey = -1;
+        strumLeft.clear();
+        resultStrip.playing = -1;
+        resultStrip.repaint();
+        playButton.setButtonText ("Play");
+    }
+
+    void ReharmPanel::visibilityChanged()
+    {
+        if (! isVisible())
+            stopPlaying();   // another tab: the sound stops
+    }
+
+    void ReharmPanel::timerCallback()
+    {
+        double total = 0.0;
+        for (const auto& tc : result) total += tc.beats;
+        if (result.empty() || voicings.size() != result.size() || total <= 0.0)
+        {
+            stopPlaying();
+            return;
+        }
+
+        // Where the loop is now, in beats, and the card sounding there.
+        const double now = juce::Time::getMillisecondCounterHiRes();
+        const double bpm = proc.params.getRawParameterValue (ParamIDs::internalBpm)->load();
+        const double beats = (now - playStartMs) / 60000.0 * std::max (20.0, bpm);
+        const int loop = (int) std::floor (beats / total);
+        double at = beats - loop * total;
+        int card = 0;
+        while (card + 1 < (int) result.size() && at >= result[(size_t) card].beats)
+            at -= result[(size_t) card++].beats;
+
+        // A new chord: the one before stops, this one is strummed from the lowest string up, 15 ms a string.
+        if (const int key = loop * 1000 + card; key != playingKey)
+        {
+            playingKey = key;
+            proc.allLiveNotesOff();
+            strumLeft.clear();
+            const auto& v = voicings[(size_t) card];
+            for (int s = (int) v.frets.size() - 1; s >= 0; --s)
+                if (v.frets[(size_t) s] != kMuted) strumLeft.push_back ({ s, v.frets[(size_t) s] });
+            chordStartMs = now;
+            resultStrip.playing = card;
+            resultStrip.repaint();
+        }
+        const int played = (int) voicings[(size_t) card].numPlayed() - (int) strumLeft.size();
+        if (! strumLeft.empty() && now - chordStartMs >= played * 15.0)
+        {
+            proc.liveNoteOn (strumLeft.front().string, strumLeft.front().fret);
+            strumLeft.erase (strumLeft.begin());
+        }
     }
 
     std::vector<FretboardComponent::Mark> ReharmPanel::marks() const
@@ -862,6 +1032,29 @@ namespace gl
         }
     }
 
+    void ReharmPanel::makeWalk()
+    {
+        const Key key = currentKey();
+        const auto walk = tonnetzWalk (key, walkLengthBox.getSelectedId(), spice.getValue() / 100.0, ++walkRound);
+        juce::StringArray names;
+        walkMoves = "Tonnetz walk (Spice " + juce::String ((int) spice.getValue()) + "%):  ";
+        for (const auto& step : walk)
+        {
+            names.add (juce::String (chordNameInKey (step.chord, key)));
+            if (! step.move.empty()) walkMoves << "  -" << juce::String (step.move) << "->  ";
+            walkMoves << names[names.size() - 1];
+        }
+        walkInput = names.joinIntoString (" ");
+        input.setText (walkInput, juce::dontSendNotification);
+        clicked.clear();
+        updateAddButton();
+        ideas.clear();   // the old ideas were for the old chords (Recommend would also move the key boxes)
+        ideaRound = 0;
+        ideaSelected = -1;
+        parseInput();
+        updateKeyInfo();
+    }
+
     void ReharmPanel::removeLastChord()
     {
         if (original.empty())
@@ -977,6 +1170,8 @@ namespace gl
                 scaleLine ("Idea ", ideas[(size_t) ideaSelected].chord);
         }
 
+        if (walkMoves.isNotEmpty() && input.getText() == walkInput)
+            lines.insert (0, walkMoves);
         keyInfo.setText (lines.joinIntoString ("\n"), juce::dontSendNotification);
         if (lines.size() != keyInfoLines)
         {
@@ -1000,7 +1195,7 @@ namespace gl
             updateView();
         }
         else
-            parseInput();
+            parseInput (false);
     }
 
     void ReharmPanel::restoreUi()
@@ -1091,6 +1286,7 @@ namespace gl
         const auto* s = listedSuggestion (row);
         if (s == nullptr) return;
 
+        pushUndo();
         result = applySuggestion (result, *s);
         selectedIndex = -1;
         revoice();
@@ -1137,6 +1333,7 @@ namespace gl
         put (a, reharmButton, 100);
         put (a, newIdeaButton, 80);
         put (a, resetButton, 60);
+        put (a, undoButton, 56);
         errorLabel.setBounds (a);
 
         auto b = row (22);
@@ -1149,7 +1346,10 @@ namespace gl
         put (c, rootBass, 110);
         put (c, openStrings, 110);
         put (c, nextVoicingButton, 100);
+        c.removeFromLeft (12);
+        put (c, playButton, 64);
         put (c, sendButton, 120);
+        put (c, sendAtCursorButton, 110);
 
         auto d = row();
         put (d, hearToggle, 104);
@@ -1161,6 +1361,9 @@ namespace gl
         put (d, useIdeaButton, 70);
         put (d, spiceLabel, 44);
         put (d, spice, 170);
+        d.removeFromLeft (16);
+        put (d, walkLengthBox, 96);
+        put (d, walkButton, 104);
 
         auto strips = r.removeFromTop (kStripsHeight);
         originalStrip.setBounds (strips.removeFromTop (strips.getHeight() / 2));
