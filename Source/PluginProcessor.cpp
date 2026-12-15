@@ -239,6 +239,8 @@ void GuitarLabProcessor::syncSettings()
 void GuitarLabProcessor::phraseChanged()
 {
     syncSettings();
+    barBeats = phrase.barBeats();
+    clickBeats = phrase.beatUnit != 8 ? 1.0 : phrase.beatsPerBar % 3 == 0 ? 1.5 : 0.5;
 
     renderedBpm = renderBpm();
     auto newEvents = std::make_shared<std::vector<gl::MidiEvent>> (gl::renderPhrase (phrase, instrument, midiSettings, renderedBpm));
@@ -324,11 +326,14 @@ void GuitarLabProcessor::startCountIn (double startBeat, bool thenRecord)
 
 void GuitarLabProcessor::addClicks (ClickPlan& plan, double fromBeat, double toBeat, double samplesPerBeat, double beatOffset) const
 {
-    // One click on every whole beat in [fromBeat, toBeat). beatOffset: beat 0 of the bar (for the accent).
-    for (double b = std::ceil (fromBeat - 1e-9); b < toBeat && plan.count < (int) plan.at.size(); b += 1.0)
+    // One click on every beat of the time signature in [fromBeat, toBeat), the first of each bar accented.
+    // beatOffset: where a bar starts.
+    const double step = clickBeats.load(), bar = barBeats.load();
+    for (double b = std::ceil ((fromBeat - beatOffset) / step - 1e-9) * step + beatOffset; b < toBeat && plan.count < (int) plan.at.size(); b += step)
     {
         plan.at[(size_t) plan.count] = (int) ((b - fromBeat) * samplesPerBeat);
-        plan.accent[(size_t) plan.count] = std::abs (std::fmod (b - beatOffset, 4.0)) < 1e-6;
+        const double inBar = std::fmod (b - beatOffset, bar);
+        plan.accent[(size_t) plan.count] = inBar < 1e-6 || bar - inBar < 1e-6;
         ++plan.count;
     }
 }
@@ -532,10 +537,11 @@ void GuitarLabProcessor::processBlock (juce::AudioBuffer<float>& audio, juce::Mi
         if (countInReset.exchange (false)) countInClock = 0.0;
         const double spb = currentSampleRate * 60.0 / std::max (1.0, bpm);
         const double from = countInClock, to = countInClock + numSamples / spb;
-        addClicks (clicks, from, std::min (to, 4.0), spb, 0.0);
+        const double bar = barBeats.load();
+        addClicks (clicks, from, std::min (to, bar), spb, 0.0);
         countInClock = to;
-        countInBeat = std::clamp ((int) std::floor (from) + 1, 1, 4);
-        if (to >= 4.0)
+        countInBeat = std::clamp ((int) std::floor (from / clickBeats.load() + 1e-9) + 1, 1, 16);
+        if (to >= bar)
         {
             countingIn = false;
             countInBeat = 0;

@@ -11,7 +11,7 @@ writing tools around one shared fretboard (6, 7 or 8 strings, any tuning).
   Single notes (*Mono*), chords (*Poly*), or one input per string (*Hex* pickup). Bends, slides and vibrato
   are sent per string (one MIDI channel per string, MPE). A step-by-step calibration learns your guitar.
 - **Play & Write**: write guitar phrases with hammer-ons, pull-offs, bends, slides, palm mute and more, or
-  record your playing straight into editable tab. Export as MIDI, PDF, text tab, MusicXML or Guitar Pro 3.
+  record your playing straight into editable tab. Export as MIDI, sheet music (notation + tab), PDF tab, text tab, MusicXML or Guitar Pro 3.
 - **Chord Shapes**: type any chord (`Cmaj7`, `F#m7b5`, `D/F#`) and see every playable shape.
 - **Reharm Lab**: type a progression and get substitutions with playable, voice-led voicings.
 - **Trainer**: note, interval and ear-training quizzes that focus on your weak spots.

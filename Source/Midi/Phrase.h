@@ -75,13 +75,34 @@ namespace gl
         bool   letRing = false;        // ring until the next note on the same string
 
         int    group = -1;             // notes of the same chord share a group number
+
+        int    pick = 0;               // pick stroke shown in the sheet music: 0 = none, 1 = down, 2 = up
+    };
+
+    // A key from a bar on (for the sheet music). automatic = guessed from the notes of that part.
+    struct KeyChange
+    {
+        int  bar = 0;                  // 0 = the first bar
+        int  fifths = 0;               // sharps (> 0) or flats (< 0) in the key signature
+        bool minor = false;
+        bool automatic = true;
     };
 
     struct Phrase
     {
         std::vector<NoteEvent> notes;
-        double lengthBeats = 16.0;     // loop length (4 bars of 4/4)
+        double lengthBeats = 16.0;     // loop length in quarter notes (4 bars of 4/4)
         int    nextGroup = 0;
+
+        // Time signature: beatsPerBar / beatUnit (4/4, 3/4, 6/8, 7/8 ...). Positions stay in quarter notes.
+        int    beatsPerBar = 4;
+        int    beatUnit = 4;
+        double barBeats() const { return beatsPerBar * 4.0 / beatUnit; }   // quarter notes per bar
+
+        std::vector<KeyChange> keys;   // sorted by bar; none = the key is guessed for the whole phrase
+
+        // The key in force at a bar (automatic when nothing is set).
+        KeyChange keyAt (int bar) const;
 
         void add (const NoteEvent& n);
 

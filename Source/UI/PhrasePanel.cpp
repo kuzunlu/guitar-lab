@@ -13,6 +13,31 @@ namespace gl
         constexpr float kTabTop    = 34.0f;   // ruler + the chord names row
 
         const double kStepBeats[] = { 0.25, 0.5, 1.0 / 3.0, 1.0, 2.0, 4.0 };
+
+        // Time signatures of the Time box (id = index + 1).
+        const int kTimes[][2] = { { 4, 4 }, { 3, 4 }, { 2, 4 }, { 5, 4 }, { 6, 4 }, { 2, 2 },
+                                  { 3, 8 }, { 6, 8 }, { 9, 8 }, { 12, 8 }, { 5, 8 }, { 7, 8 } };
+
+        // Keys of the Key box: id 1 = auto (guessed), 2..14 = major with 6 flats .. 6 sharps, 15..27 = minor.
+        const char* kMajorNames[13] = { "Gb", "Db", "Ab", "Eb", "Bb", "F", "C", "G", "D", "A", "E", "B", "F#" };
+        const char* kMinorNames[13] = { "Eb", "Bb", "F", "C", "G", "D", "A", "E", "B", "F#", "C#", "G#", "D#" };
+
+        juce::String keyChoiceName (const KeyChange& k)
+        {
+            if (k.automatic) return "auto";
+            const int i = juce::jlimit (0, 12, k.fifths + 6);
+            return juce::String ((k.minor ? kMinorNames : kMajorNames)[i]) + (k.minor ? " minor" : " major");
+        }
+
+        int keyChoiceId (const KeyChange& k)
+        {
+            return k.automatic ? 1 : (k.minor ? 15 : 2) + juce::jlimit (0, 12, k.fifths + 6);
+        }
+
+        bool sameKey (const KeyChange& a, const KeyChange& b)
+        {
+            return a.automatic == b.automatic && (a.automatic || (a.fifths == b.fifths && a.minor == b.minor));
+        }
     }
 
     // =======================================================================
@@ -59,19 +84,21 @@ namespace gl
             g.fillRect (beatToX (ls), 0.0f, beatToX (le) - beatToX (ls), kRulerH);
         }
 
-        // Grid: fewer lines when zoomed out
+        // Grid: fewer lines when zoomed out; bar lines by the time signature
+        const double barLen = proc.phrase.barBeats();
         double step = gridStep;
         if (step * pxPerBeat < 5.0f) step = 1.0;
-        if (step * pxPerBeat < 5.0f) step = 4.0;
-        const int labelEvery = std::max (1, (int) std::ceil (44.0 / (4.0 * pxPerBeat)));
+        if (step * pxPerBeat < 5.0f) step = barLen;
+        const int labelEvery = std::max (1, (int) std::ceil (44.0 / (barLen * pxPerBeat)));
+        auto onGrid = [] (double b, double unit) { return std::abs (b / unit - std::round (b / unit)) < 1e-6; };
         for (double b = std::floor (fromBeat / step) * step; b <= toBeat + 1e-9; b += step)
         {
-            const bool bar = std::fmod (b, 4.0) < 1e-6;
-            const bool beat = std::fmod (b, 1.0) < 1e-6;
+            const bool bar = onGrid (b, barLen);
+            const bool beat = onGrid (b, 1.0);
             g.setColour (bar ? theme::textDim.withAlpha (0.7f) : theme::textDim.withAlpha (beat ? 0.25f : 0.1f));
             g.drawVerticalLine ((int) beatToX (b), kTabTop, (float) getHeight());
 
-            const int barNo = (int) std::lround (b / 4.0);
+            const int barNo = (int) std::lround (b / barLen);
             if (bar && b < length && barNo % labelEvery == 0)
             {
                 g.setColour (theme::textDim);
@@ -79,6 +106,17 @@ namespace gl
                 g.drawText ((labelEvery == 1 ? "Bar " : "") + juce::String (barNo + 1),
                             juce::Rectangle<float> (beatToX (b) + 3, 0, 60, kRulerH), juce::Justification::centredLeft);
             }
+        }
+
+        // Keys set for the sheet music: "Key: G" (or "Key: auto") at the bar where each part starts
+        g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+        g.setColour (theme::accent);
+        for (const auto& k : proc.phrase.keys)
+        {
+            const double b = k.bar * barLen;
+            if (b < fromBeat - barLen || b > toBeat) continue;
+            g.drawText ("Key: " + juce::String (keyChoiceName (k)), juce::Rectangle<float> (beatToX (b) + 48, 0, 110, kRulerH),
+                        juce::Justification::centredLeft);
         }
 
         // Chord names (chord timeline)
@@ -402,7 +440,7 @@ namespace gl
         addAndMakeVisible (stepBox);
 
         // --- Bars ---
-        label (barsLabel, "Length", "Phrase length\nHow many bars (of 4 beats) the phrase has. The phrase loops over this length "
+        label (barsLabel, "Length", "Phrase length\nHow many bars (of the time signature) the phrase has. The phrase loops over this length "
                                     "when it plays in the DAW. Notes past the end are not played.\n"
                                     "Up to 512 bars (about 17 minutes at 120 BPM). Recording your guitar makes it longer by itself "
                                     "when the take needs it.");
@@ -413,10 +451,48 @@ namespace gl
         {
             if (loadingControls) return;
             pushUndo();
-            proc.phrase.lengthBeats = barsBox.getSelectedId() * 4.0;
+            proc.phrase.lengthBeats = barsBox.getSelectedId() * proc.phrase.barBeats();
             commit();
         };
         addAndMakeVisible (barsBox);
+
+        // --- Time signature (the phrase) ---
+        label (timeLabel, "Time", "Time signature\nThe phrase's beats per bar: 4/4, 3/4 (waltz), 6/8 (two groups of three 8ths), "
+                                  "7/8 (2 + 2 + 3) ...\nIt sets the bar lines here, the metronome and count-in, 'Chord: next bar', "
+                                  "and every export (sheet music, tab, MusicXML, Guitar Pro, MIDI).\n"
+                                  "Notes keep their place in time; the number of bars stays the same.");
+        for (int i = 0; i < (int) std::size (kTimes); ++i)
+            timeBox.addItem (juce::String (kTimes[i][0]) + "/" + juce::String (kTimes[i][1]), i + 1);
+        timeBox.setTooltip (timeLabel.getTooltip());
+        timeBox.onChange = [this]
+        {
+            if (loadingControls) return;
+            const int id = juce::jlimit (1, (int) std::size (kTimes), timeBox.getSelectedId());
+            const int bars = (int) std::ceil (proc.phrase.lengthBeats / proc.phrase.barBeats() - 1.0e-9);
+            pushUndo();
+            proc.phrase.beatsPerBar = kTimes[id - 1][0];
+            proc.phrase.beatUnit = kTimes[id - 1][1];
+            proc.phrase.lengthBeats = juce::jlimit (1, 512, bars) * proc.phrase.barBeats();
+            commit();
+        };
+        addAndMakeVisible (timeBox);
+
+        // --- Key (for the sheet music, from the cursor's bar on) ---
+        label (keyLabel, "Key", "Key for the sheet music\nThe key signature from the bar at the cursor on.\n"
+                                "Auto (the start): guessed from the notes and chords of that part.\n"
+                                "Pick a key to set it by hand, for example when the guess is wrong, or when the song changes key "
+                                "in the middle: put the cursor in the first bar of the new part and pick its key. "
+                                "The sheet music then shows a double bar line and the new key signature there.\n"
+                                "Picking the key of the part before (or Auto at bar 1) removes the change. 'Key: ...' in the ruler "
+                                "shows where each part starts.");
+        keyBox.addItem ("Auto (guessed)", 1);
+        keyBox.addSectionHeading ("Major");
+        for (int i = 0; i < 13; ++i) keyBox.addItem (juce::String (kMajorNames[i]) + " major", 2 + i);
+        keyBox.addSectionHeading ("Minor");
+        for (int i = 0; i < 13; ++i) keyBox.addItem (juce::String (kMinorNames[i]) + " minor", 15 + i);
+        keyBox.setTooltip (keyLabel.getTooltip());
+        keyBox.onChange = [this] { setKeyAtCursor(); };
+        addAndMakeVisible (keyBox);
 
         // --- Technique ---
         label (techniqueLabel, "Technique", "Technique\nHow the note is played. This changes the MIDI:\n"
@@ -432,6 +508,19 @@ namespace gl
         techniqueBox.setTooltip (techniqueLabel.getTooltip());
         techniqueBox.onChange = [this] { applyControlsToSelected(); };
         addAndMakeVisible (techniqueBox);
+
+        // --- Pick stroke (shown in the sheet music) ---
+        label (pickLabel, "Pick", "Pick stroke\nShown over the note in the sheet music (and in MusicXML):\n"
+                                  "Down: the open square sign. Up: the V sign.\n"
+                                  "None (the start): no sign. Mark only the notes where the stroke matters, like a strumming "
+                                  "pattern or alternate picking that is not obvious. It does not change the sound.");
+        pickBox.addItem ("None", 1);
+        pickBox.addItem ("Down", 2);
+        pickBox.addItem ("Up", 3);
+        pickBox.setSelectedId (1, juce::dontSendNotification);
+        pickBox.setTooltip (pickLabel.getTooltip());
+        pickBox.onChange = [this] { applyControlsToSelected(); };
+        addAndMakeVisible (pickBox);
 
         // --- Velocity ---
         label (velLabel, "Velocity", "Velocity\nHow hard the note is picked: 1 = softest, 127 = hardest.\n"
@@ -532,8 +621,11 @@ namespace gl
         exportButton.setTooltip ("Export\nSaves the phrase as a file:\n"
                                  "  - MIDI (.mid): every pitch bend, slide, vibrato and keyswitch, for your DAW.\n"
                                  "  - Text tab (.txt): classic e|--3--5--| tab to paste in a message, forum or notes.\n"
-                                 "  - PDF: a printable tab page, with title, tempo, tuning, bar numbers and all symbols.\n"
-                                 "  - MusicXML: opens in MuseScore, Guitar Pro, Sibelius and Finale, as tab (and notes).\n"
+                                 "  - PDF tab: a printable tab page, with title, tempo, tuning, bar numbers and all symbols.\n"
+                                 "  - Sheet music (PDF): standard notation like a guitar book, with the tab under it or alone. Key signature, "
+                                 "rhythm written by the beat, triplets, a second voice for a held bass, bends, slides, H / P, vibrato, "
+                                 "palm mute, let ring, harmonics, 8va for very high notes.\n"
+                                 "  - MusicXML: opens in MuseScore, Guitar Pro, Sibelius and Finale, as notation and tab.\n"
                                  "  - Guitar Pro 3 (.gp3): opens directly in Guitar Pro (3 to 8), TuxGuitar and Songsterr. Up to 7 strings; "
                                  "GP3 has no palm mute. New: if a file does not open, use MusicXML and tell us.\n"
                                  "Tip: record your guitar, fix the tab by hand, then export.");
@@ -697,9 +789,9 @@ namespace gl
             {
                 if (proc.loopEnd.load() <= proc.loopStart.load())
                 {
-                    const double bar = std::floor (tab.cursor / 4.0) * 4.0;
+                    const double bar = std::floor (tab.cursor / proc.phrase.barBeats()) * proc.phrase.barBeats();
                     proc.loopStart = bar;
-                    proc.loopEnd = std::min (proc.phrase.lengthBeats, bar + 4.0);
+                    proc.loopEnd = std::min (proc.phrase.lengthBeats, bar + proc.phrase.barBeats());
                 }
             }
             else
@@ -793,6 +885,7 @@ namespace gl
         memory.remember (directionBox, "direction");
         memory.remember (stepBox, "step");
         memory.remember (techniqueBox, "technique");
+        memory.remember (pickBox, "pick");
         memory.remember (bendBox, "bend");
         memory.remember (bendAmountBox, "bendAmount");
         memory.remember (slideBox, "slide");
@@ -865,6 +958,7 @@ namespace gl
         s.bpm          = proc.currentBpm();
         s.snapBeats    = snapBeats[juce::jlimit (1, 5, snapBox.getSelectedId()) - 1];
         s.startAt      = tab.cursor;
+        s.barBeats     = proc.phrase.barBeats();
         recorder.start (proc.instrument, s);
 
         // Throw away anything left from before, then start.
@@ -877,7 +971,7 @@ namespace gl
         if (countInToggle.getToggleState() && ! proc.isInternalPlaying() && proc.playheadBeat.load() < 0)
         {
             playbackForRecording = true;
-            proc.startCountIn (std::floor (tab.cursor / 4.0) * 4.0, true);
+            proc.startCountIn (std::floor (tab.cursor / proc.phrase.barBeats()) * proc.phrase.barBeats(), true);
             statusLabel.setText ("Count-in: get ready...", juce::dontSendNotification);
             return;
         }
@@ -935,9 +1029,9 @@ namespace gl
 
         // Make the phrase long enough (1, 2, 4 ... 512 bars, as in the Length box).
         for (int bars : { 1, 2, 4, 8, 16, 32, 64, 128, 256, 512 })
-            if (bars * 4.0 >= end || bars == 512)
+            if (bars * proc.phrase.barBeats() >= end || bars == 512)
             {
-                proc.phrase.lengthBeats = std::max (proc.phrase.lengthBeats, bars * 4.0);
+                proc.phrase.lengthBeats = std::max (proc.phrase.lengthBeats, bars * proc.phrase.barBeats());
                 break;
             }
 
@@ -952,7 +1046,7 @@ namespace gl
     double PhrasePanel::stepBeats() const
     {
         const int id = juce::jlimit (1, 6, stepBox.getSelectedId());
-        return kStepBeats[id - 1];
+        return id == 6 ? proc.phrase.barBeats() : kStepBeats[id - 1];   // 1 bar: by the time signature
     }
 
     void PhrasePanel::pushUndo()
@@ -988,6 +1082,7 @@ namespace gl
         n.length    = stepBeats();
         n.velocity  = (int) velocity.getValue();
         n.technique = (Technique) (techniqueBox.getSelectedId() - 1);
+        n.pick      = juce::jlimit (0, 2, pickBox.getSelectedId() - 1);
 
         const auto preset = (BendPreset) (bendBox.getSelectedId() - 1);
         n.bend = makeBend (preset, preset == BendPreset::QuarterBend ? 0.5 : bendAmountBox.getSelectedId());
@@ -1008,6 +1103,7 @@ namespace gl
     {
         loadingControls = true;
         techniqueBox.setSelectedId ((int) n.technique + 1, juce::dontSendNotification);
+        pickBox.setSelectedId (n.pick + 1, juce::dontSendNotification);
         velocity.setValue (n.velocity, juce::dontSendNotification);
 
         // Find the bend preset that matches the note (or "No bend").
@@ -1034,6 +1130,36 @@ namespace gl
         vibRate.setValue (n.vibratoRateHz, juce::dontSendNotification);
         letRingToggle.setToggleState (n.letRing, juce::dontSendNotification);
         loadingControls = false;
+    }
+
+    void PhrasePanel::setKeyAtCursor()
+    {
+        if (loadingControls) return;
+        const int bar = (int) (tab.cursor / proc.phrase.barBeats() + 1.0e-9);
+        const int id = keyBox.getSelectedId();
+        KeyChange k;
+        k.bar = bar;
+        k.automatic = id <= 1;
+        k.minor = id >= 15;
+        k.fifths = k.automatic ? 0 : (k.minor ? id - 15 : id - 2) - 6;
+
+        pushUndo();
+        auto& keys = proc.phrase.keys;
+        keys.erase (std::remove_if (keys.begin(), keys.end(), [bar] (const KeyChange& c) { return c.bar == bar; }), keys.end());
+        keys.push_back (k);
+        std::sort (keys.begin(), keys.end(), [] (const KeyChange& a, const KeyChange& b) { return a.bar < b.bar; });
+        // A part with the same key as the part before is no change (and Auto at bar 1 is the start anyway).
+        KeyChange before;
+        std::vector<KeyChange> kept;
+        for (const auto& c : keys)
+        {
+            if (! sameKey (c, before)) kept.push_back (c);
+            before = c;
+        }
+        keys = kept;
+        commit();
+        statusLabel.setText ("Key from bar " + juce::String (bar + 1) + ": " + keyChoiceName (k)
+                             + (k.automatic ? " (guessed from the notes of this part)." : "."), juce::dontSendNotification);
     }
 
     void PhrasePanel::applyControlsToSelected()
@@ -1081,7 +1207,7 @@ namespace gl
             tab.cursor += stepBeats();
             if (tab.cursor >= proc.phrase.lengthBeats - 1e-9)
             {
-                if (proc.phrase.lengthBeats < 512 * 4.0) proc.phrase.lengthBeats += 4.0;   // past the end: one more bar
+                if (proc.phrase.lengthBeats < 512 * proc.phrase.barBeats()) proc.phrase.lengthBeats += proc.phrase.barBeats();   // past the end: one more bar
                 else tab.cursor = 0.0;
             }
         }
@@ -1093,7 +1219,7 @@ namespace gl
         tab.cursor += stepBeats();
         if (tab.cursor >= proc.phrase.lengthBeats - 1e-9)
         {
-            if (proc.phrase.lengthBeats < 512 * 4.0) proc.phrase.lengthBeats += 4.0;   // past the end: one more bar
+            if (proc.phrase.lengthBeats < 512 * proc.phrase.barBeats()) proc.phrase.lengthBeats += proc.phrase.barBeats();   // past the end: one more bar
             else tab.cursor = 0.0;
             proc.phraseChanged();
         }
@@ -1169,8 +1295,9 @@ namespace gl
         // The chord rings to the next half bar / the end of its bar (4 beats a bar), plus 1 or 3 bars for 2 / 4 bars;
         // the cursor goes there.
         const int choice = chordStepBox.getSelectedId();
-        const double grid = choice == 5 ? 2.0 : 4.0;
-        const double extra = choice == 3 ? 4.0 : choice == 4 ? 12.0 : 0.0;
+        const double bar = proc.phrase.barBeats();
+        const double grid = choice == 5 ? bar / 2 : bar;
+        const double extra = choice == 3 ? bar : choice == 4 ? 3 * bar : 0.0;
         const double length = choice == 2 ? stepBeats() : (std::floor (tab.cursor / grid + 1.0e-9) + 1.0) * grid + extra - tab.cursor;
         const double bpm = proc.params.getRawParameterValue (ParamIDs::internalBpm)->load();
         proc.phrase.addChord (v, tab.cursor, length, (int) velocity.getValue(), strumDownToggle.getToggleState(),
@@ -1179,8 +1306,8 @@ namespace gl
         tab.cursor += length;
         if (tab.cursor >= proc.phrase.lengthBeats - 1e-9)
         {
-            if (proc.phrase.lengthBeats < 512 * 4.0)   // past the end: the phrase grows to hold the chord and one more bar
-                proc.phrase.lengthBeats = std::min (512 * 4.0, (std::floor (tab.cursor / 4.0 + 1.0e-9) + 1.0) * 4.0);
+            if (proc.phrase.lengthBeats < 512 * bar)   // past the end: the phrase grows to hold the chord and one more bar
+                proc.phrase.lengthBeats = std::min (512 * bar, (std::floor (tab.cursor / bar + 1.0e-9) + 1.0) * bar);
             else tab.cursor = 0.0;
         }
 
@@ -1349,12 +1476,12 @@ namespace gl
             beat += beats;
         }
         if (replace)
-            proc.phrase.lengthBeats = std::max (4.0, std::ceil (beat / 4.0 - 1.0e-9) * 4.0);
+            proc.phrase.lengthBeats = std::max (proc.phrase.barBeats(), std::ceil (beat / proc.phrase.barBeats() - 1.0e-9) * proc.phrase.barBeats());
         else
         {
             // The cursor goes after the chords; the phrase grows so the cursor stays inside it (up to 512 bars).
             tab.cursor = beat;
-            proc.phrase.lengthBeats = std::min (512 * 4.0, std::max (proc.phrase.lengthBeats, (std::floor (beat / 4.0 + 1.0e-9) + 1.0) * 4.0));
+            proc.phrase.lengthBeats = std::min (512 * proc.phrase.barBeats(), std::max (proc.phrase.lengthBeats, (std::floor (beat / proc.phrase.barBeats() + 1.0e-9) + 1.0) * proc.phrase.barBeats()));
             tab.cursor = std::min (tab.cursor, proc.phrase.lengthBeats - stepBeats());
         }
         commit();
@@ -1421,7 +1548,11 @@ namespace gl
     void PhrasePanel::refresh()
     {
         loadingControls = true;
-        barsBox.setSelectedId (juce::jlimit (1, 512, (int) std::round (proc.phrase.lengthBeats / 4.0)), juce::dontSendNotification);
+        barsBox.setSelectedId (juce::jlimit (1, 512, (int) std::ceil (proc.phrase.lengthBeats / proc.phrase.barBeats() - 1.0e-9)), juce::dontSendNotification);
+        for (int i = 0; i < (int) std::size (kTimes); ++i)
+            if (kTimes[i][0] == proc.phrase.beatsPerBar && kTimes[i][1] == proc.phrase.beatUnit)
+                timeBox.setSelectedId (i + 1, juce::dontSendNotification);
+        keyBox.setSelectedId (keyChoiceId (proc.phrase.keyAt ((int) (tab.cursor / proc.phrase.barBeats() + 1.0e-9))), juce::dontSendNotification);
         loadingControls = false;
 
         tab.gridStep = stepBeats();
@@ -1434,7 +1565,7 @@ namespace gl
         tab.repaint();
 
         statusLabel.setText (juce::String ((int) proc.phrase.notes.size()) + " notes   cursor: bar "
-                             + juce::String ((int) (tab.cursor / 4) + 1) + ", beat " + juce::String (std::fmod (tab.cursor, 4.0) + 1.0, 2),
+                             + juce::String ((int) (tab.cursor / proc.phrase.barBeats() + 1.0e-9) + 1) + ", beat " + juce::String (std::fmod (tab.cursor + 1.0e-9, proc.phrase.barBeats()) + 1.0, 2),
                              juce::dontSendNotification);
 
         board.setMarks (marks());
@@ -1451,8 +1582,9 @@ namespace gl
 
         if (proc.isCountingIn())
         {
-            static const char* counts[] = { "", "1", "1  2", "1  2  3", "1  2  3  4" };
-            statusLabel.setText ("Count-in:  " + juce::String (counts[std::clamp (proc.countInBeat.load(), 0, 4)]) + "  ...",
+            juce::String counts;
+            for (int i = 1; i <= proc.countInBeat.load(); ++i) counts << (i > 1 ? "  " : "") << i;
+            statusLabel.setText ("Count-in:  " + counts + "  ...",
                                  juce::dontSendNotification);
         }
         else if (proc.recordingGuitar.load())
@@ -1473,7 +1605,7 @@ namespace gl
 
         juce::MidiMessageSequence seq;
         seq.addEvent (juce::MidiMessage::tempoMetaEvent ((int) (60000000.0 / bpm)), 0);
-        seq.addEvent (juce::MidiMessage::timeSignatureMetaEvent (4, 4), 0);
+        seq.addEvent (juce::MidiMessage::timeSignatureMetaEvent (proc.phrase.beatsPerBar, proc.phrase.beatUnit), 0);
 
         proc.syncSettings();
         for (const auto& e : setupMessages (proc.midiSettings, proc.instrument.numStrings()))
@@ -1518,6 +1650,8 @@ namespace gl
         m.addItem (1, "MIDI file (.mid) - for your DAW");
         m.addItem (2, "Text tab (.txt) - e|--3--5--|");
         m.addItem (3, "PDF tab (.pdf) - to print or share");
+        m.addItem (7, "Sheet music + tab (.pdf) - notation with the tab under it");
+        m.addItem (8, "Sheet music (.pdf) - notation only");
         m.addItem (4, "MusicXML (.musicxml) - MuseScore, Guitar Pro, Sibelius, Finale");
         m.addItem (6, "Guitar Pro 3 (.gp3) - Guitar Pro, TuxGuitar, Songsterr", proc.instrument.numStrings() <= 7);
         m.addSeparator();
@@ -1539,8 +1673,8 @@ namespace gl
 
     void PhrasePanel::exportAs (int kind)
     {
-        static const char* extensions[] = { "", "mid", "txt", "pdf", "musicxml", "", "gp3" };
-        static const char* what[] = { "", "a MIDI file", "text tab", "a PDF", "MusicXML", "", "a Guitar Pro 3 file" };
+        static const char* extensions[] = { "", "mid", "txt", "pdf", "musicxml", "", "gp3", "pdf", "pdf" };
+        static const char* what[] = { "", "a MIDI file", "text tab", "a PDF", "MusicXML", "", "a Guitar Pro 3 file", "sheet music", "sheet music" };
         const juce::String ext (extensions[kind]);
         chooser = std::make_unique<juce::FileChooser> ("Save the phrase as " + juce::String (what[kind]),
                                                        juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
@@ -1565,6 +1699,7 @@ namespace gl
                 const std::string data = kind == 2 ? phraseToTextTab (proc.phrase, proc.instrument, info)
                                        : kind == 3 ? phraseToPdf (proc.phrase, proc.instrument, info)
                                        : kind == 6 ? phraseToGuitarPro3 (proc.phrase, proc.instrument, info)
+                                       : kind == 7 || kind == 8 ? phraseToSheetMusicPdf (proc.phrase, proc.instrument, info, kind == 7)
                                                    : phraseToMusicXml (proc.phrase, proc.instrument, info);
                 juce::FileOutputStream out (file);
                 ok = out.openedOk() && out.write (data.data(), data.size());
@@ -1669,7 +1804,7 @@ namespace gl
         }
         // Make the phrase long enough.
         for (int bars : { 1, 2, 4, 8, 16, 32, 64, 128, 256, 512 })
-            if (bars * 4.0 >= end || bars == 512) { proc.phrase.lengthBeats = std::max (proc.phrase.lengthBeats, bars * 4.0); break; }
+            if (bars * proc.phrase.barBeats() >= end || bars == 512) { proc.phrase.lengthBeats = std::max (proc.phrase.lengthBeats, bars * proc.phrase.barBeats()); break; }
 
         tab.cursor = std::min (end, proc.phrase.lengthBeats - stepBeats());
         commit();
@@ -1725,7 +1860,7 @@ namespace gl
             changed.push_back (n);
         }
         if (end > proc.phrase.lengthBeats)   // longer than the phrase: it grows (whole bars, up to 512)
-            proc.phrase.lengthBeats = std::min (512 * 4.0, std::ceil (end / 4.0 - 1.0e-9) * 4.0);
+            proc.phrase.lengthBeats = std::min (512 * proc.phrase.barBeats(), std::ceil (end / proc.phrase.barBeats() - 1.0e-9) * proc.phrase.barBeats());
         commit();
         selectMatching (changed);
         statusLabel.setText ("Length: " + juce::String (changed.front().length, 2) + " beats", juce::dontSendNotification);
@@ -1891,6 +2026,14 @@ namespace gl
         put (c, strumLabel, 44);       put (c, strumMs, 150);
         put (c, chordButton, 90);
         put (c, directionBox, 120);    put (c, nextStepButton, 76);
+        // Pick, Time and Key: on this row when there is room, else on a row of their own (small windows).
+        juce::Rectangle<int> d;
+        auto* settings = &c;
+        if (c.getWidth() < 12 + 32 + 76 + 34 + 66 + 28 + 120 + 6 * 4) { d = row(); settings = &d; }
+        else c.removeFromLeft (12);
+        put (*settings, pickLabel, 32);  put (*settings, pickBox, 76);
+        put (*settings, timeLabel, 34);  put (*settings, timeBox, 66);
+        put (*settings, keyLabel, 28);   put (*settings, keyBox, 120);
 
         auto e = r.removeFromTop (kIdeasHeight);
         r.removeFromTop (4);

@@ -27,7 +27,7 @@ Tab order (= the `Tab` enum in `PluginEditor.h`, = the `addTab` order):
    `proc.stepInputMono` makes `rebuildTracker` swap Poly for Mono (one note at a time: no overtone ghosts);
    the editor timer sets it from `PhrasePanel::wantsOneAtATime` / `ReharmPanel::wantsOneAtATime` (and back).
    Writing past the end of the phrase adds a bar (up to 512) instead of going back to bar 1. Practice/edit tools: loop a section (drag in the ruler), metronome, zoom, multi-select
-   (Ctrl + click, box drag), copy/cut/paste, move/transpose with buttons or keys. Export: MIDI, text tab, PDF,
+   (Ctrl + click, box drag), copy/cut/paste, move/transpose with buttons or keys. Export: MIDI, text tab, PDF tab, sheet music PDF,
    MusicXML, Guitar Pro 3 (`Midi/TabExport`). Gold chord names under the bar numbers show the harmony over time
    (`Midi/ChordTimeline`); "To Reharm Lab" sends them there. **Recommend** (below the controls): ideas for the chord at
    the cursor from the chords before it (`PhrasePanel::recommend`); click = into the chord builder + heard, double-click
@@ -123,7 +123,7 @@ Inno Setup 6.7.3 is installed for the owner's user only (`%LOCALAPPDATA%\Program
 | Folder | What | Depends on JUCE? |
 |---|---|---|
 | `Source/Theory/` | Notes, instrument + tunings, chords + Roman numerals, reharm engine, voicing search (`findVoicings`, `findShapes` for any note set), trainer logic, `ChordFinder` (notes -> chord names, chord symbol -> notes), `ChordSuggest` (key guess, next-chord ideas, scales), `Tonnetz` (P/L/R moves, the grid) | **No** |
-| `Source/Midi/` | `Phrase` (the note/technique model), `MidiRenderer` (phrase -> MIDI events), `PhraseRecorder` (tracked MIDI -> phrase notes), `TabExport` (tab text for a note; text tab, PDF, MusicXML and GP3 files), `ChordTimeline` (phrase -> chord names over time) | **No** |
+| `Source/Midi/` | `Phrase` (the note/technique model), `MidiRenderer` (phrase -> MIDI events), `PhraseRecorder` (tracked MIDI -> phrase notes), `TabExport` (tab text for a note; text tab, PDF, MusicXML and GP3 files), `ChordTimeline` (phrase -> chord names over time), `Notation` (phrase -> standard notation), `SheetMusic` (the sheet music PDF), `MusicGlyphs` (clef, notes, rests... as PDF paths), `PdfWriter` | **No** |
 | `Source/Tracking/` | `PitchDetector` (YIN on a downsampled copy), `Spectrum` (FFT, tone colour, chroma), `Calibration` + `CalibrationSession` (wizard logic), `GuitarTracker` (audio -> notes/bends/velocity/chords; runs `PolyTracker` in poly mode) | **No** |
 | `Source/Audio/` | `PluckSynth`: small built-in plucked-string sound (one voice per MIDI channel) | Yes |
 | `Source/UI/` | Fretboard, piano, top bar, the five tab panels (`ShapesPanel` = Chord Shapes), `IntonationView`, theme + tooltip look, `Tooltip.h` (tooltips wait 1 s), `UiMemory.h` (panel state that survives closing the window). The top bar's **Manual** button opens `Manual/index.html` next to the app, else the latest GitHub release | Yes |
@@ -315,6 +315,29 @@ Keep `Theory/`, `Midi/` and `Tracking/` free of JUCE, so they stay testable and 
   white boxes, text; no library): bars get the width their notes need and lines are stretched to the page; palm
   mute is "P.M. - - -" above the staff. Guitar Pro 3 (.gp3) is written by hand too (up to 7 strings, no palm mute in
   that format); the newer .gp format is not written.
+- **Sheet music (`Midi/Notation`, `Midi/SheetMusic`, `Midi/MusicGlyphs`, `Midi/PdfWriter`)**: `notate` turns the phrase
+  into standard notation (JUCE-free, 24 ticks per quarter note, in the phrase's time signature: `Meter` = its beats, e.g.
+  6/8 = two dotted quarters, 7/8 = 2 + 2 + 3 8ths; triplets only in x/4); the sheet music PDF (`phraseToSheetMusicPdf`, with
+  or without tab) and the MusicXML (two staves: notation, then tab with string/fret) are both drawn from it. Rules it
+  keeps: each beat gets its own grid (16ths, 8th triplets, 32nds, 16th triplets; the simplest that fits); notes may
+  not cross a stronger place in the bar than they start on (except q-h-q, e-q-e, s-e-s, s-e.); rests stricter (no
+  dotted rests); quarter triplets per half bar; a note ringing a beat or more under later notes that are ALL higher
+  goes to voice 2 (stems down), let ring never does; key = Krumhansl profiles + bass time, minus notes outside the
+  scale, plus a little for the chords (power chords ignored) and the last bass note, per part: `Phrase::keys` sets a key
+  (or Auto) from a bar on (Key box at the cursor); a change = double bar line + new signature (courtesy one at the line end); spelling on the line of fifths
+  (key notes first, naturals before E#/Cb, a semitone up = sharp, down = flat, else closest to the notes around);
+  signs last to the bar line, reminder signs in brackets; 8va for runs at or above A5 written that reach F6.
+  Bends: grace note at the fretted pitch + main note at the bent pitch (release = a second note, split in half);
+  SlideTo = two notes with a line + slur. The PDF draws every music symbol itself as vector paths (no music font, so
+  no font licence); marks over the tab / notes are placed like a skyline (each as low as it fits).
+  H / P with no note before it gets the letter alone (`Span::Letter`, also T); `NoteEvent::pick` (Pick box) = down / up
+  stroke marks. `testNotation` checks the rules and 150 random phrases in 9 time signatures (every voice fills its bars, values match lengths); run it
+  for any change here. To look at a page: `tools/screenshots` renders our PDF operators (`renderPdfPage`).
+- **Time signature (`Phrase::beatsPerBar` / `beatUnit`, Time box):** positions stay in quarter notes; a bar is
+  `Phrase::barBeats()` quarter notes (7/8 = 3.5). Use it, never 4, for bars: tab view, Length, Step "1 bar", chord
+  lengths, loop, count-in, recorder (`Settings::barBeats`), chord timeline (2-beat windows inside each bar), all exports.
+  The processor keeps `barBeats` / `clickBeats` atomics (set in `phraseChanged`) for the metronome: 6/8 clicks dotted
+  quarters, 7/8 8ths. Saved in the phrase text (`M`, `K` lines, pick at the end of `N`; old phrases still load).
 - **Practice tools in the processor:** `loopStart` / `loopEnd` (beats, atomics) loop Guitar Lab's own Play;
   `startCountIn()` plays one bar of clicks, then starts Play at the given bar and (for Record guitar) sets
   `recordingGuitar` in the same block, so the recording uses the transport clock. The metronome is the

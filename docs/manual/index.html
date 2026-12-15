@@ -236,7 +236,7 @@ footer { padding-block: 40px 60px; color: var(--muted); font-size: 0.9rem; }
         <li>Do steps 1–4 of recipe A.</li>
         <li>Open <b>Play &amp; Write</b>. Tick <span class="chip">Count-in</span> and <span class="chip">Metronome</span> if you want to play in time.</li>
         <li>Press <span class="chip">Record guitar</span> (red). After the count-in, play. Press it again to stop.</li>
-        <li>Fix anything by hand (click a note, change it; Undo removes the whole take). Then <span class="chip">Export...</span> as PDF, text tab, MusicXML or Guitar Pro.</li>
+        <li>Fix anything by hand (click a note, change it; Undo removes the whole take). Then <span class="chip">Export...</span> as sheet music, PDF tab, text tab, MusicXML or Guitar Pro.</li>
       </ol>
     </div>
     <div class="recipe">
@@ -393,7 +393,7 @@ footer { padding-block: 40px 60px; color: var(--muted); font-size: 0.9rem; }
 <section id="playwrite">
   <div class="head">
     <h2>Play &amp; Write tab</h2>
-    <p>Holds a <b>phrase</b>: guitar music shown as tab, up to 512 bars (about 17 minutes at 120 BPM). Record it from your real guitar, or write it with the mouse. It plays as MIDI, becomes a MIDI clip, or exports as tab.</p>
+    <p>Holds a <b>phrase</b>: guitar music shown as tab, up to 512 bars (about 17 minutes at 120 BPM). Record it from your real guitar, or write it with the mouse. It plays as MIDI, becomes a MIDI clip, or exports as tab and sheet music.</p>
   </div>
   <figure class="shot"><img src="img/m-play-write.jpg" width="1320" height="544" alt="The Play and Write tab"><figcaption>The gold names under the bar numbers are the chords Guitar Lab found in the phrase.</figcaption></figure>
 
@@ -437,6 +437,9 @@ footer { padding-block: 40px 60px; color: var(--muted); font-size: 0.9rem; }
     <div class="row"><div class="ctl"><span class="chip">Step</span><span class="chip">Technique</span><span class="chip">Velocity</span></div><div class="what"><p>Length of each written note; how it is played (hammer-on, palm mute, harmonic…); how hard (1–127).</p></div><span class="tag opt t">Optional</span></div>
     <div class="row"><div class="ctl"><span class="chip">Bend</span><span class="chip">Slide</span><span class="chip">Vibrato</span><span class="chip">Let ring</span></div><div class="what"><p>Bend shape and amount; slide type and distance; vibrato depth and speed; let the note ring until the next one on its string.</p></div><span class="tag opt t">Optional</span></div>
     <div class="row"><div class="ctl"><span class="chip">Down strum</span><span class="chip">Strum</span><span class="chip">Add chord</span></div><div class="what"><p>Strum direction and time (0 = all at once, 10–30 ms normal); writes the Shift + clicked notes as one chord.</p></div><span class="tag opt t">Optional</span></div>
+    <div class="row"><div class="ctl"><span class="chip">Pick</span></div><div class="what"><p>Pick stroke shown over the note in the sheet music: Down (an open square) or Up (a V). Mark only the notes where it matters, like a strumming pattern. It does not change the sound.</p></div><span class="tag opt t">Optional</span></div>
+    <div class="row"><div class="ctl"><span class="chip">Time</span></div><div class="what"><p>The time signature of the phrase: 4/4, 3/4, 2/4, 5/4, 6/4, 2/2, 3/8, 6/8, 9/8, 12/8, 5/8, 7/8. It sets the bar lines, the metronome and count-in (6/8 clicks on each dotted quarter, 7/8 on each 8th), "Chord: next bar" and every export. Notes keep their place in time and the number of bars stays the same.</p></div><span class="tag opt t">Optional</span></div>
+    <div class="row"><div class="ctl"><span class="chip">Key</span></div><div class="what"><p>The key for the sheet music, from the bar at the cursor on. <b>Auto</b> guesses it from the notes of that part. Pick a key when the guess is wrong, or when the song changes key: put the cursor in the first bar of the new part and pick its key. "Key: …" in the ruler shows where each part starts. Picking the key of the part before removes the change.</p></div><span class="tag opt t">Optional</span></div>
     <div class="row"><div class="ctl"><span class="chip">Drag MIDI to DAW</span></div><div class="what"><p>Drag it onto a DAW track: the phrase arrives as a MIDI clip, with every bend and slide.</p></div><span class="tag often t">Use often</span></div>
   </div>
 </section>
@@ -452,9 +455,21 @@ footer { padding-block: 40px 60px; color: var(--muted); font-size: 0.9rem; }
     <h3>Formats</h3>
     <div class="row"><div class="ctl"><span class="chip">MIDI (.mid)</span></div><div class="what"><p>For your DAW, with every pitch bend, slide, vibrato and keyswitch.</p></div><span class="tag often t">Use often</span></div>
     <div class="row"><div class="ctl"><span class="chip">Text tab (.txt)</span></div><div class="what"><p>Classic <code>e|--3--5--|</code> tab with chord names, to paste into a message or forum. "Copy text tab to the clipboard" skips the file.</p></div><span class="tag often t">Use often</span></div>
-    <div class="row"><div class="ctl"><span class="chip">PDF</span></div><div class="what"><p>A printable tab page, like a tab book.</p></div><span class="tag often t">Use often</span></div>
-    <div class="row"><div class="ctl"><span class="chip">MusicXML</span></div><div class="what"><p>Opens in MuseScore, Guitar Pro, Sibelius and Finale as tab and notes, with chord symbols.</p></div><span class="tag opt t">Optional</span></div>
+    <div class="row"><div class="ctl"><span class="chip">PDF tab</span></div><div class="what"><p>A printable tab page, like a tab book.</p></div><span class="tag often t">Use often</span></div>
+    <div class="row"><div class="ctl"><span class="chip">Sheet music + tab</span></div><div class="what"><p>A printable page of standard notation with the tab under it, like a guitar book. See <a href="#sheet">Sheet music</a> below.</p></div><span class="tag often t">Use often</span></div>
+    <div class="row"><div class="ctl"><span class="chip">Sheet music</span></div><div class="what"><p>The same notation without the tab, for players who read notes. Bend sizes, H / P and the other guitar marks are shown over the notes.</p></div><span class="tag opt t">Optional</span></div>
+    <div class="row"><div class="ctl"><span class="chip">MusicXML</span></div><div class="what"><p>Opens in MuseScore, Guitar Pro, Sibelius and Finale as notation and tab (two staves), with chord symbols.</p></div><span class="tag opt t">Optional</span></div>
     <div class="row"><div class="ctl"><span class="chip">Guitar Pro 3 (.gp3)</span></div><div class="what"><p>Opens directly in Guitar Pro (3 to 8), TuxGuitar and Songsterr. Up to 7 strings; GP3 has no palm mute.</p><p class="sub">If a file does not open in your program, use MusicXML and let us know.</p></div><span class="tag opt t">Optional</span></div>
+  </div>
+  <figure class="shot" id="sheet"><img src="img/m-sheet.jpg" width="1190" height="760" alt="The lick exported as sheet music with tab"><figcaption>Sheet music + tab: the same lick in notation, with bends, slides, H / P, palm mute, harmonics and let ring. <a href="img/18-sheet-music.pdf">Open the example PDF</a>.</figcaption></figure>
+  <div class="controls">
+    <h3>How the sheet music is written</h3>
+    <div class="row"><div class="ctl"><span class="chip">Clef and key</span></div><div class="what"><p>Treble clef with a small 8 under it: guitar music is written an octave higher than it sounds. The key signature comes from your notes, bass and chords, part by part; set it yourself with the <span class="chip">Key</span> box. A key change gets a double bar line and the new signature (announced at the end of the line before when it starts a line). Each note is spelled for the key and the notes around it: G# when it leads up to A, Ab when it falls to G.</p></div></div>
+    <div class="row"><div class="ctl"><span class="chip">Rhythm</span></div><div class="what"><p>In the phrase's time signature (<span class="chip">Time</span>): 6/8 is written in two groups of three 8ths, 7/8 as 2 + 2 + 3. Notes and rests are written so you can see every beat and the middle of the bar; longer notes become tied notes. Played timing that is a little early or late is moved to the nearest 16th or triplet, beat by beat. Triplets of 8ths and 16ths, and quarter-note triplets over half a bar.</p></div></div>
+    <div class="row"><div class="ctl"><span class="chip">Two voices</span></div><div class="what"><p>A bass note that keeps ringing under a melody gets its own voice with stems down, so both rhythms are clear. Notes marked <b>let ring</b> are written up to the next note, with "let ring - - -" over them.</p></div></div>
+    <div class="row"><div class="ctl"><span class="chip">Signs</span></div><div class="what"><p>A sharp or flat lasts until the bar line. A reminder sign in brackets is shown in the next bar, and when the same letter has another sign in another octave.</p></div></div>
+    <div class="row"><div class="ctl"><span class="chip">Guitar marks</span></div><div class="what"><p>Bend: a small note at the fretted pitch slurred to the bent pitch; in the tab an arrow with the size (1/2, full). Release: back to the fretted note, (7) in the tab. Hammer-on and pull-off: a slur with H or P (just H or P when there is no note before it to slur from). Tap: T. Pick strokes: the open square (down) and V (up). Slides: a straight line, rising for a slide up and falling for a slide down; slides in from below / above and out down / up are short lines into and out of the note. Harmonics: diamond heads. Dead notes: x heads. Also vibrato, P.M., N.H. and P.H.</p></div></div>
+    <div class="row"><div class="ctl"><span class="chip">8va</span></div><div class="what"><p>Very high passages are written an octave lower under an "8va - - -" line, so they need fewer extra lines.</p></div></div>
   </div>
 </section>
 

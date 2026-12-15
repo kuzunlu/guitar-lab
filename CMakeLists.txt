@@ -59,6 +59,9 @@ add_library(GuitarLabCore STATIC
     Source/Midi/PhraseRecorder.cpp
     Source/Midi/TabExport.cpp
     Source/Midi/ChordTimeline.cpp
+    Source/Midi/Notation.cpp
+    Source/Midi/MusicGlyphs.cpp
+    Source/Midi/SheetMusic.cpp
     Source/Tracking/PitchDetector.cpp
     Source/Tracking/Spectrum.cpp
     Source/Tracking/Calibration.cpp

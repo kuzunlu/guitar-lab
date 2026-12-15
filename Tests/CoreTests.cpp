@@ -1,6 +1,7 @@
 // Plain tests for the music logic. No test framework: run the exe, it prints failures and returns 1.
 
 #include "Midi/MidiRenderer.h"
+#include "Midi/Notation.h"
 #include "Midi/PhraseRecorder.h"
 #include "Midi/TabExport.h"
 #include "Midi/ChordTimeline.h"
@@ -16,7 +17,10 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
+#include <map>
+#include <random>
 #include <set>
 #include <string>
 
@@ -37,6 +41,40 @@ namespace
     void checkEq (const A& a, const B& b, const std::string& what)
     {
         check (a == b, what);
+    }
+
+    // Every voice of every staff in each measure lasts exactly one bar (96 divisions in 4/4); grace notes take no time.
+    bool musicXmlBarsAreFull (const std::string& xml, int measuresExpected, int barTicks = 96)
+    {
+        int measures = 0;
+        bool ok = true;
+        size_t pos = 0;
+        while ((pos = xml.find ("<measure number=", pos)) != std::string::npos)
+        {
+            const auto end = xml.find ("</measure>", pos);
+            const auto body = xml.substr (pos, end - pos);
+            std::map<std::string, int> totals;
+            size_t q = 0;
+            while ((q = body.find ("<note", q)) != std::string::npos)
+            {
+                if (body.compare (q, 6, "<note>") != 0 && body.compare (q, 6, "<note ") != 0) { q += 5; continue; }
+                const auto noteEnd = body.find ("</note>", q);
+                const auto n = body.substr (q, noteEnd - q);
+                q = noteEnd;
+                if (n.find ("<grace") != std::string::npos || n.find ("<chord/>") != std::string::npos) continue;
+                auto value = [&] (const char* tag)
+                {
+                    const auto a = n.find (std::string ("<") + tag + ">") + std::strlen (tag) + 2;
+                    return n.substr (a, n.find (std::string ("</") + tag + ">") - a);
+                };
+                totals[value ("staff") + "/" + value ("voice")] += std::stoi (value ("duration"));
+            }
+            for (const auto& [voice, total] : totals) ok = ok && total == barTicks;
+            ok = ok && ! totals.empty();
+            ++measures;
+            pos = end;
+        }
+        return ok && measures == measuresExpected;
     }
 }
 
@@ -189,32 +227,356 @@ static void testTabExport()
            && xml.find ("<hammer-on type=\"stop\"/>") != std::string::npos, "musicxml: hammer-on from fret 5 to 7");
     check (xml.find ("<bend-alter>2.0</bend-alter><release/>") != std::string::npos, "musicxml: bend with release");
     check (xml.find ("<harmonic><natural/></harmonic>") != std::string::npos, "musicxml: natural harmonic");
+    check (xml.find ("<staves>2</staves>") != std::string::npos
+           && xml.find ("<sign>G</sign><line>2</line><clef-octave-change>-1</clef-octave-change>") != std::string::npos,
+           "musicxml: a notation staff (treble clef, an octave above the sound) over the tab staff");
+    check (musicXmlBarsAreFull (xml, 2), "musicxml: 2 measures, every voice of both staves exactly 4 beats long");
+}
+
+static void testNotation()
+{
+    using namespace notation;
+    Instrument g;
+    auto note = [] (int s, int f, double start, double len, Technique t = Technique::Normal)
     {
-        // Every measure adds up to 4 beats (48 divisions).
-        size_t pos = 0;
-        int measures = 0, wrong = 0;
-        while ((pos = xml.find ("<measure number=", pos)) != std::string::npos)
+        NoteEvent n;
+        n.string = s; n.fret = f; n.start = start; n.length = len; n.technique = t;
+        return n;
+    };
+    // "8 4. r16 8/3~" = 8th, dotted quarter, 16th rest, a triplet 8th tied on
+    auto rhythm = [] (const Voice& v)
+    {
+        std::string r;
+        for (const auto& e : v.events)
         {
-            const auto end = xml.find ("</measure>", pos);
-            const auto body = xml.substr (pos, end - pos);
-            int total = 0;
-            size_t q = 0;
-            while ((q = body.find ("<note>", q)) != std::string::npos)
-            {
-                const auto noteEnd = body.find ("</note>", q);
-                const auto n = body.substr (q, noteEnd - q);
-                if (n.find ("<chord/>") == std::string::npos)
-                {
-                    const auto d = n.find ("<duration>") + 10;
-                    total += std::stoi (n.substr (d, n.find ("</duration>") - d));
-                }
-                q = noteEnd;
-            }
-            if (total != 48) ++wrong;
-            ++measures;
-            pos = end;
+            if (! r.empty()) r += " ";
+            if (e.rest) r += "r";
+            r += std::to_string (e.value) + std::string ((size_t) e.dots, '.');
+            if (e.tuplet) r += "/" + std::to_string (e.tuplet);
+            if (! e.rest && e.notes.front().tieStart) r += "~";
         }
-        check (measures == 2 && wrong == 0, "musicxml: 2 measures, each exactly 4 beats long");
+        return r;
+    };
+    // "D#5*" = written D sharp 5 with its sign shown; "D5(*)" = a reminder sign
+    auto names = [] (const Voice& v)
+    {
+        std::string r;
+        for (const auto& e : v.events)
+            for (const auto& n : e.notes)
+            {
+                if (! r.empty()) r += " ";
+                r += std::string (1, "CDEFGAB"[n.pitch.step]) + (n.pitch.alter > 0 ? "#" : n.pitch.alter < 0 ? "b" : "") + std::to_string (n.pitch.octave);
+                if (n.accidental != kNoSign) r += n.cautionary ? "(*)" : "*";
+            }
+        return r;
+    };
+
+    // Rhythm in 4/4: beats and the middle of the bar stay visible, the usual syncopations stay one note.
+    {
+        Phrase p;
+        p.lengthBeats = 4;
+        p.notes = { note (1, 1, 0, 0.5), note (1, 3, 0.5, 1), note (1, 5, 1.5, 0.5), note (1, 1, 2, 2.5) };
+        const auto s = notate (p, g);
+        checkEq (s.bars.size(), (size_t) 2, "notation: a note over the bar line adds a bar");
+        checkEq (rhythm (s.bars[0].voices[0]), std::string ("8 4 8 2~"), "notation: 8th-quarter-8th, then a half tied over the bar line");
+        checkEq (rhythm (s.bars[1].voices[0]), std::string ("8 r8 r4 r2"), "notation: rests by the beat");
+        Phrase q;
+        q.lengthBeats = 4;
+        q.notes = { note (1, 1, 1, 3) };
+        checkEq (rhythm (notate (q, g).bars[0].voices[0]), std::string ("r4 4~ 2"), "notation: beat 3 stays visible");
+        Phrase r;
+        r.lengthBeats = 4;
+        r.notes = { note (2, 2, 0, 0.75), note (2, 4, 0.75, 0.25), note (2, 5, 1.25, 0.25), note (2, 7, 1.5, 0.5), note (2, 9, 3, 0.25) };
+        const auto rs = notate (r, g);
+        checkEq (rhythm (rs.bars[0].voices[0]), std::string ("8. 16 r16 16 8 r4 16 r16 r8"), "notation: 16ths, dotted 8th, rests by the 8th");
+        const auto& ev = rs.bars[0].voices[0].events;
+        check (ev[0].beam[0] == Event::Begin && ev[1].beam[0] == Event::End && ev[1].beam[1] == Event::HookBack,
+               "notation: dotted 8th + 16th beamed, the 16th's short beam points back");
+    }
+
+    // Triplets; played timing is quantised to each beat's grid.
+    {
+        Phrase p;
+        p.lengthBeats = 4;
+        for (int i = 0; i < 3; ++i) p.notes.push_back (note (2, 2 + i, i / 3.0, 1 / 3.0));
+        for (int i = 0; i < 3; ++i) p.notes.push_back (note (2, 5 + i, 2 + i * 2 / 3.0, 2 / 3.0));
+        const auto s = notate (p, g);
+        checkEq (rhythm (s.bars[0].voices[0]), std::string ("8/3 8/3 8/3 r4 4/3 4/3 4/3"), "notation: 8th-note triplets, quarter-note triplets");
+        check (s.bars[0].voices[0].events[0].tupletStart && s.bars[0].voices[0].events[2].tupletStop, "notation: a triplet opens and closes");
+
+        Phrase played;
+        played.lengthBeats = 4;
+        const double jitter[] = { 0.02, -0.03, 0.01, 0.04, -0.02, 0.03, -0.04, 0.0 };
+        for (int i = 0; i < 8; ++i) played.notes.push_back (note (1, i, std::max (0.0, i * 0.5 + jitter[i]), 0.47));
+        checkEq (rhythm (notate (played, g).bars[0].voices[0]), std::string ("8 8 8 8 8 8 8 8"), "notation: played timing reads as plain 8ths");
+    }
+
+    // Voices: a bass held under a melody is a second voice (stems down); a let-ring arpeggio stays one voice.
+    {
+        Phrase p;
+        p.lengthBeats = 4;
+        p.notes.push_back (note (5, 3, 0, 4));
+        for (int i = 0; i < 8; ++i) p.notes.push_back (note (1, i % 2 ? 3 : 0, i * 0.5, 0.5));
+        p.sort();
+        const auto s = notate (p, g);
+        check (s.bars[0].voices.size() == 2 && rhythm (s.bars[0].voices[1]) == "1" && rhythm (s.bars[0].voices[0]) == "8 8 8 8 8 8 8 8",
+               "notation: held bass in a second voice, the melody in the first");
+        check (s.bars[0].voices[0].events[0].stemUp && ! s.bars[0].voices[1].events[0].stemUp, "notation: first voice stems up, second down");
+        check (s.bars[0].voices[0].events[0].beam[0] == Event::Begin && s.bars[0].voices[0].events[3].beam[0] == Event::End,
+               "notation: four plain 8ths beamed per half bar");
+
+        Phrase a;
+        a.lengthBeats = 4;
+        const int strings[] = { 4, 3, 2, 1 }, frets[] = { 3, 2, 0, 1 };
+        for (int i = 0; i < 4; ++i)
+        {
+            auto n = note (strings[i], frets[i], i * 0.5, 2.0 - i * 0.5);
+            n.letRing = true;
+            a.notes.push_back (n);
+        }
+        const auto sa = notate (a, g);
+        bool letRing = false;
+        for (const auto& sp : sa.spans) letRing = letRing || sp.kind == Span::LetRing;
+        check (sa.bars[0].voices.size() == 1 && rhythm (sa.bars[0].voices[0]) == "8 8 8 8 r2" && letRing,
+               "notation: let ring is written up to the next note, with a let ring mark");
+    }
+
+    // Key signature and spelling
+    {
+        auto strums = [&] (std::vector<std::vector<int>> shapes)
+        {
+            Phrase p;
+            p.lengthBeats = 4.0 * (double) shapes.size();
+            for (size_t i = 0; i < shapes.size(); ++i)
+            {
+                Voicing v { std::vector<int> (6, kMuted) };
+                for (int s = 0; s < 6; ++s) v.frets[(size_t) s] = shapes[i][(size_t) (5 - s)];
+                p.addChord (v, 4.0 * (double) i, 4, 90, true, 15, 120);
+            }
+            return p;
+        };
+        const int X = kMuted;
+        auto key = [&] (const Phrase& p) { const auto s = notate (p, g); return std::to_string (s.fifths) + (s.minor ? "m" : ""); };
+        checkEq (key (strums ({ { X, X, 0, 2, 3, 2 }, { X, 0, 2, 2, 2, 0 }, { X, 2, 4, 4, 3, 2 }, { 3, 2, 0, 0, 0, 3 } })), std::string ("2"),
+                 "notation: D A Bm G has 2 sharps");
+        checkEq (key (strums ({ { X, 1, 3, 3, 3, 1 }, { X, 6, 8, 8, 8, 6 }, { 1, 3, 3, 2, 1, 1 }, { X, 1, 3, 3, 3, 1 } })), std::string ("-2"),
+                 "notation: Bb Eb F Bb has 2 flats");
+        const auto e7am = notate (strums ({ { 0, 2, 0, 1, 0, 0 }, { X, 0, 2, 2, 1, 0 } }), g);
+        check (e7am.fifths == 0 && e7am.minor && names (e7am.bars[0].voices[0]) == "E3 B3 D4 G#4* B4 E5",
+               "notation: E7 Am is A minor, the E7 has G# (got " + names (e7am.bars[0].voices[0]) + ")");
+
+        // Up a semitone: sharp; down: flat. A sign lasts to the bar line; a reminder sign in the next bar.
+        auto line = strums ({ { X, 3, 2, 0, 1, 0 } });
+        line.lengthBeats = 12;
+        const int up[] = { 1, 3, 4, 5, 4, 3, 1 };
+        for (int i = 0; i < 7; ++i) line.notes.push_back (note (1, up[i], 4 + i * 0.5, 0.5));
+        line.notes.push_back (note (1, 3, 8, 1));
+        line.sort();
+        const auto sl = notate (line, g);
+        checkEq (names (sl.bars[1].voices[0]), std::string ("C5 D5 D#5* E5 Eb5* D5* C5"), "notation: D# going up, Eb coming down, D natural after D#");
+        checkEq (names (sl.bars[2].voices[0]), std::string ("D5(*)"), "notation: a reminder natural in the bar after");
+    }
+
+    // Guitar techniques
+    {
+        Phrase p;
+        p.lengthBeats = 4;
+        auto b = note (2, 7, 0, 1);                       // D4 bent up a whole step to E4 and back
+        b.bend = makeBend (BendPreset::BendAndRelease, 2.0);
+        p.notes.push_back (b);
+        auto sl = note (3, 5, 1, 1);                      // slide from fret 5 to 7
+        sl.slide = SlideType::SlideTo;
+        sl.slideToFret = 7;
+        p.notes.push_back (sl);
+        p.notes.push_back (note (1, 5, 2, 0.5));
+        p.notes.push_back (note (1, 7, 2.5, 0.5, Technique::HammerOn));
+        p.notes.push_back (note (0, 12, 3, 1, Technique::NaturalHarmonic));
+        p.sort();
+        const auto s = notate (p, g);
+        const auto& ev = s.bars[0].voices[0].events;
+        checkEq (rhythm (s.bars[0].voices[0]), std::string ("8 8 8 8 8 8 4"), "notation: a bend + release and a legato slide are two notes each");
+        check (ev[0].graces.size() == 1 && ev[0].graces[0].midi == 62 && ev[0].notes[0].midi == 64 && ev[0].notes[0].bend == 2.0,
+               "notation: a bend is a grace note at the fretted pitch and the main note at the bent pitch");
+        check (ev[1].notes[0].release && ev[1].notes[0].midi == 62, "notation: the release goes back to the fretted pitch");
+        check (ev[2].notes[0].fret == 5 && ev[3].notes[0].fret == 7, "notation: the slide's target fret is its own note");
+        check (ev[6].notes[0].head == Head::Diamond && ev[6].notes[0].midi == 76, "notation: a natural harmonic at its sounding pitch, diamond head");
+        int slurs = 0, slides = 0, hammers = 0;
+        for (const auto& sp : s.spans)
+        {
+            slurs += sp.kind == Span::Slur;
+            slides += sp.kind == Span::SlideLine;
+            hammers += sp.kind == Span::Legato && sp.label == "H";
+        }
+        check (slurs == 3 && slides == 1 && hammers == 1, "notation: slurs over the release, the slide and the hammer-on (H)");
+
+        // Exports of the same phrase
+        TabExportInfo info;
+        info.title = "Sheet (test)";
+        for (bool tab : { true, false })
+        {
+            const auto pdf = phraseToSheetMusicPdf (p, g, info, tab);
+            check (pdf.rfind ("%PDF-1.4", 0) == 0 && pdf.find ("%%EOF") != std::string::npos, "sheet pdf: a complete file");
+            check (pdf.find ("(Sheet \\(test\\)) Tj") != std::string::npos, "sheet pdf: title");
+            check (pdf.find ("nan") == std::string::npos && pdf.find ("inf") == std::string::npos, "sheet pdf: no broken numbers");
+            check ((pdf.find ("(T) Tj") != std::string::npos) == tab, "sheet pdf: the tab staff only when asked");
+            const auto xref = pdf.find ("xref\n0 ");
+            const auto firstEntry = pdf.find ("0000000000 65535 f \n", xref) + 20;
+            const size_t obj1 = (size_t) std::stoul (pdf.substr (firstEntry, 10));
+            check (pdf.compare (obj1, 8, "1 0 obj\n") == 0, "sheet pdf: object offsets are right");
+        }
+        const auto xml = phraseToMusicXml (p, g, info);
+        check (xml.find ("<grace slash=\"yes\"/><pitch><step>D</step><octave>4</octave></pitch>") != std::string::npos,
+               "musicxml: the bend's grace note at the fretted pitch (sounding octave)");
+        check (xml.find ("<notehead filled=\"yes\">diamond</notehead>") != std::string::npos, "musicxml: diamond head for the harmonic");
+        check (musicXmlBarsAreFull (xml, 1), "musicxml: the bar is full in every voice");
+    }
+
+    // Other time signatures: the beats of 3/4, 6/8 (two groups of three 8ths) and 7/8 (2 + 2 + 3) stay visible.
+    {
+        auto meter = [&] (int beats, int unit, std::vector<NoteEvent> notes)
+        {
+            Phrase p;
+            p.beatsPerBar = beats;
+            p.beatUnit = unit;
+            p.lengthBeats = p.barBeats();
+            p.notes = notes;
+            p.sort();
+            return notate (p, g);
+        };
+        const auto waltz = meter (3, 4, { note (1, 1, 0, 1), note (1, 3, 1, 2) });
+        check (waltz.barTicks == 72 && rhythm (waltz.bars[0].voices[0]) == "4 2", "notation: 3/4 quarter + half");
+        checkEq (rhythm (meter (3, 4, { note (1, 1, 0, 1) }).bars[0].voices[0]), std::string ("4 r4 r4"), "notation: 3/4 rests by the beat");
+        std::vector<NoteEvent> six;
+        for (int i = 0; i < 6; ++i) six.push_back (note (1, i, i * 0.5, 0.5));
+        const auto sixScore = meter (3, 4, six);
+        const auto& ev = sixScore.bars[0].voices[0].events;
+        check (ev[0].beam[0] == Event::Begin && ev[5].beam[0] == Event::End, "notation: six plain 8ths of 3/4 under one beam");
+        const auto jig = meter (6, 8, { note (1, 1, 0, 1.5), note (1, 3, 1.5, 0.5), note (1, 5, 2, 0.5), note (1, 3, 2.5, 0.5) });
+        check (jig.barTicks == 72 && rhythm (jig.bars[0].voices[0]) == "4. 8 8 8"
+               && jig.bars[0].voices[0].events[1].beam[0] == Event::Begin, "notation: 6/8 dotted quarter + three beamed 8ths");
+        checkEq (rhythm (meter (6, 8, { note (1, 1, 0, 0.5) }).bars[0].voices[0]), std::string ("8 r8 r8 r4."), "notation: 6/8 rests (dotted for a whole beat)");
+        checkEq (rhythm (meter (7, 8, { note (1, 1, 0, 3.5) }).bars[0].voices[0]), std::string ("4~ 4~ 4."), "notation: 7/8 shows 2 + 2 + 3");
+    }
+
+    // Key set by hand from a bar on; H with no note before it; pick strokes; the phrase keeps all of it.
+    {
+        Phrase p;
+        p.lengthBeats = 8;
+        p.notes = { note (1, 1, 0, 1), note (3, 3, 1, 1), note (4, 2, 2, 1), note (2, 0, 3, 1),            // C F B G
+                    note (3, 4, 4, 1), note (2, 2, 5, 3, Technique::HammerOn) };                             // F#, A
+        p.notes[4].pick = 1;
+        p.keys.push_back ({ 1, 2, false, false });   // bar 2: D major
+        p.sort();
+        const auto s = notate (p, g);
+        check (s.bars[0].fifths == 0 && s.bars[1].fifths == 2 && s.bars[1].keyChange && ! s.bars[0].keyChange,
+               "notation: bar 1 guessed (C), bar 2 in D major as set");
+        check (s.bars[1].voices[0].events[0].notes[0].accidental == kNoSign, "notation: F# needs no sign in D major");
+        bool h = false;
+        for (const auto& sp : s.spans) h = h || (sp.kind == Span::Letter && sp.label == "H");
+        check (h, "notation: H over a hammer-on with no note before it");
+        const auto xml = phraseToMusicXml (p, g, TabExportInfo {});
+        check (xml.find ("<down-bow/>") != std::string::npos && xml.find ("<key><fifths>2</fifths>") != std::string::npos,
+               "musicxml: pick stroke and the key change");
+
+        Phrase w = p;
+        w.beatsPerBar = 6;
+        w.beatUnit = 8;
+        const auto back = phraseFromText (phraseToText (w));
+        check (back.beatsPerBar == 6 && back.beatUnit == 8 && back.keys.size() == 1 && back.keys[0].fifths == 2 && ! back.keys[0].automatic
+               && back.notes[4].pick == 1, "phrase: time signature, keys and pick strokes are saved");
+        check (phraseFromText ("L 16 0\nN 1 3 0 1 100 0 0 0 0.5 3 0 0.4 5.5 0.3 0 -1 0\n").notes.size() == 1,
+               "phrase: an older phrase (no pick) still loads");
+    }
+
+    // Chord names in 3/4 stay inside their bars.
+    {
+        Phrase p;
+        p.beatsPerBar = 3;
+        p.lengthBeats = 6;
+        Voicing c { { 0, 1, 0, 2, 3, kMuted } }, gm { { 3, 0, 0, 0, 2, 3 } };
+        p.addChord (c, 0, 3, 90, true, 15, 120);
+        p.addChord (gm, 3, 3, 90, true, 15, 120);
+        const auto spans = chordTimeline (p, g);
+        check (spans.size() == 2 && spans[0].name == "C" && spans[1].name == "G" && std::abs (spans[1].start - 3.0) < 1e-9,
+               "chord timeline: 3/4 bars of C and G");
+    }
+
+    // Very high passages go under 8va.
+    {
+        Phrase p;
+        p.lengthBeats = 4;
+        const int frets[] = { 17, 19, 20, 22, 20, 19, 17, 15 };
+        for (int i = 0; i < 8; ++i) p.notes.push_back (note (0, frets[i], i * 0.5, 0.5));
+        const auto s = notate (p, g);
+        bool octave = false;
+        for (const auto& sp : s.spans) octave = octave || sp.kind == Span::Octave;
+        check (octave && s.bars[0].voices[0].events[0].octaveShift && s.bars[0].voices[0].events[0].notes[0].pitch.position() == 10,
+               "notation: a very high passage is written an octave lower under 8va");
+    }
+
+    // Random phrases (written and played-looking, 6-8 strings, every technique): every voice fills each bar, every
+    // note value matches its length, beams and triplets open and close.
+    {
+        std::mt19937 rng (7);
+        std::uniform_real_distribution<double> u (0.0, 1.0);
+        int bad = 0;
+        for (int round = 0; round < 150; ++round)
+        {
+            Instrument inst;
+            const int strings = 6 + round % 3;
+            inst.setNumStrings (strings);
+            Phrase p;
+            static const int meters[][2] = { { 4, 4 }, { 3, 4 }, { 2, 4 }, { 5, 4 }, { 6, 8 }, { 7, 8 }, { 12, 8 }, { 2, 2 }, { 3, 8 } };
+            const auto& meter = meters[round % 9];
+            p.beatsPerBar = meter[0];
+            p.beatUnit = meter[1];
+            p.lengthBeats = p.barBeats() * (1 + (int) (u (rng) * 4));
+            const double steps[] = { 0.25, 0.5, 1.0 / 3.0, 1.0, 2.0, 1.0 / 6.0, 0.125, 0.75 };
+            double t = 0.0;
+            for (int i = 0, count = (int) (u (rng) * 30); i < count; ++i)
+            {
+                t += u (rng) < 0.2 ? 0.0 : steps[(size_t) (u (rng) * 8)];
+                NoteEvent n;
+                n.string = (int) (u (rng) * strings);
+                n.fret = (int) (u (rng) * 25);
+                n.start = std::max (0.0, t + (round % 2 ? (u (rng) - 0.5) * 0.08 : 0.0));
+                n.length = round % 2 ? 0.05 + u (rng) * 2.5 : steps[(size_t) (u (rng) * 8)] * (1 + (int) (u (rng) * 3));
+                n.technique = (Technique) (int) (u (rng) * (int) Technique::NumTechniques);
+                if (u (rng) < 0.15) n.bend = makeBend ((BendPreset) (1 + (int) (u (rng) * 6)), 0.5 + (int) (u (rng) * 4) * 0.5);
+                if (u (rng) < 0.15) { n.slide = (SlideType) (1 + (int) (u (rng) * 5)); n.slideToFret = (int) (u (rng) * 25); }
+                n.vibrato = u (rng) < 0.15;
+                n.letRing = u (rng) < 0.1;
+                if (u (rng) < 0.2) n.group = (int) (u (rng) * 5);
+                p.notes.push_back (n);
+            }
+            p.sort();
+            const auto s = notate (p, inst);
+            for (const auto& bar : s.bars)
+                for (const auto& voice : bar.voices)
+                {
+                    int at = 0, beam = 0, tuplet = 0;
+                    for (const auto& e : voice.events)
+                    {
+                        int ticks = 96 / e.value, add = ticks;
+                        for (int d = 0; d < e.dots; ++d) ticks += (add /= 2);
+                        if (e.tuplet) ticks = ticks * 2 / 3;
+                        if (e.start != at || e.ticks != ticks || e.rest != e.notes.empty()) ++bad;
+                        at += e.ticks;
+                        if (e.beam[0] == Event::Begin) { bad += beam; beam = 1; }
+                        if (e.beam[0] == Event::End) { bad += 1 - beam; beam = 0; }
+                        if (e.tupletStart) { bad += tuplet; tuplet = 1; }
+                        if (e.tupletStop) { bad += 1 - tuplet; tuplet = 0; }
+                    }
+                    if (at != s.barTicks || beam || tuplet) ++bad;
+                }
+            if (round % 10 == 0)
+            {
+                const auto pdf = phraseToSheetMusicPdf (p, inst, TabExportInfo {}, round % 20 == 0);
+                if (pdf.find ("nan") != std::string::npos || pdf.find ("%%EOF") == std::string::npos) ++bad;
+                if (! musicXmlBarsAreFull (phraseToMusicXml (p, inst, TabExportInfo {}), (int) s.bars.size(), s.barTicks)) ++bad;
+            }
+        }
+        checkEq (bad, 0, "notation: random phrases are always written correctly");
     }
 }
 
@@ -2467,6 +2829,7 @@ int main()
     testChordNames();
     testChordSymbols();
     testTabExport();
+    testNotation();
     testEarTraining();
     testChordTimeline();
     testGuitarPro3();

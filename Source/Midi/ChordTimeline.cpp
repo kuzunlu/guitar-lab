@@ -80,22 +80,26 @@ namespace gl
                 spans.push_back ({ a, b, m.name, m.meaning });
         };
 
-        for (double w = 0.0; w < end - 1e-9; w += 2.0)
-        {
-            const double mid = w + 1.0, stop = std::min (w + 2.0, end);
-            const auto whole = chordIn (notes, w, stop, flats);
-            const auto first = chordIn (notes, w, mid, flats);
-            const auto second = chordIn (notes, mid, stop, flats);
-
-            // The chord changes on the beat: two chords. Otherwise one chord over both beats.
-            if (! first.name.empty() && ! second.name.empty() && first.name != second.name)
+        // Windows of 2 beats from each bar line (in 3/4 the last one is 1 beat), so a window never spans two bars.
+        const double bar = phrase.barBeats();
+        for (double b0 = 0.0; b0 < end - 1e-9; b0 += bar)
+            for (double w = b0; w < std::min (b0 + bar, end) - 1e-9; w += 2.0)
             {
-                add (w, mid, first);
-                add (mid, stop, second);
+                const double stop = std::min ({ w + 2.0, b0 + bar, end }), mid = std::min (w + 1.0, stop);
+                const auto whole = chordIn (notes, w, stop, flats);
+                if (stop - mid < 1e-6) { add (w, stop, whole); continue; }
+                const auto first = chordIn (notes, w, mid, flats);
+                const auto second = chordIn (notes, mid, stop, flats);
+
+                // The chord changes on the beat: two chords. Otherwise one chord over both beats.
+                if (! first.name.empty() && ! second.name.empty() && first.name != second.name)
+                {
+                    add (w, mid, first);
+                    add (mid, stop, second);
+                }
+                else
+                    add (w, stop, whole.name.empty() ? (first.name.empty() ? second : first) : whole);
             }
-            else
-                add (w, stop, whole.name.empty() ? (first.name.empty() ? second : first) : whole);
-        }
         return spans;
     }
 

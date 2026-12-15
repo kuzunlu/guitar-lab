@@ -164,6 +164,9 @@ namespace gl
     {
         std::ostringstream out;
         out << "L " << p.lengthBeats << ' ' << p.nextGroup << '\n';
+        if (p.beatsPerBar != 4 || p.beatUnit != 4) out << "M " << p.beatsPerBar << ' ' << p.beatUnit << '\n';
+        for (const auto& k : p.keys)
+            out << "K " << k.bar << ' ' << k.fifths << ' ' << (int) k.minor << ' ' << (int) k.automatic << '\n';
         for (const auto& n : p.notes)
         {
             out << "N " << n.string << ' ' << n.fret << ' ' << n.start << ' ' << n.length << ' ' << n.velocity << ' '
@@ -172,7 +175,7 @@ namespace gl
                 << n.vibratoDelay << ' ' << (int) n.letRing << ' ' << n.group << ' ' << n.bend.size();
             for (const auto& b : n.bend)
                 out << ' ' << b.position << ' ' << b.semitones;
-            out << '\n';
+            out << ' ' << n.pick << '\n';   // added later: older phrases end before it
         }
         return out.str();
     }
@@ -192,6 +195,27 @@ namespace gl
             if (tag == "L")
             {
                 ls >> p.lengthBeats >> p.nextGroup;
+            }
+            else if (tag == "M")
+            {
+                int beats = 4, unit = 4;
+                if (ls >> beats >> unit && beats >= 1 && beats <= 16 && (unit == 2 || unit == 4 || unit == 8))
+                {
+                    p.beatsPerBar = beats;
+                    p.beatUnit = unit;
+                }
+            }
+            else if (tag == "K")
+            {
+                KeyChange k;
+                int minor = 0, automatic = 1;
+                if (ls >> k.bar >> k.fifths >> minor >> automatic)
+                {
+                    k.fifths = std::clamp (k.fifths, -7, 7);
+                    k.minor = minor != 0;
+                    k.automatic = automatic != 0;
+                    p.keys.push_back (k);
+                }
             }
             else if (tag == "N")
             {
@@ -216,10 +240,20 @@ namespace gl
                     if (ls >> b.position >> b.semitones)
                         n.bend.push_back (b);
                 }
+                if (int pick = 0; ls >> pick) n.pick = std::clamp (pick, 0, 2);
                 p.notes.push_back (n);
             }
         }
         p.sort();
+        std::sort (p.keys.begin(), p.keys.end(), [] (const KeyChange& a, const KeyChange& b) { return a.bar < b.bar; });
         return p;
+    }
+
+    KeyChange Phrase::keyAt (int bar) const
+    {
+        KeyChange k;
+        for (const auto& c : keys)
+            if (c.bar <= bar) k = c;
+        return k;
     }
 }

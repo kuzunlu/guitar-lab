@@ -1,5 +1,7 @@
 #include "Midi/TabExport.h"
 #include "Midi/ChordTimeline.h"
+#include "Midi/Notation.h"
+#include "Midi/PdfWriter.h"
 #include "Theory/Note.h"
 
 #include <algorithm>
@@ -115,9 +117,9 @@ namespace gl
         {
             Grid g;
             g.perBeat = slotsPerBeat (p);
-            g.perBar = g.perBeat * 4;
+            g.perBar = (int) std::lround (g.perBeat * p.barBeats());
             g.strings = inst.numStrings();
-            g.bars = std::max (1, (int) std::ceil (std::max (p.lengthBeats, p.endBeat()) / 4.0 - 1e-9));
+            g.bars = std::max (1, (int) std::ceil (std::max (p.lengthBeats, p.endBeat()) / p.barBeats() - 1e-9));
             g.cells.assign ((size_t) g.bars, std::vector<std::vector<std::string>> ((size_t) g.perBar,
                                                                                       std::vector<std::string> ((size_t) g.strings)));
             for (const auto& n : p.notes)
@@ -191,7 +193,7 @@ namespace gl
             {
                 for (int k = 0; k < g.perBar; ++k)
                 {
-                    const double beat = b * 4.0 + (double) k / g.perBeat;
+                    const double beat = b * phrase.barBeats() + (double) k / g.perBeat;
                     for (const auto& c : chords)
                         if (std::abs (c.start - beat) < 1e-6)
                         {
@@ -235,87 +237,6 @@ namespace gl
     // =======================================================================
     // PDF
     // =======================================================================
-    namespace
-    {
-        // A tiny PDF writer: standard Helvetica fonts, lines, white boxes and text. Enough for tab pages.
-        class PdfWriter
-        {
-        public:
-            static constexpr double W = 595.0, H = 842.0; // A4 in points
-
-            void newPage() { pages.emplace_back(); }
-
-            void text (double x, double y, double size, bool bold, const std::string& s)
-            {
-                page() += "BT /" + std::string (bold ? "F2 " : "F1 ") + number (size) + " Tf " + number (x) + " " + number (y)
-                        + " Td (" + escape (s) + ") Tj ET\n";
-            }
-            void line (double x1, double y1, double x2, double y2, double width, double grey = 0.0)
-            {
-                page() += number (grey) + " G " + number (width) + " w " + number (x1) + " " + number (y1) + " m "
-                        + number (x2) + " " + number (y2) + " l S\n";
-            }
-            void whiteBox (double x, double y, double w, double h)
-            {
-                page() += "1 g " + number (x) + " " + number (y) + " " + number (w) + " " + number (h) + " re f 0 g\n";
-            }
-            static double textWidth (const std::string& s, double size) { return (double) s.size() * 0.56 * size; }
-
-            std::string finish() const
-            {
-                std::string out = "%PDF-1.4\n";
-                std::vector<size_t> offsets;
-                auto object = [&] (const std::string& body)
-                {
-                    offsets.push_back (out.size());
-                    out += std::to_string (offsets.size()) + " 0 obj\n" + body + "\nendobj\n";
-                };
-
-                const int count = (int) pages.size();
-                std::string kids;
-                for (int i = 0; i < count; ++i) kids += std::to_string (5 + 2 * i) + " 0 R ";
-
-                object ("<< /Type /Catalog /Pages 2 0 R >>");
-                object ("<< /Type /Pages /Kids [ " + kids + "] /Count " + std::to_string (count) + " >>");
-                object ("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
-                object ("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>");
-                for (int i = 0; i < count; ++i)
-                {
-                    object ("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> "
-                            "/Contents " + std::to_string (6 + 2 * i) + " 0 R >>");
-                    const auto& c = pages[(size_t) i];
-                    object ("<< /Length " + std::to_string (c.size()) + " >>\nstream\n" + c + "endstream");
-                }
-
-                const size_t xref = out.size();
-                out += "xref\n0 " + std::to_string (offsets.size() + 1) + "\n0000000000 65535 f \n";
-                for (auto o : offsets)
-                {
-                    char buf[24];
-                    std::snprintf (buf, sizeof buf, "%010zu 00000 n \n", o);
-                    out += buf;
-                }
-                out += "trailer\n<< /Size " + std::to_string (offsets.size() + 1) + " /Root 1 0 R >>\nstartxref\n"
-                     + std::to_string (xref) + "\n%%EOF\n";
-                return out;
-            }
-
-        private:
-            std::string& page() { if (pages.empty()) newPage(); return pages.back(); }
-            static std::string escape (const std::string& s)
-            {
-                std::string e;
-                for (char c : s)
-                {
-                    if (c == '(' || c == ')' || c == '\\') e += '\\';
-                    e += c;
-                }
-                return e;
-            }
-            std::vector<std::string> pages;
-        };
-    }
-
     std::string phraseToPdf (const Phrase& phrase, const Instrument& inst, const TabExportInfo& info)
     {
         const auto g = buildGrid (phrase, inst);
@@ -414,7 +335,7 @@ namespace gl
                 double x = bx + 3.0 * scale;
                 for (int k = 0; k < g.perBar; ++k)
                 {
-                    const double beat = b * 4.0 + (double) k / g.perBeat;
+                    const double beat = b * phrase.barBeats() + (double) k / g.perBeat;
                     for (const auto& c : chords)
                         if (std::abs (c.start - beat) < 1e-6)
                             pdf.text (x, top + 22.0, 9.0, true, c.name);   // chord name, above the bar numbers
@@ -432,7 +353,7 @@ namespace gl
                         pm = pm || isPalmMuted (b, k, s);
                         widest = std::max (widest, w);
                     }
-                    if (pm) palmMutes.push_back ({ x, x + widest, b * 4.0 + (double) k / g.perBeat });
+                    if (pm) palmMutes.push_back ({ x, x + widest, b * phrase.barBeats() + (double) k / g.perBeat });
                     x += colW[(size_t) b][(size_t) k] * scale;
                 }
                 bx += bw;
@@ -585,8 +506,8 @@ namespace gl
         std::vector<std::vector<XmlNote>> layoutBars (const Phrase& phrase, const Instrument& inst, int& barsOut)
         {
             const int strings = inst.numStrings();
-            const int measureTicks = 4 * kDivisions;
-            const int bars = std::max (1, (int) std::ceil (std::max (phrase.lengthBeats, phrase.endBeat()) / 4.0 - 1e-9));
+            const int measureTicks = (int) std::lround (phrase.barBeats() * kDivisions);
+            const int bars = std::max (1, (int) std::ceil (std::max (phrase.lengthBeats, phrase.endBeat()) / phrase.barBeats() - 1e-9));
             barsOut = bars;
 
             const int perBeat = slotsPerBeat (phrase);
@@ -642,12 +563,13 @@ namespace gl
                     i = j;
                 }
                 if (starts.empty())
-                {
-                    XmlNote r;
-                    r.rest = true;
-                    r.piece = { measureTicks, "whole", false, false };
-                    out.push_back (r);
-                }
+                    for (auto pc : split (measureTicks))
+                    {
+                        XmlNote r;
+                        r.rest = true;
+                        r.piece = pc;
+                        out.push_back (r);
+                    }
             }
 
             // Hammer-ons / pull-offs: the slur starts on the note before, on the same string.
@@ -671,10 +593,23 @@ namespace gl
 
     std::string phraseToMusicXml (const Phrase& phrase, const Instrument& inst, const TabExportInfo& info)
     {
+        // One part with two staves, like a guitar book: notation (treble clef, an octave above the sound) and tab.
+        using namespace notation;
+        const auto score = notate (phrase, inst);
         const int strings = inst.numStrings();
-        int bars = 1;
-        const auto measures = layoutBars (phrase, inst, bars);
-        const auto chords = info.chordNames ? chordTimeline (phrase, inst, info.flats) : std::vector<ChordSpan> {};
+        const bool flats = score.fifths < 0;
+
+        static const char* types[] = { "", "whole", "half", "", "quarter", "", "", "", "eighth", "", "", "", "", "", "", "", "16th",
+                                       "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "32nd" };
+        auto typeOf = [] (int value) { return std::string (types[std::clamp (value, 1, 32)]); };
+        auto spelled = [] (const Note& n, bool shifted)
+        {
+            const int alter = n.pitch.alter;
+            return "<pitch><step>" + std::string (1, "CDEFGAB"[n.pitch.step]) + "</step>"
+                 + (alter ? "<alter>" + std::to_string (alter) + "</alter>" : "")
+                 + "<octave>" + std::to_string (n.pitch.octave - 1 + (shifted ? 1 : 0)) + "</octave></pitch>";
+        };
+        auto refEq = [] (const Ref& a, int b, int v, int e) { return a.bar == b && a.voice == v && a.event == e; };
 
         std::ostringstream o;
         o << "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>\n"
@@ -685,14 +620,19 @@ namespace gl
              "  <part-list><score-part id=\"P1\"><part-name>Guitar</part-name></score-part></part-list>\n"
              "  <part id=\"P1\">\n";
 
+        const int bars = (int) score.bars.size();
         for (int m = 0; m < bars; ++m)
         {
+            const auto& bar = score.bars[(size_t) m];
             o << "    <measure number=\"" << (m + 1) << "\">\n";
             if (m == 0)
             {
-                o << "      <attributes><divisions>" << kDivisions << "</divisions><key><fifths>0</fifths></key>"
-                     "<time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>TAB</sign><line>5</line></clef>"
-                     "<staff-details><staff-lines>" << strings << "</staff-lines>";
+                o << "      <attributes><divisions>" << kBeat << "</divisions><key><fifths>" << score.fifths << "</fifths><mode>"
+                  << (score.minor ? "minor" : "major") << "</mode></key><time><beats>" << score.beatsPerBar << "</beats><beat-type>" << score.beatUnit << "</beat-type></time>"
+                     "<staves>2</staves>"
+                     "<clef number=\"1\"><sign>G</sign><line>2</line><clef-octave-change>-1</clef-octave-change></clef>"
+                     "<clef number=\"2\"><sign>TAB</sign><line>5</line></clef>"
+                     "<staff-details number=\"2\"><staff-lines>" << strings << "</staff-lines>";
                 for (int line = 1; line <= strings; ++line) // line 1 = lowest string
                 {
                     const int open = inst.tuning()[(size_t) (strings - line)];
@@ -705,60 +645,169 @@ namespace gl
                 }
                 o << "</staff-details></attributes>\n"
                      "      <direction placement=\"above\"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>"
-                  << (int) std::lround (info.bpm) << "</per-minute></metronome></direction-type><sound tempo=\""
+                  << (int) std::lround (info.bpm) << "</per-minute></metronome></direction-type><staff>1</staff><sound tempo=\""
                   << (int) std::lround (info.bpm) << "\"/></direction>\n";
             }
 
-            for (const auto& c : chords)
-                if (c.start >= m * 4.0 - 1e-9 && c.start < (m + 1) * 4.0 - 1e-9)
-                    o << "      " << harmonyXml (c.name, (int) std::lround ((c.start - m * 4.0) * kDivisions)) << "\n";
+            if (bar.keyChange)
+                o << "      <attributes><key><fifths>" << bar.fifths << "</fifths><mode>" << (bar.minor ? "minor" : "major")
+                  << "</mode></key></attributes>\n";
+            if (info.chordNames)
+                for (const auto& c : bar.chords)
+                    o << "      " << harmonyXml (c.name, c.tick) << "\n";
 
-            for (const auto& x : measures[(size_t) m])
-            {
-                o << "      <note>";
-                if (x.chord) o << "<chord/>";
-                if (x.rest) o << "<rest/>";
-                else        o << pitchXml (x.midi, info.flats);
-                o << "<duration>" << x.piece.ticks << "</duration>";
-                if (x.tieStop)  o << "<tie type=\"stop\"/>";
-                if (x.tieStart) o << "<tie type=\"start\"/>";
-                o << "<voice>1</voice><type>" << x.piece.type << "</type>";
-                if (x.piece.dot) o << "<dot/>";
-                if (x.piece.triplet) o << "<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>";
-                if (! x.rest && x.source->technique == Technique::DeadNote) o << "<notehead>x</notehead>";
-                if (! x.rest)
+            for (int staff = 1; staff <= 2; ++staff)
+                for (int v = 0; v < (int) bar.voices.size(); ++v)
                 {
-                    o << "<notations>";
-                    if (x.tieStop)  o << "<tied type=\"stop\"/>";
-                    if (x.tieStart) o << "<tied type=\"start\"/>";
-                    o << "<technical><string>" << x.string << "</string><fret>" << x.fret << "</fret>";
-                    if (! x.hpStop.empty())  o << "<" << x.hpStop << " type=\"stop\"/>";
-                    if (! x.hpStart.empty()) o << "<" << x.hpStart << " type=\"start\">" << (x.hpStart == "hammer-on" ? "H" : "P") << "</" << x.hpStart << ">";
-                    if (x.first)
+                    if (staff > 1 || v > 0) o << "      <backup><duration>" << score.barTicks << "</duration></backup>\n";
+                    const auto& events = bar.voices[(size_t) v].events;
+                    const int voice = (staff == 1 ? 1 : 5) + v;
+                    for (int e = 0; e < (int) events.size(); ++e)
                     {
-                        const auto& n = *x.source;
-                        if (n.technique == Technique::NaturalHarmonic) o << "<harmonic><natural/></harmonic>";
-                        if (n.technique == Technique::Tap) o << "<tap/>";
-                        if (n.technique == Technique::PalmMute) o << "<other-technical>P.M.</other-technical>";
-                        if (! n.bend.empty())
+                        const auto& ev = events[(size_t) e];
+
+                        // Marks that start here: 8va, and the words of palm mute, let ring and harmonics (with dashes).
+                        if (staff == 1)
+                            for (const auto& sp : score.spans)
+                            {
+                                if (! refEq (sp.from, m, v, e)) continue;
+                                if (sp.kind == Span::Octave)
+                                    o << "      <direction placement=\"above\"><direction-type><octave-shift type=\"down\" size=\"8\" number=\"1\"/>"
+                                         "</direction-type><voice>" << voice << "</voice><staff>1</staff></direction>\n";
+                                if (sp.kind == Span::PalmMute || sp.kind == Span::LetRing || sp.kind == Span::Harmonic || sp.kind == Span::PinchHarmonic)
+                                    o << "      <direction placement=\"above\"><direction-type><words>" << xmlEscape (sp.label) << "</words></direction-type>"
+                                         "<direction-type><dashes type=\"start\" number=\"" << (2 + (int) sp.kind) << "\"/></direction-type><voice>"
+                                      << voice << "</voice><staff>1</staff></direction>\n";
+                            }
+
+                        // Grace notes (bends): the picked pitch, slurred to the main note.
+                        if (staff == 1)
+                            for (size_t i = 0; i < ev.graces.size(); ++i)
+                            {
+                                const auto& g = ev.graces[i];
+                                o << "      <note><grace slash=\"yes\"/>" << (i > 0 ? "<chord/>" : "") << spelled (g, ev.octaveShift)
+                                  << "<voice>" << voice << "</voice><type>eighth</type>";
+                                if (g.accidental != kNoSign)
+                                    o << "<accidental>" << (g.accidental > 0 ? "sharp" : g.accidental < 0 ? "flat" : "natural") << "</accidental>";
+                                o << "<stem>" << (v == 0 ? "up" : "down") << "</stem><staff>1</staff>"
+                                  << "<notations>" << (i == 0 ? "<slur type=\"start\" number=\"3\"/>" : "") << "<technical><string>"
+                                  << g.string + 1 << "</string><fret>" << g.fret << "</fret></technical></notations></note>\n";
+                            }
+
+                        const size_t count = ev.rest ? 1 : ev.notes.size();
+                        for (size_t i = 0; i < count; ++i)
                         {
-                            double peak = 0;
-                            for (auto& b : n.bend) peak = std::max (peak, b.semitones);
-                            o << "<bend><bend-alter>" << number (std::round (peak * 2.0) / 2.0, 1) << "</bend-alter>"
-                              << (n.bend.back().semitones < peak - 0.5 ? "<release/>" : "") << "</bend>";
+                            o << "      <note" << (ev.hidden ? " print-object=\"no\"" : "") << ">";
+                            if (i > 0) o << "<chord/>";
+                            const Note* n = ev.rest ? nullptr : &ev.notes[i];
+                            // The tab staff carries the fretted note: a bend and its release are one note there.
+                            const bool releaseInTab = staff == 2 && n != nullptr && n->release;
+                            bool bendReleased = false;
+                            if (staff == 2 && n != nullptr && n->bend > 0.0)
+                                if (const auto next = score.nextEvent ({ m, v, e, -1 }); next.valid())
+                                    for (const auto& r : score.event (next).notes)
+                                        if (r.release && r.string == n->string) bendReleased = true;
+                            if (n == nullptr)
+                                o << (ev.ticks == score.barTicks ? "<rest measure=\"yes\"/>" : "<rest/>");
+                            else if (staff == 1)
+                                o << spelled (*n, ev.octaveShift);
+                            else
+                                o << pitchXml (n->head == Head::Diamond ? n->midi : inst.noteAt ({ n->string, n->fret }), flats);
+                            o << "<duration>" << ev.ticks << "</duration>";
+                            const bool tieStop = n != nullptr && (n->tieStop || releaseInTab);
+                            const bool tieStart = n != nullptr && (n->tieStart || bendReleased);
+                            if (tieStop)  o << "<tie type=\"stop\"/>";
+                            if (tieStart) o << "<tie type=\"start\"/>";
+                            o << "<voice>" << voice << "</voice><type>" << typeOf (ev.value) << "</type>";
+                            for (int d = 0; d < ev.dots; ++d) o << "<dot/>";
+                            if (staff == 1 && n != nullptr && n->accidental != kNoSign)
+                                o << "<accidental" << (n->cautionary ? " cautionary=\"yes\" parentheses=\"yes\"" : "") << ">"
+                                  << (n->accidental > 0 ? "sharp" : n->accidental < 0 ? "flat" : "natural") << "</accidental>";
+                            if (ev.tuplet)
+                                o << "<time-modification><actual-notes>" << ev.tuplet << "</actual-notes><normal-notes>"
+                                  << ev.tuplet * 2 / 3 << "</normal-notes></time-modification>";
+                            if (n != nullptr && ev.value >= 2) o << "<stem>" << (ev.stemUp ? "up" : "down") << "</stem>";
+                            if (n != nullptr && n->head == Head::Cross) o << "<notehead>x</notehead>";
+                            if (n != nullptr && n->head == Head::Diamond && staff == 1)
+                                o << "<notehead filled=\"" << (ev.value >= 4 ? "yes" : "no") << "\">diamond</notehead>";
+                            o << "<staff>" << staff << "</staff>";
+                            if (n != nullptr && i == 0)
+                            {
+                                static const char* beamNames[] = { "", "begin", "continue", "end", "forward hook", "backward hook" };
+                                for (int l = 0; l < 3; ++l)
+                                    if (ev.beam[l] != Event::None) o << "<beam number=\"" << (l + 1) << "\">" << beamNames[ev.beam[l]] << "</beam>";
+                            }
+
+                            std::string nt, tech, orn, art;
+                            if (i == 0 && ev.tupletStart) nt += "<tuplet type=\"start\"/>";
+                            if (i == 0 && ev.tupletStop) nt += "<tuplet type=\"stop\"/>";
+                            if (n != nullptr)
+                            {
+                                if (tieStop)  nt += "<tied type=\"stop\"/>";
+                                if (tieStart) nt += "<tied type=\"start\"/>";
+                                for (const auto& sp : score.spans)
+                                {
+                                    const bool from = refEq (sp.from, m, v, e) && sp.from.note == (int) i;
+                                    const bool to = refEq (sp.to, m, v, e) && sp.to.note == (int) i;
+                                    if (! from && ! to) continue;
+                                    if (sp.kind == Span::Slur && staff == 1)
+                                        nt += std::string ("<slur type=\"") + (from ? "start" : "stop") + "\" number=\"" + std::to_string (v + 1) + "\"/>";
+                                    if (sp.kind == Span::SlideLine)
+                                        nt += std::string ("<slide type=\"") + (from ? "start" : "stop") + "\" line-type=\"solid\" number=\"1\"/>";
+                                    if (sp.kind == Span::Legato)
+                                    {
+                                        const std::string kind = sp.label == "H" ? "hammer-on" : "pull-off";
+                                        tech += from ? "<" + kind + " type=\"start\">" + sp.label + "</" + kind + ">" : "<" + kind + " type=\"stop\"/>";
+                                    }
+                                }
+                                if (staff == 1 && i == 0 && ! ev.graces.empty()) nt += "<slur type=\"stop\" number=\"3\"/>";
+                                if (n->firstPiece && ! releaseInTab)
+                                {
+                                    const auto t = n->source != nullptr ? n->source->technique : Technique::Normal;
+                                    if (n->head == Head::Diamond) tech += "<harmonic><natural/></harmonic>";
+                                    if (t == Technique::PinchHarmonic) tech += "<harmonic><artificial/></harmonic>";
+                                    if (t == Technique::Tap) tech += "<tap/>";
+                                    if (n->source != nullptr && n->source->pick == 1) tech = "<down-bow/>" + tech;
+                                    if (n->source != nullptr && n->source->pick == 2) tech = "<up-bow/>" + tech;
+                                    if (t == Technique::PalmMute && staff == 2) tech += "<other-technical>P.M.</other-technical>";
+                                    if (staff == 2 && n->bend > 0.0)
+                                        tech += "<bend><bend-alter>" + number (n->bend, 1) + "</bend-alter>" + (n->preBend ? "<pre-bend/>" : "")
+                                              + (n->releaseLater || bendReleased ? "<release/>" : "") + "</bend>";
+                                    if (n->slideIn < 0) art += "<scoop/>";
+                                    if (n->slideIn > 0) art += "<plop/>";
+                                    if (n->source != nullptr && n->source->vibrato) orn += "<other-ornament>vibrato</other-ornament>";
+                                }
+                                if (n->slideOut < 0) art += "<falloff/>";
+                                if (n->slideOut > 0) art += "<doit/>";
+                                if (! orn.empty()) nt += "<ornaments>" + orn + "</ornaments>";
+                                nt += "<technical>" + tech + "<string>" + std::to_string (n->string + 1) + "</string><fret>"
+                                    + std::to_string (n->fret) + "</fret></technical>";
+                                if (! art.empty()) nt += "<articulations>" + art + "</articulations>";
+                            }
+                            if (! nt.empty()) o << "<notations>" << nt << "</notations>";
+                            o << "</note>\n";
                         }
+
+                        // Marks that end here.
+                        if (staff == 1)
+                            for (const auto& sp : score.spans)
+                            {
+                                if (! refEq (sp.to, m, v, e)) continue;
+                                if (sp.kind == Span::Octave)
+                                    o << "      <direction><direction-type><octave-shift type=\"stop\" size=\"8\" number=\"1\"/></direction-type>"
+                                         "<voice>" << voice << "</voice><staff>1</staff></direction>\n";
+                                if (sp.kind == Span::PalmMute || sp.kind == Span::LetRing || sp.kind == Span::Harmonic || sp.kind == Span::PinchHarmonic)
+                                    o << "      <direction><direction-type><dashes type=\"stop\" number=\"" << (2 + (int) sp.kind)
+                                      << "\"/></direction-type><voice>" << voice << "</voice><staff>1</staff></direction>\n";
+                            }
                     }
-                    o << "</technical>";
-                    if (x.first && x.source->vibrato) o << "<ornaments><other-ornament>vibrato</other-ornament></ornaments>";
-                    o << "</notations>";
                 }
-                o << "</note>\n";
-            }
             o << "    </measure>\n";
         }
         o << "  </part>\n</score-partwise>\n";
         return o.str();
     }
+
     // =======================================================================
     // Guitar Pro 3 (.gp3)
     // =======================================================================
@@ -839,7 +888,7 @@ namespace gl
         // Measure headers: 4/4 on the first bar, nothing changes after.
         for (int m = 0; m < bars; ++m)
         {
-            if (m == 0) { w.u8 (0x01 | 0x02); w.i8 (4); w.i8 (4); }
+            if (m == 0) { w.u8 (0x01 | 0x02); w.i8 (phrase.beatsPerBar); w.i8 (phrase.beatUnit); }
             else          w.u8 (0);
         }
 

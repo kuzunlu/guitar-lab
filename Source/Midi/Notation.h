@@ -1,0 +1,143 @@
+#pragma once
+
+#include "Midi/Phrase.h"
+
+#include <string>
+#include <vector>
+
+// Standard music notation for a phrase. The sheet music exports (PDF and MusicXML) are drawn from it.
+// Guitar music is written in the treble clef one octave above the sound (the small 8 under the clef), in the phrase's
+// time signature (4/4, 3/4, 6/8, 7/8 ...).
+// It follows the usual engraving rules (Gould, "Behind Bars"; the Hal Leonard guitar notation legend):
+//  - rhythm: notes and rests show the beats and the middle of the bar, longer notes become tied pieces; triplets per
+//    beat (8ths, 16ths) or per half bar (quarters); a held bass under a melody becomes a second voice (stems down);
+//  - pitch: a key signature from the notes; each note spelled for the key and the notes around it (G# leads up to A,
+//    Ab falls to G); signs last until the bar line, reminder signs in brackets; 8va over very high passages;
+//  - beams by the beat (four 8ths per half bar), stems by the notes' place on the staff;
+//  - guitar marks: slurs with H / P, T for taps, slides, bends (a grace note at the fretted pitch slurred to the bent
+//    pitch), vibrato, palm mute, let ring, harmonics (diamond heads), dead notes (x heads).
+namespace gl::notation
+{
+    constexpr int kBeat = 24;           // ticks per quarter note: fits 32nds, 8th-note triplets and 16th-note triplets
+    constexpr int kNoSign = 99;         // Note::accidental when no sign is shown
+
+    // A written pitch: letter (0 = C .. 6 = B), flat / sharp (-1, 0, 1) and octave, as written (an octave above the sound).
+    struct Spelling
+    {
+        int step = 0, alter = 0, octave = 4;
+
+        // Lines and spaces up from the bottom line of the treble staff: E4 = 0, F4 = 1, middle line B4 = 4, top line F5 = 8.
+        int position() const { return octave * 7 + step - (4 * 7 + 2); }
+    };
+
+    enum class Head { Normal, Cross, Diamond };
+
+    // A place in the score: bar, voice, event in that voice, note in that event (-1 = the whole event).
+    struct Ref
+    {
+        int bar = -1, voice = 0, event = 0, note = -1;
+        bool valid() const { return bar >= 0; }
+    };
+
+    struct Note
+    {
+        int midi = 0;                   // the pitch it sounds (a bent note: the pitch it is bent to)
+        Spelling pitch;                 // as written, after any 8va
+        int accidental = kNoSign;       // the sign shown: -1 flat, 0 natural, 1 sharp
+        bool cautionary = false;        // a reminder sign, shown in brackets
+        Head head = Head::Normal;
+
+        int string = 0, fret = 0;       // tab (string 0 = the highest)
+        bool tieStart = false, tieStop = false;
+        int id = -1;                    // the same for all tied pieces of one written note
+
+        const NoteEvent* source = nullptr;  // the phrase note it comes from (techniques)
+        bool firstPiece = true;         // the first of its tied pieces: tab number and marks go here
+        double bend = 0.0;              // semitones bent up (tab arrow); 0 = no bend
+        bool preBend = false;           // bent before it is picked
+        bool releaseLater = false;      // the bend comes down within this note (too short to show a release note)
+        bool release = false;           // this note is the release of the bend before it: the tab shows (fret)
+        int slideIn = 0, slideOut = 0;  // -1 = from below / down, 1 = from above / up
+    };
+
+    struct Event
+    {
+        enum Beam { None, Begin, Continue, End, HookForward, HookBack };
+
+        int start = 0, ticks = 0;       // ticks from the bar start, and how long it lasts
+        int value = 4;                  // 1 = whole, 2 = half, 4 = quarter, 8, 16, 32
+        int dots = 0;
+        int tuplet = 0;                 // 0, 3 (three in the time of two) or 6 (six in the time of four)
+        bool tupletStart = false, tupletStop = false;
+        bool rest = false;
+        bool hidden = false;            // a filler rest of the second voice: not drawn
+        bool stemUp = true;
+        bool octaveShift = false;       // under an 8va line (written an octave lower)
+        std::vector<Note> notes;        // low to high
+        std::vector<Note> graces;       // bends: the fretted pitch as a grace note before the main note
+        Beam beam[3] = { None, None, None };  // the 8th, 16th and 32nd beams
+    };
+
+    struct Voice
+    {
+        std::vector<Event> events;
+    };
+
+    struct ChordSymbol
+    {
+        int tick = 0;                   // from the bar start
+        std::string name;               // spelled like the notes ("Ab", not "G#", when the notes say Ab)
+    };
+
+    struct Bar
+    {
+        std::vector<Voice> voices;      // 1 or 2; with 2, the first has its stems up and the second down
+        std::vector<ChordSymbol> chords;
+        int fifths = 0;                 // key signature in this bar: sharps (> 0) or flats (< 0)
+        bool minor = false;
+        bool keyChange = false;         // a new key starts here (not the first bar)
+    };
+
+    // A mark over one or more notes.
+    struct Span
+    {
+        enum Kind
+        {
+            Slur,           // a legato run (hammer-ons, pull-offs, taps, slides, bend releases)
+            Legato,         // one hammer-on or pull-off in it: label "H" / "P" (tab arcs)
+            SlideLine,      // a legato slide: a straight line between the two notes
+            Vibrato,        // a wavy line over the note
+            PalmMute,       // "P.M. - - -"
+            LetRing,        // "let ring - - -"
+            Harmonic,       // "N.H."
+            PinchHarmonic,  // "P.H."
+            Letter,         // "T" for a tap; "H" / "P" for a hammer-on / pull-off with no note before it to slur from
+            Octave          // "8va - - -": the notes are written an octave lower
+        };
+
+        Kind kind = Slur;
+        Ref from, to;                   // notes (Slur, Legato, SlideLine) or events (the others)
+        std::string label;
+    };
+
+    struct Score
+    {
+        int fifths = 0;                 // key signature of the first bar: number of sharps (> 0) or flats (< 0)
+        bool minor = false;
+        int beatsPerBar = 4, beatUnit = 4;
+        int barTicks = 4 * kBeat;
+        std::vector<Bar> bars;
+        std::vector<Span> spans;
+
+        const Event& event (const Ref& r) const { return bars[(size_t) r.bar].voices[(size_t) r.voice].events[(size_t) r.event]; }
+        const Note& note (const Ref& r) const { return event (r).notes[(size_t) r.note]; }
+
+        // The event after this one in the same voice (it may be in the next bar), or an invalid Ref.
+        Ref nextEvent (const Ref& r) const;
+    };
+
+    Score notate (const Phrase& phrase, const Instrument& inst);
+
+    // Bend size as guitarists write it: 1 = "1/2", 2 = "full", 3 = "1 1/2", 0.5 = "1/4".
+    std::string bendLabel (double semitones);
+}

@@ -194,7 +194,10 @@ public:
     void startCountIn (double startBeat, bool thenRecord);
     void cancelCountIn() { countingIn = false; }
     bool isCountingIn() const { return countingIn.load(); }
-    std::atomic<int> countInBeat { 0 };  // 1..4 while counting in (for the display)
+    std::atomic<int> countInBeat { 0 };  // 1, 2 ... while counting in (for the display)
+    // The phrase's bar and click length in quarter notes (set by phraseChanged): 3/4 = 3 and 1, 6/8 = 3 and 1.5
+    // (a click per dotted quarter), 7/8 = 3.5 and 0.5 (a click per 8th).
+    std::atomic<double> barBeats { 4.0 }, clickBeats { 1.0 };
 
     // Short sounds for the calibration wizard, mixed into the audio output only (never MIDI). Message thread.
     enum class Cue { None, Start, Ok, Problem };

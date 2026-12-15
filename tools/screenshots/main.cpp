@@ -6,6 +6,7 @@
 #include "PluginProcessor.h"
 #include "Midi/TabExport.h"
 
+#include <cctype>
 #include <cmath>
 #include <random>
 #include <sstream>
@@ -201,50 +202,93 @@ namespace
     }
 
 
-    // Draws the first page of a Guitar Lab PDF (our own simple drawing commands) into an image, to check the layout.
+    // Draws the first page of a Guitar Lab PDF (our own small set of drawing commands: paths, fills, lines, text,
+    // q / Q / cm) into an image at 2 pixels per point, to check the layout and for the manual.
     juce::Image renderPdfPage (const std::string& pdf)
     {
         juce::Image img (juce::Image::RGB, 1190, 1684, true);
         juce::Graphics g (img);
         g.fillAll (juce::Colours::white);
-        g.addTransform (juce::AffineTransform::scale (2.0f));
         const auto start = pdf.find ("stream\n", pdf.find ("/Contents"));
         if (start == std::string::npos) return img;
         const auto end = pdf.find ("endstream", start);
-        std::istringstream in (pdf.substr (start + 7, end - start - 7));
-        std::string line;
-        auto Y = [] (double y) { return (float) (842.0 - y); };
-        while (std::getline (in, line))
+        const std::string s = pdf.substr (start + 7, end - start - 7);
+
+        const auto device = juce::AffineTransform (1.0f, 0.0f, 0.0f, 0.0f, -1.0f, 842.0f).scaled (2.0f);
+        struct State { juce::AffineTransform ctm; float fill = 0.0f, stroke = 0.0f, width = 1.0f; bool round = false; };
+        State st;
+        std::vector<State> stack;
+        juce::Path path;
+        std::vector<std::string> args;
+        std::string font = "/F1";
+        float fontSize = 10.0f, tx = 0.0f, ty = 0.0f;
+        auto f = [&] (size_t i) { return std::stof (args[i]); };
+
+        for (size_t i = 0; i < s.size();)
         {
-            std::istringstream ls (line);
-            std::vector<std::string> t;
-            std::string w;
-            if (line.rfind ("BT", 0) == 0)
+            const char ch = s[i];
+            if (std::isspace ((unsigned char) ch)) { ++i; continue; }
+            if (ch == '(')
             {
-                const auto a = line.find ('('), b = line.rfind (')');
-                std::string text = line.substr (a + 1, b - a - 1), clean;
-                for (size_t i = 0; i < text.size(); ++i) { if (text[i] == '\\') ++i; if (i < text.size()) clean += text[i]; }
-                std::istringstream h (line);
-                std::string bt, font, tf, td; double size, x, y;
-                h >> bt >> font >> size >> tf >> x >> y;
-                g.setColour (juce::Colours::black);
-                g.setFont (juce::FontOptions ((float) size * 1.0f, font == "/F2" ? juce::Font::bold : juce::Font::plain));
-                g.drawSingleLineText (clean, (int) x, (int) Y (y));
+                std::string text;
+                for (++i; i < s.size() && s[i] != ')'; ++i)
+                {
+                    if (s[i] == '\\') ++i;
+                    text += s[i];
+                }
+                ++i;
+                args.push_back ("(" + text);
                 continue;
             }
-            while (ls >> w) t.push_back (w);
-            if (t.size() == 11 && t[10] == "S") // grey G width w x1 y1 m x2 y2 l S
+            size_t j = i;
+            while (j < s.size() && ! std::isspace ((unsigned char) s[j]) && s[j] != '(') ++j;
+            const std::string tok = s.substr (i, j - i);
+            i = j;
+            if (tok[0] == '/' || std::isdigit ((unsigned char) tok[0]) || tok[0] == '-' || tok[0] == '.') { args.push_back (tok); continue; }
+
+            if (tok == "q") stack.push_back (st);
+            else if (tok == "Q" && ! stack.empty()) { st = stack.back(); stack.pop_back(); }
+            else if (tok == "cm") st.ctm = juce::AffineTransform (f (0), f (2), f (4), f (1), f (3), f (5)).followedBy (st.ctm);
+            else if (tok == "g") st.fill = f (0);
+            else if (tok == "G") st.stroke = f (0);
+            else if (tok == "w") st.width = f (0);
+            else if (tok == "J") st.round = f (0) > 0.5f;
+            else if (tok == "m") path.startNewSubPath (f (0), f (1));
+            else if (tok == "l") path.lineTo (f (0), f (1));
+            else if (tok == "c") path.cubicTo (f (0), f (1), f (2), f (3), f (4), f (5));
+            else if (tok == "h") path.closeSubPath();
+            else if (tok == "re") path.addRectangle (f (0), f (1), f (2), f (3));
+            else if (tok == "f" || tok == "f*" || tok == "S")
             {
-                const float grey = std::stof (t[0]);
-                g.setColour (juce::Colour::greyLevel (grey));
-                g.drawLine (std::stof (t[4]), Y (std::stod (t[5])), std::stof (t[7]), Y (std::stod (t[8])), std::stof (t[2]));
+                const auto t = st.ctm.followedBy (device);
+                if (tok == "S")
+                {
+                    g.setColour (juce::Colour::greyLevel (st.stroke));
+                    g.strokePath (path, juce::PathStrokeType (st.width, juce::PathStrokeType::mitered,
+                                                              st.round ? juce::PathStrokeType::rounded : juce::PathStrokeType::butt), t);
+                }
+                else
+                {
+                    path.setUsingNonZeroWinding (tok == "f");
+                    g.setColour (juce::Colour::greyLevel (st.fill));
+                    g.fillPath (path, t);
+                }
+                path.clear();
             }
-            else if (t.size() == 9 && t[6] == "f") // 1 g x y w h re f 0 g
+            else if (tok == "Tf") { font = args[0]; fontSize = f (1); }
+            else if (tok == "Td") { tx = f (0); ty = f (1); }
+            else if (tok == "Tj" && ! args.empty())
             {
-                const float x = std::stof (t[2]), y = std::stof (t[3]), wd = std::stof (t[4]), ht = std::stof (t[5]);
-                g.setColour (juce::Colours::white);
-                g.fillRect (x, Y (y + ht), wd, ht);
+                const bool serif = font == "/F3" || font == "/F4" || font == "/F5" || font == "/F6";
+                const int style = (font == "/F2" || font == "/F4" || font == "/F6" ? juce::Font::bold : 0)
+                                | (font == "/F5" || font == "/F6" ? juce::Font::italic : 0);
+                auto options = juce::FontOptions (serif ? "Times New Roman" : "Arial", 10.0f, style).withPointHeight (fontSize * 2.0f);
+                auto p = juce::Point<float> (tx, ty).transformedBy (st.ctm.followedBy (device));
+                g.setColour (juce::Colour::greyLevel (st.fill));
+                g.setFont (juce::Font (options));
+                g.drawSingleLineText (juce::String (args.back().substr (1)), juce::roundToInt (p.x), juce::roundToInt (p.y));
             }
+            args.clear();
         }
         return img;
     }
@@ -472,6 +516,12 @@ int main (int argc, char** argv)
         writePng (renderPdfPage (pdf), "15-tab-export-pdf-page.png");
         writePng (renderPdfPage (pdf), "m-pdf.png", { 0, 0, 1190, 760 });
         outDir.getChildFile ("15-tab-export.txt").replaceWithText (gl::phraseToTextTab (proc->phrase, proc->instrument, info));
+
+        // The same lick as sheet music (notation with the tab under it).
+        const auto sheet = gl::phraseToSheetMusicPdf (proc->phrase, proc->instrument, info, true);
+        juce::File (outDir.getChildFile ("18-sheet-music.pdf")).replaceWithData (sheet.data(), sheet.size());
+        writePng (renderPdfPage (sheet), "18-sheet-music-pdf-page.png");
+        writePng (renderPdfPage (sheet), "m-sheet.png", { 0, 0, 1190, 760 });
     }
 
     // ---------------------------------------------------------------- 2. Tooltip

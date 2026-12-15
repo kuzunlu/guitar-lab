@@ -21,6 +21,7 @@ namespace gl
             double snapBeats = 0.0;     // 0 = no snapping; 0.25 = 1/16 ...
             double startAt = 0.0;       // phrase beat where the first note goes
             bool   alignToBars = false; // true: keep the position inside the bar (DAW was playing)
+            double barBeats = 4.0;      // quarter notes per bar (the phrase's time signature)
         };
 
         void start (const Instrument& inst, const Settings& settings);

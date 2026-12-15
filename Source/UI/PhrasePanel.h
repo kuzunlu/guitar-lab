@@ -112,11 +112,12 @@ namespace gl
         bool stacking() const { return directionBox.getSelectedId() == 2; } // Vertical: notes stack into a chord
         void addChordFromBuilder();
         void applyControlsToSelected();
+        void setKeyAtCursor();     // the Key box: a key from the cursor's bar on
         void loadControlsFrom (const NoteEvent& n);
         NoteEvent noteFromControls (FretPos pos) const;
         double stepBeats() const;
         void showExportMenu();
-        void exportAs (int kind);  // 1 MIDI, 2 text tab, 3 PDF, 4 MusicXML
+        void exportAs (int kind);  // 1 MIDI, 2 text tab, 3 PDF, 4 MusicXML, 6 GP3, 7 sheet music + tab, 8 sheet music
         TabExportInfo exportInfo (const juce::String& title) const;
 
         // Working with selected notes
@@ -161,10 +162,11 @@ namespace gl
         juce::TextButton nextStepButton { "Next step" };
         struct GuitarWrite { int pitch = 0, trackerString = 0; FretPos spot; double start = 0.0, seconds = 0.0; };
         std::vector<GuitarWrite> recentGuitar;           // the last notes written from the guitar (to follow string moves)
-        juce::ComboBox stepBox, barsBox, techniqueBox, bendBox, bendAmountBox, slideBox;
+        juce::ComboBox stepBox, barsBox, techniqueBox, bendBox, bendAmountBox, slideBox, pickBox, timeBox, keyBox;
         juce::Slider   slideDistance, velocity, vibDepth, vibRate, strumMs;
         juce::ToggleButton vibratoToggle { "Vibrato" }, letRingToggle { "Let ring" }, strumDownToggle { "Down strum" };
-        juce::Label stepLabel, barsLabel, techniqueLabel, bendLabel, slideLabel, velLabel, vibLabel, strumLabel, statusLabel;
+        juce::Label stepLabel, barsLabel, techniqueLabel, bendLabel, slideLabel, velLabel, vibLabel, strumLabel, statusLabel,
+                    pickLabel, timeLabel, keyLabel;
 
         juce::TextButton playButton { "Play" }, clearButton { "Clear" }, undoButton { "Undo" },
                          chordButton { "Add chord" }, deleteButton { "Delete note" },

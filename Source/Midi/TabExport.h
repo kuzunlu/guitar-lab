@@ -25,8 +25,13 @@ namespace gl
     // Returns the file's bytes.
     std::string phraseToPdf (const Phrase& phrase, const Instrument& inst, const TabExportInfo& info);
 
-    // MusicXML 3.1 with a tab staff (string + fret for every note, bends, harmonics, hammer-ons / pull-offs).
-    // Opens in MuseScore, Guitar Pro, Sibelius, Finale.
+    // Sheet music as a printable PDF (A4): standard notation (treble clef, written an octave above the sound, key
+    // signature, rhythm by the beat, two voices when a bass rings under a melody), with the tab under it (withTab) or
+    // alone. Guitar marks: slurs with H / P, slides, bends, vibrato, palm mute, let ring, harmonics. See Midi/Notation.h.
+    std::string phraseToSheetMusicPdf (const Phrase& phrase, const Instrument& inst, const TabExportInfo& info, bool withTab);
+
+    // MusicXML 3.1 with a notation staff and a tab staff (string + fret for every note, bends, harmonics, hammer-ons /
+    // pull-offs). Opens in MuseScore, Guitar Pro, Sibelius, Finale.
     std::string phraseToMusicXml (const Phrase& phrase, const Instrument& inst, const TabExportInfo& info);
 
     // Guitar Pro 3 (.gp3): opens in Guitar Pro 3-8, TuxGuitar, MuseScore and Songsterr. Strings + frets, chords, rhythm,
