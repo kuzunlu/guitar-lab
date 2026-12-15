@@ -444,8 +444,13 @@ namespace gl
     {
         // Keep the pop-up inside the plugin window (floating desktop windows behave badly in some DAWs).
         auto* top = getTopLevelComponent();
-        juce::CallOutBox::launchAsynchronously (std::make_unique<MidiSettingsComponent> (proc),
-                                                top->getLocalArea (this, midiButton.getBounds()), top);
+        auto settings = std::make_unique<MidiSettingsComponent> (proc);
+        auto view = std::make_unique<juce::Viewport>();
+        view->setScrollBarsShown (true, false);
+        const int h = juce::jmin (settings->getHeight(), top->getHeight() - getHeight() - 40);
+        view->setSize (settings->getWidth() + (h < settings->getHeight() ? view->getScrollBarThickness() : 0), h);
+        view->setViewedComponent (settings.release(), true);
+        juce::CallOutBox::launchAsynchronously (std::move (view), top->getLocalArea (this, midiButton.getBounds()), top);
     }
 
     std::map<PitchClass, juce::Colour> InstrumentBar::scaleLayer() const

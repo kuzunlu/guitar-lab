@@ -21,6 +21,8 @@ namespace gl
     void FretboardComponent::setInstrument (const Instrument& i)
     {
         inst = i;
+        if (hover && ! inst.isValid (*hover)) hover.reset();
+        if (pressed && ! inst.isValid (*pressed)) pressed.reset();
         soundFrets.assign ((size_t) inst.numStrings(), -1);
         soundBends.assign ((size_t) inst.numStrings(), 0.0f);
         repaint();
@@ -180,17 +182,18 @@ namespace gl
         }
 
         // Frets and nut
-        g.setColour (theme::fretWire);
+        g.setColour (theme::fretWire.withAlpha (0.76f));
         for (int f = 1; f <= kNumFrets; ++f)
             g.fillRect (juce::Rectangle<float> (fretX (f) - 1.0f, board.getY(), 2.0f, board.getHeight()));
         g.setColour (theme::nut);
         g.fillRect (juce::Rectangle<float> (board.getX() - 3.0f, board.getY(), 5.0f, board.getHeight()));
 
         // Fret numbers
-        g.setColour (theme::textDim);
-        g.setFont (juce::FontOptions (11.0f));
         for (int f = 0; f <= kNumFrets; ++f)
         {
+            const bool octave = (f % 12 == 0);
+            g.setColour (octave ? theme::accent : theme::textDim.brighter (0.18f));
+            g.setFont (juce::FontOptions (13.0f, octave ? juce::Font::bold : juce::Font::plain));
             const float cx = centreOf ({ 0, f }).x;
             g.drawText (juce::String (f), juce::Rectangle<float> (30.0f, kNumberRow).withCentre ({ cx, board.getBottom() + kNumberRow * 0.5f + 2 }),
                         juce::Justification::centred);
@@ -248,7 +251,7 @@ namespace gl
         }
 
         // Sounding notes: green dot, moved up by the bend (one string gap = a whole step)
-        for (int s = 0; s < strings && s < (int) soundFrets.size(); ++s)
+        for (int s = 0; ! quizActive && s < strings && s < (int) soundFrets.size(); ++s)
         {
             const int f = soundFrets[(size_t) s];
             if (f < 0) continue;
@@ -345,6 +348,10 @@ namespace gl
 
     juce::String FretboardComponent::getTooltip()
     {
+        if (quizActive)
+            return hover ? "String " + juce::String (hover->string + 1) + ", fret " + juce::String (hover->fret)
+                           + "\nNote names return after you answer."
+                         : juce::String ("Trainer\nNote names return after you answer.");
         if (! hover)
             return "Fretboard (24 frets)\n"
                    "Top line = highest string, like guitar tab.\n"

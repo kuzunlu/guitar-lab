@@ -117,6 +117,8 @@ void GuitarLabProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     inputCopy.setSize (gl::kMaxStrings, maxBlock);
     synth.prepare (sampleRate);
     liveCollector.reset (sampleRate);
+    liveCollector.ensureStorageAllocated (4096);
+    midiOutput.ensureSize (16384);
     needSetup = true;
     wasPlaying = false;
     for (auto& a : active) a.reset();
@@ -168,6 +170,13 @@ void GuitarLabProcessor::rebuildTracker()
     }
     needAllOff = true; // the old tracker may have left notes on
     // "fresh" now holds the old tracker and is freed here, on this (non-audio) thread.
+}
+
+void GuitarLabProcessor::discardPendingUiEvents()
+{
+    // Only advance the reader. The audio thread may still be writing to either FIFO.
+    frameFifo.finishedRead (frameFifo.getNumReady());
+    trackedFifo.finishedRead (trackedFifo.getNumReady());
 }
 
 int GuitarLabProcessor::popRecordEvents (RecordEvent* dest, int maxEvents)
@@ -555,7 +564,9 @@ void GuitarLabProcessor::processBlock (juce::AudioBuffer<float>& audio, juce::Mi
     if (playing && params.getRawParameterValue (ParamIDs::metronome)->load() > 0.5f)
         addClicks (clicks, ppqStart, ppqEnd, samplesPerBeat, 0.0);
 
-    juce::MidiBuffer out;
+    // Keep the buffer returned by the host for the next block.
+    auto& out = midiOutput;
+    out.clear();
 
     const juce::SpinLock::ScopedTryLockType lock (eventsLock);
 
@@ -584,9 +595,8 @@ void GuitarLabProcessor::processBlock (juce::AudioBuffer<float>& audio, juce::Mi
     }
 
     // --- Live notes from the UI ---
-    juce::MidiBuffer live;
-    liveCollector.removeNextBlockOfMessages (live, numSamples);
-    out.addEvents (live, 0, numSamples, 0);
+    if (numSamples > 0)
+        liveCollector.removeNextBlockOfMessages (out, numSamples);
 
     // --- Guitar-to-MIDI tracking ---
     {

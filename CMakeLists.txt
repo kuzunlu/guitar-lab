@@ -156,4 +156,5 @@ if(GUITAR_LAB_SCREENSHOTS)
         juce::juce_gui_extra
         juce::juce_recommended_config_flags
     )
+    add_test(NAME EditorChecks COMMAND GuitarLabScreenshots "${CMAKE_BINARY_DIR}/editor-checks" --check-ui)
 endif()

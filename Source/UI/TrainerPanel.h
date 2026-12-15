@@ -9,7 +9,7 @@
 
 namespace gl
 {
-    class TrainerPanel : public juce::Component
+    class TrainerPanel : public juce::Component, private juce::Timer
     {
     public:
         explicit TrainerPanel (GuitarLabProcessor& p);
@@ -26,6 +26,7 @@ namespace gl
         void heard (const std::set<MidiNote>& sounding);
 
         std::vector<FretboardComponent::Mark> marks() const;
+        bool awaitingAnswer() const { return question.has_value() && ! answered; }
         bool showHeatMap() const { return heatToggle.getToggleState(); }
         std::pair<int, int> fretRange() const { return { (int) minFret.getValue(), (int) maxFret.getValue() }; }
 
@@ -46,6 +47,7 @@ namespace gl
         void showResult (bool ok, const juce::String& detail);
         void updateScore();
         void updateAnswerButtons();
+        void timerCallback() override;
         double secondsSinceAsked() const;
 
         GuitarLabProcessor& proc;
@@ -68,6 +70,7 @@ namespace gl
         double askedAt = 0.0;
         int liveString = -1;
         int playToken = 0;
+        juce::Rectangle<int> practiceArea;
         double ignoreUntil = 0.0;          // the question's own notes are not an answer
         std::set<MidiNote> lastHeard;
         UiMemory memory { proc.uiState, "Trainer" }; // last member: see UiMemory

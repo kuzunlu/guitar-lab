@@ -1018,6 +1018,15 @@ static void testEarTraining()
     const auto q = t.next (QuizMode::EarPlayBack);
     check (q.shown.size() == 1 && t.answerPitchClass (q, q.targetPc, 1.0), "ear play-back: the played note name is the answer");
     check (isEarQuiz (QuizMode::EarChord) && ! isEarQuiz (QuizMode::NameTheNote), "ear quizzes are marked");
+
+    f.strings = { true, false, false, false, false, false };
+    f.minFret = f.maxFret = kNumFrets;
+    t.setFocus (f);
+    const auto high = t.next (QuizMode::EarInterval);
+    check (high.shown.size() == 2 && high.shown.back() == FretPos { 0, kNumFrets }
+           && g.isValid (high.shown.front()) && high.interval >= 1 && high.interval <= 12
+           && high.interval == g.noteAt (high.shown.back()) - g.noteAt (high.shown.front()),
+           "ear interval at the highest fret still has two different pitches");
 }
 
 static void testTrainer()

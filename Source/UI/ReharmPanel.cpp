@@ -288,7 +288,7 @@ namespace gl
             t->setToggleState (true, juce::dontSendNotification);
             t->setTooltip (juce::String (subKindDescription ((SubKind) k))
                            + "\n\nTick = 'Reharmonize' may use this kind of change. The suggestion list below is filtered the same way.");
-            t->onClick = [this] { suggestionList.updateContent(); suggestionList.repaint(); if (onHeightChanged) onHeightChanged(); };
+            t->onClick = [this] { updateSuggestionHeader(); if (onHeightChanged) onHeightChanged(); };
             addAndMakeVisible (t);
         }
 
@@ -424,10 +424,19 @@ namespace gl
         applyButton.setTooltip ("Apply suggestion\nApplies the selected suggestion to the bottom row.");
         applyButton.onClick = [this]
         {
-            const int row = suggestionList.getSelectedRow();
+            const int row = filterIndex() >= 0 ? chosenRow : suggestionList.getSelectedRow();
             if (row >= 0) applyRow (row);
         };
         addAndMakeVisible (applyButton);
+        contextButton.setTooltip ("Play in context\nChoose a substitution first. Hear it once with the surrounding chords at your current tempo. The progression stays unchanged.");
+        contextButton.onClick = [this]
+        {
+            if (playingContext) stopPlaying();
+            else previewSuggestion (chosenRow, true);
+        };
+        addChildComponent (contextButton);
+        subReason.setColour (juce::Label::textColourId, theme::textDim);
+        addChildComponent (subReason);
 
         // Entering chords by playing them, and ideas for the next chord
         hearToggle.setTooltip ("Guitar notes\nOn: play the notes of a chord on your guitar ONE BY ONE; each note is collected (blue "
@@ -678,15 +687,21 @@ namespace gl
         }
 
         hoverShape.shapes = { v };
+        hoverShape.roots.clear();
+        hoverShape.kinds.clear();
         hoverShape.inst = proc.instrument;
         hoverShape.root = chords[(size_t) index].chord.root;
         hoverShape.flats = currentKey().prefersFlats();
 
         // Next to the card: below the bottom row, above the top row (or the other way when there is no room).
         auto& strip = resultRow ? resultStrip : originalStrip;
-        const auto card = getLocalArea (&strip, strip.cardArea (index));
-        const int w = ShapeGrid::kCardW, h = ShapeGrid::kCardH;
-        int y = resultRow ? card.getBottom() + 4 : card.getY() - h - 4;
+        positionDiagram (getLocalArea (&strip, strip.cardArea (index)), resultRow);
+    }
+
+    void ReharmPanel::positionDiagram (juce::Rectangle<int> card, bool below)
+    {
+        const int w = ShapeGrid::kCardW * (int) hoverShape.shapes.size(), h = ShapeGrid::kCardH;
+        int y = below ? card.getBottom() + 4 : card.getY() - h - 4;
         if (y < 0) y = card.getBottom() + 4;
         if (y + h > getHeight()) y = std::max (0, card.getY() - h - 4);
         hoverShape.setBounds (juce::jlimit (0, std::max (0, getWidth() - w), card.getCentreX() - w / 2), y, w, h);
@@ -732,7 +747,6 @@ namespace gl
         else if (selectedIndex < 0)
             shownVoicing = {};
 
-        suggestionList.updateContent();
         updateSuggestionHeader();
         repaint();
         if (onDisplayChanged) onDisplayChanged();
@@ -750,8 +764,6 @@ namespace gl
             ideaStrip.repaint();
             updateKeyInfo();
         }
-        suggestionList.deselectAllRows();
-        suggestionList.updateContent();
         updateSuggestionHeader();
         if (onHeightChanged) onHeightChanged();
 
@@ -802,6 +814,7 @@ namespace gl
 
     void ReharmPanel::playVoicing (const Voicing& v)
     {
+        if (! preview.empty()) stopPlaying();
         proc.allLiveNotesOff(); // a new chord cuts off the one before
         for (int s = 0; s < (int) v.frets.size(); ++s)
             if (v.frets[(size_t) s] != kMuted)
@@ -835,6 +848,7 @@ namespace gl
     {
         if (result.empty())
             return;
+        ++playToken; // an earlier audition must not cut off this strum
         playStartMs = juce::Time::getMillisecondCounterHiRes();
         playingKey = -1;
         playButton.setButtonText ("Stop");
@@ -847,6 +861,11 @@ namespace gl
         if (! isTimerRunning())
             return;
         stopTimer();
+        preview.clear();
+        playingContext = false;
+        previewShapes.clear();
+        previewTargets.clear();
+        contextButton.setButtonText ("Play in context");
         proc.allLiveNotesOff();
         playingKey = -1;
         strumLeft.clear();
@@ -863,9 +882,12 @@ namespace gl
 
     void ReharmPanel::timerCallback()
     {
+        const bool audition = ! preview.empty();
+        const auto& sequence = audition ? preview : result;
+        const auto& shapes = audition ? previewShapes : voicings;
         double total = 0.0;
-        for (const auto& tc : result) total += tc.beats;
-        if (result.empty() || voicings.size() != result.size() || total <= 0.0)
+        for (const auto& tc : sequence) total += tc.beats;
+        if (sequence.empty() || shapes.size() != sequence.size() || total <= 0.0)
         {
             stopPlaying();
             return;
@@ -876,10 +898,11 @@ namespace gl
         const double bpm = proc.params.getRawParameterValue (ParamIDs::internalBpm)->load();
         const double beats = (now - playStartMs) / 60000.0 * std::max (20.0, bpm);
         const int loop = (int) std::floor (beats / total);
+        if (audition && loop > 0) { stopPlaying(); return; }
         double at = beats - loop * total;
         int card = 0;
-        while (card + 1 < (int) result.size() && at >= result[(size_t) card].beats)
-            at -= result[(size_t) card++].beats;
+        while (card + 1 < (int) sequence.size() && at >= sequence[(size_t) card].beats)
+            at -= sequence[(size_t) card++].beats;
 
         // A new chord: the one before stops, this one is strummed from the lowest string up, 15 ms a string.
         if (const int key = loop * 1000 + card; key != playingKey)
@@ -887,14 +910,14 @@ namespace gl
             playingKey = key;
             proc.allLiveNotesOff();
             strumLeft.clear();
-            const auto& v = voicings[(size_t) card];
+            const auto& v = shapes[(size_t) card];
             for (int s = (int) v.frets.size() - 1; s >= 0; --s)
                 if (v.frets[(size_t) s] != kMuted) strumLeft.push_back ({ s, v.frets[(size_t) s] });
             chordStartMs = now;
-            resultStrip.playing = card;
+            resultStrip.playing = audition ? previewTargets[(size_t) card] : card;
             resultStrip.repaint();
         }
-        const int played = (int) voicings[(size_t) card].numPlayed() - (int) strumLeft.size();
+        const int played = (int) shapes[(size_t) card].numPlayed() - (int) strumLeft.size();
         if (! strumLeft.empty() && now - chordStartMs >= played * 15.0)
         {
             proc.liveNoteOn (strumLeft.front().string, strumLeft.front().fret);
@@ -1233,21 +1256,143 @@ namespace gl
 
     const Suggestion* ReharmPanel::listedSuggestion (int row) const
     {
+        if (row < 0) return nullptr;
         for (auto& s : suggestions)
             if (isListed (s) && row-- == 0)
                 return &s;
         return nullptr;
     }
 
+    void ReharmPanel::SubCard::paintButton (juce::Graphics& g, bool over, bool down)
+    {
+        auto r = getLocalBounds().toFloat().reduced (1);
+        const bool active = getToggleState();
+        g.setColour (active ? theme::accent.withAlpha (0.15f) : theme::panelLight.brighter (over ? 0.16f : 0.0f));
+        g.fillRoundedRectangle (r, 6);
+        g.setColour (active || down || hasKeyboardFocus (false) ? theme::accent : theme::outline);
+        g.drawRoundedRectangle (r, 6, active ? 2.0f : 1.0f);
+        g.setColour (theme::text);
+        g.setFont (juce::FontOptions (18.0f, juce::Font::bold));
+        g.drawText (getButtonText(), r.removeFromTop (34), juce::Justification::centred);
+        g.setColour (theme::accent);
+        g.setFont (juce::FontOptions (13.0f));
+        g.drawText (kind, r, juce::Justification::centredTop);
+    }
+
+    int ReharmPanel::cardRows (int width) const
+    {
+        const int columns = std::max (1, width / 192);
+        return (cardCount + columns - 1) / columns;
+    }
+
     void ReharmPanel::updateSuggestionHeader()
     {
+        if (! preview.empty()) stopPlaying();
+        hoverShape.setVisible (false);
+        chosenRow = -1;
+        suggestionList.deselectAllRows();
+        suggestionList.updateContent();
+        suggestionList.repaint();
         const int only = filterIndex();
-        showAllButton.setVisible (only >= 0);
-        suggestionsLabel.setText (only < 0 ? juce::String ("Single suggestions (double-click to apply to the bottom row)")
-                                           : "Suggestions for chord " + juce::String (only + 1) + " ("
-                                             + juce::String (result[(size_t) only].chord.name (currentKey().prefersFlats()))
-                                             + ") only - double-click to apply",
-                                  juce::dontSendNotification);
+        const bool focused = only >= 0;
+        showAllButton.setVisible (focused);
+        suggestionList.setVisible (! focused);
+        contextButton.setVisible (focused);
+        contextButton.setEnabled (false);
+        subReason.setVisible (focused);
+        applyButton.setEnabled (! focused);
+        suggestionsLabel.setText (focused ? "Substitutions for " + juce::String (chordNameInKey (result[(size_t) only].chord, currentKey()))
+                                           + "   /   Chord " + juce::String (only + 1)
+                                         : juce::String ("All suggestions (double-click to apply)"), juce::dontSendNotification);
+        cardCount = focused ? getNumRows() : 0;
+        // Reuse buttons so applying a change never destroys the button handling the double-click.
+        while (subCards.size() < cardCount)
+        {
+            const int i = subCards.size();
+            auto* b = subCards.add (new SubCard());
+            b->hover = [this, i] (bool over) { hoverSuggestion (over ? i : -1); };
+            b->onClick = [this, i] { previewSuggestion (i, false); };
+            b->apply = [this, i] { applyRow (i); };
+            b->setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            addChildComponent (b);
+        }
+        for (int i = 0; i < subCards.size(); ++i)
+        {
+            auto* b = subCards[i];
+            b->setVisible (i < cardCount);
+            if (i >= cardCount) continue;
+            const auto& s = *listedSuggestion (i);
+            juce::StringArray names;
+            for (const auto& t : s.replacement) names.add (chordNameInKey (t.chord, currentKey()));
+            b->setButtonText (names.joinIntoString ("  >  "));
+            b->kind = (s.insertsBefore ? "Insert   /   " : "Replace   /   ") + juce::String (subKindName (s.kind));
+            b->setToggleState (false, juce::dontSendNotification);
+            b->setTooltip (getTooltipForRow (i) + " Click once to listen, then choose Play in context to hear the surrounding chords.");
+            b->repaint();
+        }
+        hoverSuggestion (-1);
+        resized();
+    }
+
+    void ReharmPanel::hoverSuggestion (int row)
+    {
+        hoverShape.setVisible (false);
+        const auto* s = listedSuggestion (row >= 0 ? row : chosenRow);
+        subReason.setText (s ? juce::String (s->explanation)
+                             : juce::String (cardCount ? "Click to listen. Double-click to apply. Choose Play in context to hear the surrounding chords."
+                                                       : "No substitutions for this chord. Try enabling more types above."), juce::dontSendNotification);
+        if (row < 0 || ! s || s->replacement.empty()) return;
+        std::vector<Chord> chords;
+        for (const auto& t : s->replacement) chords.push_back (t.chord);
+        hoverShape.shapes = voiceLead (chords, proc.instrument, voicingOptions(), (int) area.getValue());
+        hoverShape.roots.clear();
+        hoverShape.kinds.clear();
+        for (const auto& chord : chords)
+        {
+            hoverShape.roots.push_back (chord.root);
+            hoverShape.kinds.push_back (chordNameInKey (chord, currentKey()));
+        }
+        hoverShape.inst = proc.instrument;
+        hoverShape.flats = currentKey().prefersFlats();
+        positionDiagram (subCards[row]->getBounds(), false);
+    }
+
+    void ReharmPanel::previewSuggestion (int row, bool context)
+    {
+        const auto* s = listedSuggestion (row);
+        if (! s || row < 0 || row >= cardCount || s->replacement.empty() || result.size() != voicings.size()) return;
+        stopPlaying();
+        chosenRow = row;
+        for (int i = 0; i < cardCount; ++i)
+            subCards[i]->setToggleState (row == i, juce::dontSendNotification);
+        contextButton.setEnabled (true);
+        applyButton.setEnabled (true);
+        subReason.setText (s->explanation, juce::dontSendNotification);
+
+        // Use the engine's beat lengths. An insertion before chord one belongs at the end of the loop.
+        const auto changed = applySuggestion (result, *s);
+        const int index = s->index, count = (int) result.size();
+        const int first = s->insertsBefore && index == 0 ? count : index;
+        const int n = (int) s->replacement.size();
+        std::vector<Chord> chords;
+        for (const auto& t : s->replacement) chords.push_back (t.chord);
+        auto shapes = voiceLead (chords, proc.instrument, voicingOptions(), (int) area.getValue());
+        auto append = [this] (const TimedChord& step, const Voicing& shape, int target)
+        {
+            preview.push_back (step);
+            previewShapes.push_back (shape);
+            previewTargets.push_back (target);
+        };
+        if (context && (index > 0 || s->insertsBefore))
+            append (changed[(size_t) first - 1], voicings[(size_t) ((index + count - 1) % count)], (index + count - 1) % count);
+        for (int i = 0; i < n; ++i)
+            append (changed[(size_t) (first + i)], shapes[(size_t) i], index);
+        const int next = index + (s->insertsBefore ? 0 : 1);
+        if (context && next < count)
+            append (result[(size_t) next], voicings[(size_t) next], next);
+        playingContext = context;
+        contextButton.setButtonText (context ? "Stop preview" : "Play in context");
+        startPlaying();
     }
 
     int ReharmPanel::getNumRows()
@@ -1301,13 +1446,14 @@ namespace gl
              + "\n\nDouble-click to apply.";
     }
 
-    int ReharmPanel::heightFor (int)
+    int ReharmPanel::heightFor (int width)
     {
         // Same rows as resized(): margin, three rows of controls, the two chord rows, the list header, then every
         // suggestion (at least a few rows, so the empty list still looks like a list).
-        const int rows = std::max (6, getNumRows());
-        return 6 + 30 + 26 + 30 + 30 + kStripsHeight + 4 + kIdeasHeight + 4 + keyInfoLines * 17 + 4 + 4 + kTonnetzHeight + 4
-             + 24 + rows * suggestionList.getRowHeight() + 4 + 6;
+        const int suggestionsHeight = filterIndex() >= 0 ? cardRows (width - 12) * subHeight + 26
+                                                        : std::max (6, getNumRows()) * suggestionList.getRowHeight() + 4;
+        return 6 + 30 + (errorLabel.getText().isEmpty() ? 0 : 24) + 26 + 30 + 30 + kStripsHeight + 4 + kIdeasHeight + 4 + keyInfoLines * 17 + 4 + 4 + kTonnetzHeight + 4
+             + 30 + suggestionsHeight + 6;
     }
 
     // -----------------------------------------------------------------------
@@ -1324,7 +1470,7 @@ namespace gl
 
         auto a = row();
         put (a, inputLabel, 80);
-        put (a, input, 330);
+        put (a, input, juce::jmin (430, r.getWidth() - 830));
         put (a, keyLabel, 30);
         put (a, keyRoot, 70);
         put (a, keyMode, 80);
@@ -1334,15 +1480,16 @@ namespace gl
         put (a, newIdeaButton, 80);
         put (a, resetButton, 60);
         put (a, undoButton, 56);
-        errorLabel.setBounds (a);
+        errorLabel.setBounds (errorLabel.getText().isEmpty() ? juce::Rectangle<int>() : row (20));
 
         auto b = row (22);
+        const int kindWidth = juce::jmin (150, b.getWidth() / kindToggles.size() - 4);
         for (auto* t : kindToggles)
-            put (b, *t, 150);
+            put (b, *t, kindWidth);
 
         auto c = row();
         put (c, spanLabel, 86);   put (c, span, 120);
-        put (c, areaLabel, 70);   put (c, area, 160);
+        put (c, areaLabel, 70);   put (c, area, r.getWidth() < 1120 ? 120 : 160);
         put (c, rootBass, 110);
         put (c, openStrings, 110);
         put (c, nextVoicingButton, 100);
@@ -1355,13 +1502,13 @@ namespace gl
         put (d, hearToggle, 104);
         put (d, addChordButton, 150);
         put (d, removeLastButton, 96);
-        d.removeFromLeft (20);
+        d.removeFromLeft (r.getWidth() < 1110 ? 4 : 20);
         put (d, recommendButton, 110);
         put (d, shuffleButton, 76);
         put (d, useIdeaButton, 70);
         put (d, spiceLabel, 44);
         put (d, spice, 170);
-        d.removeFromLeft (16);
+        d.removeFromLeft (r.getWidth() < 1110 ? 4 : 16);
         put (d, walkLengthBox, 96);
         put (d, walkButton, 104);
 
@@ -1369,6 +1516,31 @@ namespace gl
         originalStrip.setBounds (strips.removeFromTop (strips.getHeight() / 2));
         resultStrip.setBounds (strips);
         r.removeFromTop (4);
+        const bool focused = filterIndex() >= 0;
+        auto layoutHeader = [&]
+        {
+            auto header = row();
+            applyButton.setBounds (header.removeFromRight (134));
+            if (focused)
+            {
+                header.removeFromRight (4);
+                contextButton.setBounds (header.removeFromRight (134));
+                header.removeFromRight (4);
+                showAllButton.setBounds (header.removeFromRight (84));
+            }
+            suggestionsLabel.setBounds (header);
+        };
+        if (focused)
+        {
+            layoutHeader();
+            const int rows = cardRows (r.getWidth());
+            const int columns = std::max (1, std::min (cardCount, r.getWidth() / 192));
+            auto grid = r.removeFromTop (rows * subHeight);
+            const int w = std::min (320, grid.getWidth() / columns);
+            for (int i = 0; i < cardCount; ++i)
+                subCards[i]->setBounds (grid.getX() + i % columns * w, grid.getY() + i / columns * subHeight, w - 4, subHeight - 4);
+            subReason.setBounds (row (22));
+        }
         ideaStrip.setBounds (r.removeFromTop (kIdeasHeight));
         r.removeFromTop (4);
         keyInfo.setBounds (r.removeFromTop (keyInfoLines * 17 + 4));
@@ -1376,11 +1548,10 @@ namespace gl
         tonnetz.setBounds (r.removeFromTop (kTonnetzHeight));
         r.removeFromTop (4);
 
-        auto listHeader = row (20);
-        applyButton.setBounds (listHeader.removeFromRight (130));
-        listHeader.removeFromRight (4);
-        showAllButton.setBounds (listHeader.removeFromRight (80));
-        suggestionsLabel.setBounds (listHeader);
-        suggestionList.setBounds (r);
+        if (! focused)
+        {
+            layoutHeader();
+            suggestionList.setBounds (r);
+        }
     }
 }

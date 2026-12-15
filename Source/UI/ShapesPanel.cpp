@@ -97,7 +97,8 @@ namespace gl
             const auto r = juce::Rectangle<float> ((float) ((i % cols) * kCardW), (float) ((i / cols) * kCardH),
                                                    (float) kCardW, (float) kCardH).reduced (4.0f);
             drawCard (g, r, shapes[(size_t) i], i == selected,
-                      i < (int) kinds.size() ? kinds[(size_t) i] : juce::String());
+                      i < (int) kinds.size() ? kinds[(size_t) i] : juce::String(),
+                      i < (int) roots.size() ? roots[(size_t) i] : root);
         }
         if (shapes.empty())
         {
@@ -108,7 +109,7 @@ namespace gl
     }
 
     void ShapeGrid::drawCard (juce::Graphics& g, juce::Rectangle<float> r, const Voicing& v, bool isSelected,
-                              const juce::String& kind) const
+                              const juce::String& kind, int cardRoot) const
     {
         g.setColour (isSelected ? theme::panelLight.brighter (0.1f) : theme::panelLight);
         g.fillRoundedRectangle (r, 6.0f);
@@ -182,7 +183,7 @@ namespace gl
                 continue;
             }
             const int note = inst.noteAt ({ s, f });
-            const bool isRoot = pitchClassOf (note) == root;
+            const bool isRoot = pitchClassOf (note) == cardRoot;
             const float y = area.getY() + ((float) (f - first) + 0.5f) * fretH;
             g.setColour (isRoot ? theme::root : theme::chordTone);
             g.fillEllipse (x - dot / 2, y - dot / 2, dot, dot);

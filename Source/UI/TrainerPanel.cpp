@@ -81,9 +81,16 @@ namespace gl
         checkButton.onClick = [this] { checkPositions(); };
         addAndMakeVisible (checkButton);
 
-        resetButton.setTooltip ("Reset stats\nDeletes all your scores and the heat map. This cannot be undone.");
+        resetButton.setTooltip ("Reset stats\nClick twice within three seconds to delete your scores and heat map. This cannot be undone.");
         resetButton.onClick = [this]
         {
+            if (! isTimerRunning())
+            {
+                resetButton.setButtonText ("Confirm reset");
+                startTimer (3000);
+                return;
+            }
+            timerCallback();
             proc.trainer.resetStats();
             updateScore();
             if (onDisplayChanged) onDisplayChanged();
@@ -108,7 +115,7 @@ namespace gl
 
         promptLabel.setFont (juce::FontOptions (18.0f, juce::Font::bold));
         promptLabel.setColour (juce::Label::textColourId, theme::text);
-        promptLabel.setText ("Press Start. Pick strings and frets on the left to focus your practice.", juce::dontSendNotification);
+        promptLabel.setText ("Choose the strings and frets to practise, then press Start.", juce::dontSendNotification);
         addAndMakeVisible (promptLabel);
 
         feedbackLabel.setFont (juce::FontOptions (16.0f, juce::Font::bold));
@@ -136,6 +143,12 @@ namespace gl
             askedAt = juce::Time::getMillisecondCounterHiRes();
         }
         refresh();
+    }
+
+    void TrainerPanel::timerCallback()
+    {
+        stopTimer();
+        resetButton.setButtonText ("Reset stats");
     }
 
     void TrainerPanel::restoreUi()
@@ -320,7 +333,11 @@ namespace gl
         if (ok)
         {
             juce::Component::SafePointer<TrainerPanel> safe (this);
-            juce::Timer::callAfterDelay (900, [safe] { if (safe != nullptr && safe->answered) safe->nextQuestion(); });
+            juce::Timer::callAfterDelay (900, [safe, asked = askedAt]
+            {
+                if (safe != nullptr && safe->isShowing() && safe->answered && safe->askedAt == asked)
+                    safe->nextQuestion();
+            });
         }
     }
 
@@ -435,6 +452,8 @@ namespace gl
     void TrainerPanel::paint (juce::Graphics& g)
     {
         g.fillAll (theme::background);
+        g.setColour (theme::panel);
+        g.fillRoundedRectangle (practiceArea.toFloat(), 6.0f);
     }
 
     void TrainerPanel::resized()
@@ -452,8 +471,7 @@ namespace gl
         put (a, naturalsToggle, 150);
         put (a, adaptiveToggle, 160);
         put (a, heatToggle, 130);
-        put (a, resetButton, 100);
-        scoreLabel.setBounds (a);
+        resetButton.setBounds (a.removeFromRight (114));
 
         auto b = row();
         put (b, stringsLabel, 50);
@@ -462,13 +480,24 @@ namespace gl
         put (b, minFret, 150);
         put (b, maxFret, 150);
 
-        promptLabel.setBounds (row (32));
+        r.removeFromTop (8);
+        practiceArea = r.removeFromTop (182);
+        r = practiceArea.reduced (12);
+        auto prompt = row (32);
+        scoreLabel.setBounds (prompt.removeFromRight (260));
+        promptLabel.setBounds (prompt);
         feedbackLabel.setBounds (row (26));
 
-        auto c = row (30);
+        auto c = row (36);
         const bool intervals = mode() == QuizMode::IntervalName || mode() == QuizMode::EarInterval || mode() == QuizMode::EarChord;
-        const int w = intervals ? 100 : 66;
+        // Keep all answers reachable in a small DAW window. Long names get two rows of six.
+        const int columns = intervals && c.getWidth() < 12 * 104 ? 6 : 12;
+        const int w = (c.getWidth() + 4) / columns - 4;
         for (auto* btn : answerButtons)
-            if (btn->isVisible()) put (c, *btn, w);
+            if (btn->isVisible())
+            {
+                if (c.getWidth() < w) c = row (36);
+                put (c, *btn, w);
+            }
     }
 }

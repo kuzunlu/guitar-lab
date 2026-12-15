@@ -19,6 +19,7 @@ namespace gl
         std::vector<juce::String> kinds;   // "Open chord", "Barre, E shape"... for the usual fingerings, "" for the rest
         Instrument inst;
         int root = 0;
+        std::vector<int> roots; // optional per-diagram roots for a multi-chord substitution
         int selected = -1;
         bool flats = false;
         std::function<void (int)> onClick;
@@ -33,7 +34,7 @@ namespace gl
 
     private:
         int cardAt (juce::Point<int> p) const;
-        void drawCard (juce::Graphics&, juce::Rectangle<float> r, const Voicing& v, bool isSelected, const juce::String& kind) const;
+        void drawCard (juce::Graphics&, juce::Rectangle<float> r, const Voicing& v, bool isSelected, const juce::String& kind, int cardRoot) const;
     };
 
     // "Chord Shapes" tab: type or choose any chord and see every way to play it.

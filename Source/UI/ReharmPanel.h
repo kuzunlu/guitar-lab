@@ -96,6 +96,24 @@ namespace gl
         bool isListed (const Suggestion& s) const;
         const Suggestion* listedSuggestion (int row) const;
         void updateSuggestionHeader();
+        struct SubCard : juce::TextButton
+        {
+            juce::String kind;
+            std::function<void (bool)> hover;
+            std::function<void()> apply;
+            void paintButton (juce::Graphics&, bool, bool) override;
+            void mouseEnter (const juce::MouseEvent& e) override { TextButton::mouseEnter (e); hover (true); }
+            void mouseExit (const juce::MouseEvent& e) override { TextButton::mouseExit (e); hover (false); }
+            void mouseDown (const juce::MouseEvent& e) override
+            {
+                if (e.getNumberOfClicks() == 1) TextButton::mouseDown (e);
+            }
+            void mouseDoubleClick (const juce::MouseEvent&) override { apply(); }
+        };
+        int cardRows (int width) const;
+        void previewSuggestion (int row, bool context);
+        void hoverSuggestion (int row);
+        void positionDiagram (juce::Rectangle<int> card, bool below);
 
         Key currentKey() const;
         void parseInput (bool undoable = true);   // undoable = Undo can go back to before it
@@ -162,6 +180,15 @@ namespace gl
         ChordStrip originalStrip, resultStrip, ideaStrip;
         TonnetzView tonnetz;
         juce::ListBox suggestionList { "Suggestions", this };
+        juce::OwnedArray<SubCard> subCards;
+        juce::TextButton contextButton { "Play in context" };
+        juce::Label subReason;
+        int cardCount = 0, chosenRow = -1;
+        bool playingContext = false;
+        static constexpr int subHeight = 66;
+        std::vector<TimedChord> preview;
+        std::vector<Voicing> previewShapes;
+        std::vector<int> previewTargets;
 
         // The result and the choices live in the processor, so they are still there when the window opens again.
         std::vector<TimedChord> original;

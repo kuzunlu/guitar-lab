@@ -35,84 +35,128 @@ namespace gl
     // =======================================================================
     void TunerView::paint (juce::Graphics& g)
     {
-        g.fillAll (theme::panel);
+        g.setColour (theme::panel);
+        g.fillRoundedRectangle (getLocalBounds().toFloat(), 6.0f);
+        auto area = getLocalBounds().reduced (16, 10);
+        auto header = area.removeFromTop (24);
+        g.setColour (theme::text);
+        g.setFont (juce::FontOptions (16.0f, juce::Font::bold));
+        g.drawText ("Live input", header.removeFromLeft (110), juce::Justification::centredLeft);
         if (rows.empty())
         {
             g.setColour (theme::textDim);
-            g.drawText ("Tracking is off. Choose a mode above.", getLocalBounds(), juce::Justification::centred);
+            g.drawText ("Choose a tracking mode to see your input.", area, juce::Justification::centred);
             return;
         }
 
-        const float rowH = std::min (60.0f, getHeight() / (float) rows.size());
-        auto area = getLocalBounds().toFloat().reduced (6.0f, 4.0f);
+        const bool single = rows.size() == 1;
+        const bool signal = std::any_of (rows.begin(), rows.end(), [this] (const Row& row) { return row.rms >= gate; });
+        g.setColour (signal ? theme::sounding : theme::textDim);
+        g.setFont (juce::FontOptions (14.0f));
+        g.drawText (signal ? "Above threshold" : "Below threshold", header, juce::Justification::centredRight);
+        g.setColour (theme::outline);
+        g.fillRect (area.removeFromTop (1));
 
+        if (single)
+        {
+            auto hint = area.removeFromBottom (28);
+            g.setColour (theme::textDim);
+            g.drawText ("Play one string to check pitch. The gold line marks the input threshold.", hint,
+                        juce::Justification::centredLeft);
+        }
+        const int rowH = juce::jmin (single ? 168 : 48, area.getHeight() / (int) rows.size());
+        area.removeFromTop ((area.getHeight() - rowH * (int) rows.size()) / 2);
         for (const auto& row : rows)
         {
-            auto r = area.removeFromTop (rowH).reduced (0, 2);
-            const bool big = rows.size() == 1;
-
-            // Name
-            g.setColour (theme::textDim);
-            g.setFont (juce::FontOptions (13.0f));
-            g.drawText (row.name, r.removeFromLeft (120), juce::Justification::centredLeft);
-
-            // Heard note + cents
+            auto r = area.removeFromTop (rowH);
             const bool heard = row.hz > 0 && row.clarity > 0.8f;
-            const double midi = heard ? hzToMidi (row.hz) - centsCorrection / 100.0 : 0.0;
-            const int nearest = heard ? (int) std::lround (midi) : -1;
-            const double cents = heard ? (midi - nearest) * 100.0 : 0.0;
-
-            auto noteArea = r.removeFromLeft (big ? 110.0f : 70.0f);
-            g.setColour (heard ? theme::text : theme::textDim.withAlpha (0.5f));
-            g.setFont (juce::FontOptions (big ? 30.0f : 18.0f, juce::Font::bold));
-            g.drawText (heard ? juce::String (midiNoteName (nearest)) : juce::String ("-"), noteArea, juce::Justification::centred);
-
-            // Cents bar (-50 .. +50)
-            auto centsArea = r.removeFromLeft (r.getWidth() * 0.55f).reduced (8, rowH * 0.25f);
-            g.setColour (theme::panelLight);
-            g.fillRoundedRectangle (centsArea, 3.0f);
+            const double midi = heard ? hzToMidi (row.hz) - row.centsCorrection / 100.0 : 0.0;
+            const int nearest = (int) std::lround (midi);
+            const int cents = (int) std::lround ((midi - nearest) * 100.0);
+            const auto pitchColour = std::abs (cents) < 8 ? theme::good : (std::abs (cents) < 25 ? theme::accent : theme::bad);
+            const auto db = juce::Decibels::gainToDecibels (row.rms, -70.0f);
+            auto name = r.removeFromLeft (single ? 152 : 190);
             g.setColour (theme::textDim);
-            g.fillRect (centsArea.getCentreX() - 0.5f, centsArea.getY(), 1.0f, centsArea.getHeight());
+            g.setFont (juce::FontOptions (13.5f));
+            if (single)
+            {
+                auto labels = name.withSizeKeepingCentre (name.getWidth(), 108);
+                g.drawText ("Detected note", labels.removeFromTop (22), juce::Justification::centred);
+                g.drawText (heard ? juce::String (row.hz, 1) + " Hz" : juce::String ("No clear pitch"),
+                            labels.removeFromBottom (22), juce::Justification::centred);
+                name = labels;
+            }
+            else
+                g.drawText (row.name, name.removeFromLeft (136), juce::Justification::centredLeft);
+            g.setFont (juce::FontOptions (single ? 48.0f : 17.0f, juce::Font::bold));
+            g.setColour (heard ? theme::text : theme::textDim);
+            g.drawText (heard ? juce::String (midiNoteName (nearest)) : juce::String ("-"), name, juce::Justification::centred);
+
+            r.removeFromLeft (single ? 24 : 8);
+            auto pitch = single ? r.removeFromTop (r.getHeight() / 2) : r.removeFromLeft (r.getWidth() / 2);
+            if (! single) r.removeFromLeft (12);
+            auto meter = [&] (juce::Rectangle<int> bounds, const juce::String& label, const juce::String& value, juce::Colour colour)
+            {
+                g.setFont (juce::FontOptions (13.5f, juce::Font::bold));
+                auto caption = single ? bounds.removeFromTop (24) : bounds.removeFromRight (65);
+                if (single)
+                {
+                    g.setColour (theme::text);
+                    g.drawText (label, caption, juce::Justification::centredLeft);
+                }
+                g.setColour (colour);
+                g.drawText (value, caption, juce::Justification::centredRight);
+                auto bar = bounds.withSizeKeepingCentre (bounds.getWidth(), single ? 14 : 8);
+                if (single) bar.setY (bounds.getY() + 6);
+                g.setColour (theme::panelLight.brighter (0.22f));
+                g.fillRoundedRectangle (bar.toFloat(), 3.0f);
+                return bar;
+            };
+            auto scale = [&] (juce::Rectangle<int> bar, const juce::String& left, const juce::String& mid, const juce::String& right)
+            {
+                if (! single) return;
+                auto labels = bar.withY (bar.getBottom() + 3).withHeight (20);
+                g.setColour (theme::textDim);
+                g.setFont (juce::FontOptions (12.5f));
+                g.drawText (left, labels, juce::Justification::centredLeft);
+                g.drawText (mid, labels, juce::Justification::centred);
+                g.drawText (right, labels, juce::Justification::centredRight);
+            };
+            const auto pitchBar = meter (pitch, "Pitch", heard ? (cents > 0 ? "+" : "") + juce::String (cents) + " ct"
+                                                              : juce::String ("-"), heard ? pitchColour : theme::textDim);
+            scale (pitchBar, "-50   Flat", "0", "Sharp   +50");
+            for (int i = 1; i < 10; ++i)
+            {
+                g.setColour (i == 5 ? theme::text : theme::textDim.withAlpha (0.45f));
+                g.fillRect (pitchBar.getX() + i * pitchBar.getWidth() / 10, pitchBar.getY(), 1, pitchBar.getHeight());
+            }
             if (heard)
             {
-                const float x = centsArea.getCentreX() + (float) (cents / 50.0) * centsArea.getWidth() * 0.5f;
-                g.setColour (std::abs (cents) < 8 ? theme::good : (std::abs (cents) < 25 ? theme::accent : theme::bad));
-                g.fillRoundedRectangle (x - 3, centsArea.getY() - 3, 6, centsArea.getHeight() + 6, 2.0f);
-                g.setFont (juce::FontOptions (11.0f));
-                g.drawText ((cents >= 0 ? "+" : "") + juce::String ((int) std::lround (cents)) + " c",
-                            centsArea.withX (centsArea.getRight() + 4).withWidth (44), juce::Justification::centredLeft);
+                g.setColour (pitchColour);
+                g.fillRoundedRectangle (pitchBar.withSizeKeepingCentre (6, pitchBar.getHeight() + 8)
+                                         .translated (cents * pitchBar.getWidth() / 100, 0).toFloat(), 2.0f);
             }
-
-            // Expected note (calibration)
-            if (row.expected >= 0)
+            const auto levelColour = row.rms >= gate ? theme::sounding : theme::textDim;
+            const auto levelBar = meter (r, "Input level", db <= -70 ? juce::String ("-") : juce::String (db, 1) + " dB", levelColour);
+            scale (levelBar, "-70 dB", "-35", "0 dB");
+            auto widthAt = [&] (float levelDb)
             {
-                g.setColour (theme::accent);
-                g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
-                g.drawText ("want " + juce::String (midiNoteName (row.expected)), r.removeFromRight (80), juce::Justification::centredRight);
-            }
-
-            // Level meter (dB), with the gate line
-            auto meter = r.reduced (50, rowH * 0.3f).withTrimmedLeft (0);
-            auto toX = [&meter] (float level)
-            {
-                const float db = juce::Decibels::gainToDecibels (level, -70.0f);
-                return meter.getX() + juce::jmap (db, -70.0f, 0.0f, 0.0f, meter.getWidth());
+                return juce::roundToInt (levelBar.getWidth() * juce::jlimit (0.0f, 1.0f, (levelDb + 70) / 70));
             };
-            g.setColour (theme::panelLight);
-            g.fillRoundedRectangle (meter, 2.0f);
-            g.setColour (row.rms > gate ? theme::sounding : theme::textDim);
-            g.fillRoundedRectangle (meter.withRight (toX (row.rms)), 2.0f);
+            g.setColour (levelColour);
+            g.fillRoundedRectangle (levelBar.withWidth (widthAt (db)).toFloat(), 3.0f);
             g.setColour (theme::accent);
-            g.fillRect (toX (gate) - 0.5f, meter.getY() - 3, 1.5f, meter.getHeight() + 6);
+            g.fillRect (levelBar.getX() + widthAt (juce::Decibels::gainToDecibels (gate)) - 1, levelBar.getY() - 4,
+                        2, levelBar.getHeight() + 8);
         }
     }
 
     juce::String TunerView::getTooltip()
     {
         return "Live input view\n"
-               "Left: the note the tracker hears. Middle bar: how far it is from that note in cents "
+               "The pitch bar shows how far the sound is from the nearest note in cents "
                "(100 cents = one half step). Green = in tune, yellow = a little off, red = far off.\n"
-               "Right bar: input level. The yellow line is the level a note must reach to start "
+               "The level bar shows input volume in dB. The yellow line marks the threshold "
                "(set by calibration and the sensitivity knob).\n"
                "In hex mode there is one row per string, so you can check every pickup channel.";
     }
@@ -141,10 +185,20 @@ namespace gl
         g.setColour (theme::panel);
         g.fillRoundedRectangle (getLocalBounds().toFloat(), 4.0f);
         auto r = getLocalBounds().reduced (8, 4);
+        g.setFont (juce::FontOptions (16.0f, juce::Font::bold));
+        g.setColour (theme::text);
+        auto header = r.removeFromTop (30);
+        g.drawText ("Notes sent", header.removeFromLeft (112), juce::Justification::centredLeft);
+        g.setColour (theme::outline);
+        g.fillRect (r.removeFromTop (1));
+        if (entries.empty())
+        {
+            g.setColour (theme::textDim);
+            g.setFont (juce::FontOptions (14.0f));
+            g.drawText ("MIDI notes will appear here as you play.", r, juce::Justification::centred);
+            return;
+        }
         g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
-        g.setColour (theme::textDim);
-        auto header = r.removeFromTop (20);
-        g.drawText ("Notes sent (newest first)", header.removeFromLeft (180), juce::Justification::centredLeft);
 
         // The typical delay: the middle value of the last 20 notes that had a pick.
         std::vector<double> delays;
@@ -157,8 +211,16 @@ namespace gl
             g.drawText ("typical delay " + juce::String (juce::roundToInt (delays[delays.size() / 2])) + " ms",
                         header.withTrimmedRight (62), juce::Justification::centredLeft);
         }
-        g.setFont (juce::FontOptions (13.0f));
-        const int rowH = 18;
+        auto titles = r.removeFromTop (24);
+        g.setColour (theme::textDim);
+        g.drawText ("Note", titles.removeFromLeft (44), juce::Justification::centredLeft);
+        g.drawText ("Position", titles.removeFromLeft (88), juce::Justification::centredLeft);
+        g.drawText ("Vel", titles.removeFromLeft (42), juce::Justification::centredLeft);
+        g.drawText ("Length", titles.removeFromLeft (64), juce::Justification::centredLeft);
+        g.drawText ("Delay", titles.removeFromLeft (56), juce::Justification::centredLeft);
+        g.drawText ("Start (s)", titles, juce::Justification::centredRight);
+        g.setFont (juce::FontOptions (13.5f));
+        const int rowH = 20;
         for (auto it = entries.rbegin(); it != entries.rend() && r.getHeight() >= rowH; ++it)
         {
             auto row = r.removeFromTop (rowH);
@@ -171,8 +233,8 @@ namespace gl
             g.drawText (midiNoteName (it->note), row.removeFromLeft (44), juce::Justification::centredLeft);
             g.setColour (theme::text);
             g.drawText (it->string >= 0 ? "str " + juce::String (it->string + 1) + "  fr " + juce::String (it->fret) : juce::String ("?"),
-                        row.removeFromLeft (92), juce::Justification::centredLeft);
-            g.drawText ("vel " + juce::String (it->velocity), row.removeFromLeft (60), juce::Justification::centredLeft);
+                        row.removeFromLeft (88), juce::Justification::centredLeft);
+            g.drawText (juce::String (it->velocity), row.removeFromLeft (42), juce::Justification::centredLeft);
             g.setColour (theme::textDim);
             const juce::String len = it->end < 0 ? juce::String ("ringing")
                                                  : juce::String ((double) (it->end - it->start) / rate, 2) + " s";
@@ -790,16 +852,16 @@ namespace gl
                     for (int s = proc.instrument.numStrings() - 1; s >= 0; --s)
                         if (const int f = proc.soundingFret[(size_t) s].load(); f >= 0)
                             heard.push_back (proc.instrument.noteAt ({ s, f }));
-                    juce::String text ("Trying the new calibration: play something.");
+                    juce::String preview ("Trying the new calibration: play something.");
                     if (! heard.empty())
                     {
-                        text = "Heard:";
-                        for (int n : heard) text << "  " << juce::String (midiNoteName (n));
+                        preview = "Heard:";
+                        for (int n : heard) preview << "  " << juce::String (midiNoteName (n));
                         if (heard.size() >= 2)
                             if (const auto names = nameChord (heard); ! names.empty())
-                                text << "   =   " << juce::String (names.front().name);
+                                preview << "   =   " << juce::String (names.front().name);
                     }
-                    tryLabel.setText (text, juce::dontSendNotification);
+                    tryLabel.setText (preview, juce::dontSendNotification);
                 }
                 break;
             }
@@ -1067,6 +1129,8 @@ namespace gl
         presetBox.setTextWhenNothingSelected ("Choose a preset...");
         presetBox.onChange = [this]
         {
+            deleteArmedAt = 0;
+            deletePresetButton.setButtonText ("Delete");
             const int id = presetBox.getSelectedId();
             if (id == kDefaultPresetId) loadDefaultCalibration();
             else if (id - 2 >= 0 && id - 2 < presetFiles.size()) loadPreset (presetFiles[id - 2]);
@@ -1099,8 +1163,7 @@ namespace gl
         addAndMakeVisible (warning);
 
         help.setColour (juce::Label::textColourId, theme::textDim);
-        help.setText ("Tracked notes go to the MIDI output (one channel per string) and show in green. "
-                      "To write them down as editable tab, use 'Record guitar' in the Play & Write tab.",
+        help.setText ("Green notes are sent as MIDI on one channel per string. To capture editable tab, choose Record guitar in Play & Write.",
                       juce::dontSendNotification);
         help.setTooltip ("Using it in a DAW\n"
                          "Guitar Lab is an audio effect. Put it on the AUDIO track your guitar is plugged into.\n"
@@ -1142,9 +1205,10 @@ namespace gl
                    .getChildFile ("Guitar Lab").getChildFile ("Calibrations");
     }
 
-    void TrackerPanel::showPresetMessage (const juce::String& text)
+    void TrackerPanel::showPresetMessage (const juce::String& text, bool success)
     {
         presetMessage = text;
+        presetSuccess = success;
         presetMessageAt = juce::Time::getMillisecondCounter();
         updateStatus();
     }
@@ -1213,7 +1277,7 @@ namespace gl
         proc.rebuildTracker();
         presetName.setText (file.getFileNameWithoutExtension(), juce::dontSendNotification);
         showPresetMessage ("Loaded: " + file.getFileNameWithoutExtension()
-                           + (preset.calibrationOnly ? " (an older preset: only the calibration)" : ""));
+                           + (preset.calibrationOnly ? " (an older preset: only the calibration)" : ""), true);
     }
 
     void TrackerPanel::loadDefaultCalibration()
@@ -1224,7 +1288,7 @@ namespace gl
         proc.calibration = Calibration {};
         proc.rebuildTracker();
         presetName.clear();
-        showPresetMessage ("Back to the default: plain settings, no calibration in use.");
+        showPresetMessage ("Restored the default settings. No calibration is active.", true);
     }
 
     void TrackerPanel::savePreset()
@@ -1251,7 +1315,7 @@ namespace gl
         }
         refreshPresets();
         presetBox.setSelectedId (presetFiles.indexOf (file) + 2, juce::dontSendNotification);
-        showPresetMessage ("Saved: " + name);
+        showPresetMessage ("Saved preset " + name, true);
     }
 
     void TrackerPanel::deletePreset()
@@ -1267,8 +1331,10 @@ namespace gl
             deletePresetButton.setButtonText ("Sure?");
             return;
         }
-        presetFiles[i].deleteFile();
+        const auto file = presetFiles[i];
+        const bool deleted = file.deleteFile();
         refreshPresets();
+        showPresetMessage ((deleted ? "Deleted preset " : "Could not delete preset ") + file.getFileNameWithoutExtension(), deleted);
     }
 
     void TrackerPanel::attachModeKnobs()
@@ -1310,11 +1376,11 @@ namespace gl
     int TrackerPanel::matchingStyle() const
     {
         const int mode = (int) trackMode (proc);
-        const float safety = proc.params.getRawParameterValue (ParamIDs::stabilityFor (mode))->load();
+        const float stability = proc.params.getRawParameterValue (ParamIDs::stabilityFor (mode))->load();
         const float sens = proc.params.getRawParameterValue (ParamIDs::sensitivityFor (mode))->load();
         const float hyst = proc.params.getRawParameterValue (ParamIDs::trackHysteresis)->load();
         for (const auto& st : kStyles)
-            if (std::abs (safety - st.safety) < 0.01f && std::abs (sens - st.sensitivity) < 0.015f && std::abs (hyst - st.hysteresis) < 0.015f)
+            if (std::abs (stability - st.safety) < 0.01f && std::abs (sens - st.sensitivity) < 0.015f && std::abs (hyst - st.hysteresis) < 0.015f)
                 return st.id;
         return 1;
     }
@@ -1339,13 +1405,13 @@ namespace gl
     {
         const auto& cal = proc.calibration;
         if (! cal.valid)
-            calStatus.setText ("Not calibrated yet. Press 'Calibrate...' for much better tracking.", juce::dontSendNotification);
+            calStatus.setText ("Choose Calibrate to match tracking to your guitar.", juce::dontSendNotification);
         else
         {
-            juce::String text = "Calibrated (" + juce::String (cal.hexMode ? "hex pickup" : "normal guitar") + "). Guitar is "
-                              + juce::String (std::abs (cal.globalCents), 0) + " cents " + (cal.globalCents >= 0 ? "sharp" : "flat") + " on average.";
+            juce::String text = "Calibrated for " + juce::String (cal.hexMode ? "hex pickup" : "normal guitar")
+                              + "  /  " + juce::String (std::abs (cal.globalCents), 0) + " cents " + (cal.globalCents >= 0 ? "sharp" : "flat") + " on average";
             if (cal.tuning != proc.instrument.tuning())
-                text << "  The tuning changed since then: please calibrate again.";
+                text = "Tuning changed. Calibrate again to match this tuning.";
             calStatus.setText (text, juce::dontSendNotification);
         }
 
@@ -1365,14 +1431,18 @@ namespace gl
 
         // Messages from the preset buttons stay for a few seconds.
         const auto now = juce::Time::getMillisecondCounter();
-        if (presetMessage.isNotEmpty() && now - presetMessageAt < 5000)
+        const bool presetFeedback = presetMessage.isNotEmpty() && now - presetMessageAt < 5000;
+        if (presetFeedback)
             warn = presetMessage;
+        warning.setColour (juce::Label::textColourId, presetFeedback && presetSuccess ? theme::sounding : theme::bad);
         if (deleteArmedAt != 0 && now - deleteArmedAt > 3000)
         {
             deleteArmedAt = 0;
             deletePresetButton.setButtonText ("Delete");
         }
         warning.setText (warn, juce::dontSendNotification);
+        help.setVisible (warn.isEmpty());
+        deletePresetButton.setEnabled (presetBox.getSelectedId() >= 2);
     }
 
     void TrackerPanel::timerTick()
@@ -1391,7 +1461,12 @@ namespace gl
             wizard.feed (f, kHopSeconds);
         }
         for (int c = 0; c < kMaxStrings; ++c)
-            if (! fresh[(size_t) c]) last[(size_t) c].rms *= 0.8f;
+            if (! fresh[(size_t) c])
+            {
+                auto& reading = last[(size_t) c];
+                reading.rms *= 0.8f;
+                if (reading.rms < 0.0003f) reading = {};
+            }
 
         // The playing style box follows the knobs.
         if (const int style = matchingStyle(); styleBox.getSelectedId() != style)
@@ -1446,34 +1521,8 @@ namespace gl
         if (wizard.isVisible())
             wizard.tick();
 
-        // Tuner rows
-        const auto mode = trackMode (proc);
-        const auto& cal = proc.calibration;
-        tuner.rows.clear();
-        tuner.gate = cal.gateOn() / std::max (0.25f, proc.params.getRawParameterValue (ParamIDs::sensitivityFor ((int) trackMode (proc)))->load());
-        tuner.centsCorrection = cal.valid ? cal.globalCents : 0.0;
-
-        if (mode == TrackMode::Mono || mode == TrackMode::Poly)
-        {
-            TunerView::Row row { "Guitar", last[0].hz, last[0].clarity, last[0].rms, -1 };
-            if (wizard.isListening()) row.expected = wizard.expectedNote();
-            tuner.rows.push_back (row);
-        }
-        else if (mode == TrackMode::Hex)
-        {
-            for (int s = 0; s < proc.instrument.numStrings(); ++s)
-            {
-                // While calibrating, inputs are in their default order (input s = string s).
-                const int ch = (! wizard.isListening() && cal.valid && cal.strings[(size_t) s].inputChannel >= 0)
-                             ? cal.strings[(size_t) s].inputChannel : s;
-                const auto& l = last[(size_t) std::clamp (ch, 0, kMaxStrings - 1)];
-                TunerView::Row row { "String " + juce::String (s + 1) + " (" + juce::String (midiNoteName (proc.instrument.tuning()[(size_t) s]))
-                                     + ") in " + juce::String (ch + 1), l.hz, l.clarity, l.rms, -1 };
-                if (wizard.isListening() && wizard.expectedString() == s) row.expected = wizard.expectedNote();
-                tuner.rows.push_back (row);
-            }
-        }
-        tuner.repaint();
+        if (isVisible() && ! wizard.isVisible() && ! lighthouse.isVisible() && ! intonation.isVisible())
+            updateMeters();
 
         if (++slowTick % 15 == 0) updateStatus(); // twice a second is enough
 
@@ -1484,6 +1533,39 @@ namespace gl
             lastDisplayKey = key;
             if (onDisplayChanged) onDisplayChanged();
         }
+    }
+
+    void TrackerPanel::updateMeters()
+    {
+        const auto mode = trackMode (proc);
+        const auto& cal = proc.calibration;
+        const bool calibrated = cal.valid && cal.tuning == proc.instrument.tuning();
+        const int count = mode == TrackMode::Off ? 0 : (mode == TrackMode::Hex ? proc.instrument.numStrings() : 1);
+        const float gate = cal.gateOn() / std::max (0.25f, proc.params.getRawParameterValue (ParamIDs::sensitivityFor ((int) mode))->load());
+        bool changed = gate != tuner.gate || count != (int) tuner.rows.size();
+        tuner.gate = gate;
+        tuner.rows.resize ((size_t) count);
+        for (int s = 0; s < count; ++s)
+        {
+            const bool hex = mode == TrackMode::Hex;
+            const int mapped = cal.strings[(size_t) s].inputChannel;
+            const int ch = hex && calibrated && mapped >= 0 && mapped < kMaxStrings ? mapped : s;
+            const auto& l = last[(size_t) ch];
+            TunerView::Row row;
+            if (hex)
+                row.name = "String " + juce::String (s + 1) + " (" + juce::String (midiNoteName (proc.instrument.tuning()[(size_t) s]))
+                         + ") in " + juce::String (ch + 1);
+            row.hz = l.hz;
+            row.clarity = l.clarity;
+            row.rms = l.rms;
+            if (calibrated) row.centsCorrection = hex ? cal.centsFor (s) : cal.globalCents;
+            if (tuner.rows[(size_t) s] != row)
+            {
+                tuner.rows[(size_t) s] = std::move (row);
+                changed = true;
+            }
+        }
+        if (changed) tuner.repaint();
     }
 
     std::vector<FretboardComponent::Mark> TrackerPanel::marks() const
@@ -1498,6 +1580,8 @@ namespace gl
     void TrackerPanel::paint (juce::Graphics& g)
     {
         g.fillAll (theme::background);
+        g.setColour (theme::panel);
+        g.fillRoundedRectangle (setupArea.toFloat(), 6.0f);
     }
 
     void TrackerPanel::resized()
@@ -1506,44 +1590,45 @@ namespace gl
         auto row = [&r] (int h = 26) { auto x = r.removeFromTop (h); r.removeFromTop (4); return x; };
         auto put = [] (juce::Rectangle<int>& x, juce::Component& c, int w) { c.setBounds (x.removeFromLeft (w)); x.removeFromLeft (4); };
 
-        auto a = row();
+        setupArea = row (72);
+        auto setup = setupArea.reduced (8);
+        auto a = setup.removeFromTop (26);
+        auto b = setup.removeFromBottom (26);
         put (a, modeLabel, 60);    put (a, modeBox, 260);
-        put (a, inputLabel, 40);   put (a, inputBox, 150);
-        put (a, safetyLabel, 96);  put (a, safety, 150);
-        put (a, sensLabel, 74);    put (a, sensitivity, 170);
+        put (a, inputLabel, 42);   put (a, inputBox, 144);
+        put (a, bendsToggle, 220);
+        put (a, monitorToggle, 110);
+        put (a, soundToggle, 130);
+
+        put (b, safetyLabel, 96);  put (b, safety, 148);
+        put (b, sensLabel, 74);    put (b, sensitivity, 160);
+        put (b, hystLabel, 78);    put (b, hysteresis, 150);
         {
-            auto spot = a; // the pitch window (mono, hex) and the wait (poly) share one place
-            put (spot, windowLabel, 86); put (spot, pitchWindow, 150);
-            put (a, waitLabel, 100);     put (a, waitBox, 90);
+            auto spot = b; // pitch window and wait share one place
+            put (spot, windowLabel, 90); put (spot, pitchWindow, 158);
+            put (b, waitLabel, 106);     put (b, waitBox, 90);
         }
 
-        auto b = row();
-        put (b, bendsToggle, 230);
-        put (b, monitorToggle, 110);
-        put (b, soundToggle, 130);
-        put (b, hystLabel, 74);     put (b, hysteresis, 150);
-        put (b, calibrateButton, 110);
-        put (b, intonationButton, 100);
-        put (b, tunerButton, 80);
-
-        calStatus.setBounds (row (20)); // its own line: the text can be long
-
+        r.removeFromTop (4);
         auto c = row();
-        put (c, presetLabel, 130);       put (c, presetBox, 260);
-        put (c, deletePresetButton, 70); c.removeFromLeft (16);
-        put (c, presetName, 200);        put (c, savePresetButton, 120);
-        c.removeFromLeft (16);
-        put (c, styleLabel, 90);         put (c, styleBox, 210);
+        put (c, calibrateButton, 110); put (c, tunerButton, 82); put (c, intonationButton, 100);
+        styleBox.setBounds (c.removeFromRight (210));
+        styleLabel.setBounds (c.removeFromRight (96));
+        calStatus.setBounds (c);
 
+        auto d = row();
+        put (d, presetLabel, 68);       put (d, presetBox, 260);
+        put (d, deletePresetButton, 76); d.removeFromLeft (16);
+        put (d, presetName, 220);        put (d, savePresetButton, 120);
         warning.setBounds (row (20));
-        help.setBounds (row (20));
-        auto logArea = r.removeFromRight (juce::jmin (400, r.getWidth() / 3));
+        help.setBounds (warning.getBounds());
+        auto logArea = r.removeFromRight (juce::jlimit (390, 480, r.getWidth() / 3));
         r.removeFromRight (6);
-        clearLogButton.setBounds (logArea.getRight() - 58, logArea.getY() + 2, 54, 20);
+        clearLogButton.setBounds (logArea.getRight() - 62, logArea.getY() + 7, 54, 24);
         noteLog.setBounds (logArea);
         tuner.setBounds (r);
-        wizard.setBounds (getLocalBounds().reduced (20, 10));
-        intonation.setBounds (getLocalBounds().reduced (10));
-        lighthouse.setBounds (getLocalBounds().reduced (6));
+        wizard.setBounds (getLocalBounds());
+        intonation.setBounds (getLocalBounds());
+        lighthouse.setBounds (getLocalBounds());
     }
 }

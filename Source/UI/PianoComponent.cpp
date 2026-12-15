@@ -80,7 +80,7 @@ namespace gl
 
         auto keyColour = [&] (MidiNote n, juce::Colour base) -> juce::Colour
         {
-            if (sounding.count (n))            return theme::sounding;
+            if (! quizActive && sounding.count (n)) return theme::sounding;
             if (auto it = noteMarks.find (n); it != noteMarks.end()) return it->second;
             if (auto it = pcLayer.find (pitchClassOf (n)); it != pcLayer.end())
                 return base.interpolatedWith (it->second, 0.55f);
@@ -109,7 +109,7 @@ namespace gl
                 }
 
                 // Label every C, and every marked/sounding key.
-                const bool marked = sounding.count (n) || noteMarks.count (n);
+                const bool marked = (! quizActive && sounding.count (n)) || noteMarks.count (n);
                 if (pitchClassOf (n) == 0 || marked)
                 {
                     g.setColour (isBlack (n) && ! marked ? theme::text : juce::Colours::black);
@@ -150,6 +150,8 @@ namespace gl
 
     juce::String PianoComponent::getTooltip()
     {
+        if (quizActive)
+            return "Trainer\nClick a key to hear it. In Name the note and Ear: play it back, this gives your answer.";
         if (! hover)
             return "Piano view\n"
                    "Shows the same notes as the fretboard, so you can see them as a keyboard player would.\n"

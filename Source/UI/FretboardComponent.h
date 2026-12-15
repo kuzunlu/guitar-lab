@@ -41,6 +41,7 @@ namespace gl
         void setSounding (const std::vector<int>& frets, const std::vector<float>& bends);
 
         void setShowAllNoteNames (bool b) { showAllNames = b; repaint(); }
+        void setQuizActive (bool b)       { quizActive = b; repaint(); }
         void setPreferFlats (bool b)      { preferFlats = b; repaint(); }
         void setFretRangeHighlight (int lo, int hi) { rangeLo = lo; rangeHi = hi; repaint(); }
 
@@ -78,6 +79,7 @@ namespace gl
         std::vector<float> soundBends;
 
         bool showAllNames = false;
+        bool quizActive = false;
         bool preferFlats = false;
         int rangeLo = -1, rangeHi = -1;
 

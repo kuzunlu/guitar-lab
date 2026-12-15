@@ -311,13 +311,13 @@ footer { padding-block: 40px 60px; color: var(--muted); font-size: 0.9rem; }
     <h2>Guitar → MIDI tab</h2>
     <p>Listens to your real guitar and turns it into MIDI: notes, bends, slides, vibrato and velocity. It is the first tab and opens by default.</p>
   </div>
-  <figure class="shot"><img src="img/m-tracking.jpg" width="1320" height="300" alt="The Guitar to MIDI tab"><figcaption>The heard note, how far it is from the right pitch, the input level, and the saved-calibrations row.</figcaption></figure>
+  <figure class="shot"><img src="img/m-tracking.jpg" width="1320" height="480" alt="The Guitar to MIDI tab during a bend"><figcaption>During a bend the detected pitch moves. Notes sent shows the original MIDI note because pitch bend changes its sound.</figcaption></figure>
   <div class="controls">
     <h3>Settings</h3>
     <div class="row"><div class="ctl"><span class="chip">Tracking</span></div><div class="what">
       <p><b>Off</b>: Guitar Lab does not listen.</p>
       <p><b>Normal guitar: single notes (mono)</b> (the default): one note at a time. The fastest and most exact mode for lead playing: bends, slides, vibrato, hammer-ons.</p>
-      <p><b>Normal guitar: chords too (poly)</b>: several notes at once from one cable: chords, double stops, ringing arpeggios, with bends per note. About 50–65 ms delay. It can miss an octave note hidden inside another string's sound; when the strum fits a known chord shape (or a chord you taught it), those notes are filled in at once, on the right strings. A Full calibration helps mono the most; for poly it is still being improved.</p>
+      <p><b>Normal guitar: chords too (poly)</b> tracks several notes from one cable, including double stops and ringing arpeggios. A Full calibration teaches Poly the sound of each fret to help it tell played notes from overtones.</p>
       <p><b>Hex pickup</b>: a special pickup with one output per string (like a Roland GK). Every string tracked on its own.</p></div><span class="tag once t">Set once</span></div>
     <div class="row"><div class="ctl"><span class="chip">Input</span></div><div class="what"><p>Which input your guitar is on. In a DAW this is the left (Input 1) or right (Input 2) channel of the track. "Mix of all inputs" adds them.</p></div><span class="tag once t">Set once</span></div>
     <div class="row"><div class="ctl"><span class="chip">Speed / safety</span></div><div class="what"><p>1–2 = fastest, but more wrong "blip" notes on the pick attack. <b>3 = default.</b> 5–8 = slower, very few wrong notes.</p></div><span class="tag opt t">Optional</span></div>
@@ -325,20 +325,25 @@ footer { padding-block: 40px 60px; color: var(--muted); font-size: 0.9rem; }
     <div class="row"><div class="ctl"><span class="chip">Track bends / slides / vibrato</span></div><div class="what"><p>On: pitch changes become smooth pitch bend. Off: every pitch change is a new note (for instruments that handle pitch bend badly).</p></div><span class="tag leave t">Leave alone</span></div>
     <div class="row"><div class="ctl"><span class="chip">Hear guitar</span></div><div class="what"><p>Your clean guitar through Guitar Lab's output. On a DAW track Guitar Lab replaces the track's sound, so turn this on to hear your guitar too. Off if you hear it another way (amp, interface), or you will hear it twice.</p></div><span class="tag often t">Use often</span></div>
     <div class="row"><div class="ctl"><span class="chip">Built-in sound</span></div><div class="what"><p>On: Guitar Lab's own plucked sound, to practise alone. Off: silent, MIDI only, when the MIDI plays another instrument.</p></div><span class="tag often t">Use often</span></div>
+    <div class="row"><div class="ctl"><span class="chip">Playing style</span></div><div class="what"><p>Start with Balanced. Choose Lead, Rhythm or Arpeggios to set speed, sensitivity and hysteresis together. Mono and Poly remember their speed and sensitivity separately.</p></div><span class="tag opt t">Optional</span></div>
+    <div class="row"><div class="ctl"><span class="chip">Pitch window</span></div><div class="what"><p>In Mono, a smaller value can catch high notes sooner. Increase it if the pitch jumps at the start of a note.</p></div><span class="tag opt t">Optional</span></div>
+    <div class="row"><div class="ctl"><span class="chip">Wait after pick</span><span class="chip">Hysteresis</span></div><div class="what"><p>In Poly, try an 11 ms wait if extra notes appear at the start of a strum. Raising Hysteresis filters likely overtones but can also hide quiet octaves. This slider is disabled when Poly uses a model learned from your guitar.</p></div><span class="tag opt t">Optional</span></div>
+    <div class="row"><div class="ctl"><span class="chip">Tuner...</span></div><div class="what"><p>Play one string and tune until the beam stops moving. Press Esc to close the tuner.</p></div><span class="tag often t">Use often</span></div>
     <div class="row"><div class="ctl"><span class="chip">Calibrate...</span></div><div class="what"><p>Teaches the tracker your guitar. <a href="#calibration">See calibration</a>.</p></div><span class="tag once t">Set once</span></div>
     <div class="row"><div class="ctl"><span class="chip">Intonation...</span></div><div class="what"><p>The intonation report of your guitar. <a href="#intonation">See below</a>.</p></div><span class="tag opt t">Optional</span></div>
   </div>
   <div class="controls">
-    <h3>Saved calibrations (presets)</h3>
-    <div class="row"><div class="ctl"><span class="chip">Saved calibrations ▼</span></div><div class="what"><p>Pick one to load it. It also sets <b>Strings</b> and <b>Tuning</b> to the ones it was made for. Calibrate each guitar (and tuning) once, save it, and load it again later.</p><p><b>Default (no calibration)</b>, at the top of the list, goes back to the plain settings, as if you never calibrated.</p><p class="sub">Shared by all your projects and the standalone app. Stored as small files in <code>%APPDATA%\Guitar Lab\Calibrations</code>.</p></div><span class="tag often t">Use often</span></div>
+    <h3>Presets</h3>
+    <div class="row"><div class="ctl"><span class="chip">Presets ▼</span></div><div class="what"><p>Choose a saved setup to load its tuning, calibration, tracking, MIDI and sound settings. Tempo, host sync and metronome stay with the song.</p><p><b>Default</b> restores the standard settings and clears the active calibration. Your tuning stays the same.</p><p class="sub">Presets are shared across projects and the standalone app. Find the files in <code>%APPDATA%\Guitar Lab\Calibrations</code>.</p></div><span class="tag often t">Use often</span></div>
     <div class="row"><div class="ctl"><span class="chip">Name box</span><span class="chip">Save as preset</span></div><div class="what"><p>Type a name (for example "Strat Drop D") and save the calibration you are using now. The same name replaces the old one.</p></div><span class="tag once t">Set once</span></div>
     <div class="row"><div class="ctl"><span class="chip">Delete</span></div><div class="what"><p>Deletes the chosen preset file. Click twice ("Sure?") to be safe.</p></div><span class="tag opt t">Optional</span></div>
   </div>
   <div class="controls">
     <h3>What you see</h3>
     <div class="row"><div class="ctl"><span class="chip">Live input view</span></div><div class="what">
-      <p><b>Left:</b> the note it hears. <b>Middle bar:</b> how far from that note, in cents (100 cents = one half step): green in tune, yellow a little off, red far off. A tuner, too.</p>
-      <p><b>Right bar:</b> your input level. The <b>yellow line</b> is the level a note must reach. If you never cross it, raise Sensitivity or the input gain.</p></div><span class="tag leave t">Leave alone</span></div>
+      <p>Play a single note to see its frequency and how close it is to the nearest pitch. The pitch marker moves left for flat and right for sharp. A half step is 100 cents. A chord may have no single clear pitch.</p>
+      <p>The gold line on <b>Input level</b> marks the threshold. If the bar stays below it as you play, check the selected input, then try raising Sensitivity or input gain.</p></div><span class="tag leave t">Leave alone</span></div>
+    <div class="row"><div class="ctl"><span class="chip">Notes sent</span></div><div class="what"><p>The newest MIDI notes appear first. Green means still ringing. Delay measures the time from a detected pick to MIDI output. Your interface and DAW add their own delay. A dash means no pick was detected.</p></div><span class="tag opt t">Optional</span></div>
     <div class="row"><div class="ctl"><span class="chip">Red warning line</span></div><div class="what"><p>Only when something is wrong ("No audio input"…). Read it first if nothing is tracked.</p></div><span class="tag leave t">Leave alone</span></div>
   </div>
 </section>
@@ -351,7 +356,7 @@ footer { padding-block: 40px 60px; color: var(--muted); font-size: 0.9rem; }
     <p><b>One step at a time:</b> press <span class="chip">Listen</span> (or the Space bar), play what is shown, and wait for the green <b>OK</b>. Then the next step appears; press Listen again. Guitar Lab only listens after your press, and only to a <b>new</b> note: a string that still rings from the step before is ignored. Played something wrong? Press <span class="chip">Back</span> and play it again.</p>
   </div>
   <div class="two">
-    <figure class="shot"><img src="img/m-cal-start.jpg" width="1280" height="435" alt="Calibration step 1"><figcaption>Step 1: check the tuning, then choose Quick or Full.</figcaption></figure>
+    <figure class="shot"><img src="img/m-cal-start.jpg" width="1320" height="446" alt="Calibration step 1"><figcaption>Check your tuning, then choose Quick or Full.</figcaption></figure>
     <figure class="shot"><img src="img/09-full-calibration-every-note.jpg" width="1320" height="860" alt="Full calibration asking for a fret"><figcaption>Full calibration: "OK" for the open low E, and the next step (fret 1, yellow dot) waits for Listen.</figcaption></figure>
   </div>
   <div class="controls">
@@ -390,16 +395,17 @@ footer { padding-block: 40px 60px; color: var(--muted); font-size: 0.9rem; }
     <h2>Play &amp; Write tab</h2>
     <p>Holds a <b>phrase</b>: guitar music shown as tab, up to 512 bars (about 17 minutes at 120 BPM). Record it from your real guitar, or write it with the mouse. It plays as MIDI, becomes a MIDI clip, or exports as tab.</p>
   </div>
-  <figure class="shot"><img src="img/m-play-write.jpg" width="1320" height="476" alt="The Play and Write tab"><figcaption>The gold names under the bar numbers are the chords Guitar Lab found in the phrase.</figcaption></figure>
+  <figure class="shot"><img src="img/m-play-write.jpg" width="1320" height="544" alt="The Play and Write tab"><figcaption>The gold names under the bar numbers are the chords Guitar Lab found in the phrase.</figcaption></figure>
 
   <div class="controls">
     <h3>Recording your guitar</h3>
-    <div class="row"><div class="ctl"><span class="chip">Record guitar</span></div><div class="what"><p>Press (red), play, press again. Your playing appears as tab: hammer-ons (h), pull-offs (p), bends (b), slides (/ \), vibrato (~) and chords are recognised. One Undo removes the whole take.</p><p class="sub">Needs Guitar → MIDI tracking on. If the DAW (or Play) runs, notes keep their place in the bar.</p></div><span class="tag often t">Use often</span></div>
+    <div class="row"><div class="ctl"><span class="chip">Record guitar</span></div><div class="what"><p>Press Record guitar, play, then press it again to turn the take into editable tab. If your DAW closes the editor during recording, Guitar Lab keeps the notes received so far. One Undo removes the whole take.</p><p class="sub">Turn on Guitar → MIDI tracking first. If the DAW or Play is running, notes keep their place in the bar.</p></div><span class="tag often t">Use often</span></div>
     <div class="row"><div class="ctl"><span class="chip">Count-in</span></div><div class="what"><p>When nothing is playing: one bar of clicks (1 2 3 4), then Play and the recording start together at the bar of the cursor. Your notes land on the beat.</p></div><span class="tag often t">Use often</span></div>
     <div class="row"><div class="ctl"><span class="chip">Metronome</span></div><div class="what"><p>A click on every beat (higher on beat 1) while the phrase plays. Only in Guitar Lab's audio, never in the MIDI.</p></div><span class="tag often t">Use often</span></div>
     <div class="row"><div class="ctl"><span class="chip">Snap</span></div><div class="what"><p>Moves recorded notes to the grid. 1/16 (default) or 1/8 = tidy tab; Off = your exact timing.</p></div><span class="tag opt t">Optional</span></div>
   </div>
 
+  <figure class="shot"><img src="img/m-record.jpg" width="1320" height="544" alt="Recorded tab with three notes"><figcaption>In this three-note example, h7 marks a hammer-on to fret 7. The next string shows a bend with vibrato.</figcaption></figure>
   <div class="controls">
     <h3>Practice and playback</h3>
     <div class="row"><div class="ctl"><span class="chip">Play</span></div><div class="what"><p>Plays the phrase in a loop at the internal tempo. With "Sync to host" on, it also plays when the DAW plays.</p></div><span class="tag often t">Use often</span></div>
@@ -491,7 +497,7 @@ footer { padding-block: 40px 60px; color: var(--muted); font-size: 0.9rem; }
     <h2>Reharm Lab tab</h2>
     <p>Chord ideas: type a progression and get new chords that fit, with shapes you can play. "To Reharm Lab" in Play &amp; Write fills it with the chords of your phrase.</p>
   </div>
-  <figure class="shot"><img src="img/m-reharm.jpg" width="1320" height="478" alt="Reharm Lab"><figcaption>"I V vi IV" in C. Changed chords have a yellow border, with the reason under them.</figcaption></figure>
+  <figure class="shot"><img src="img/m-reharm.jpg" width="1320" height="508" alt="Reharm Lab"><figcaption>"I V vi IV" in C. Changed chords have a yellow border, with the reason under them.</figcaption></figure>
   <div class="controls">
     <h3>Your progression</h3>
     <div class="row"><div class="ctl"><span class="chip">Progression</span></div><div class="what"><p>Chords with spaces between them: Roman numerals (<b>I V vi IV</b>) or names (<b>C G Am F</b>). One bar (4 beats) each, unless you give a length:</p>
@@ -516,7 +522,8 @@ footer { padding-block: 40px 60px; color: var(--muted); font-size: 0.9rem; }
     <h3>Shapes and results</h3>
     <div class="row"><div class="ctl"><span class="chip">Hand stretch</span><span class="chip">Neck area</span><span class="chip">Root in bass</span><span class="chip">Open strings</span></div><div class="what"><p>How the voicings are chosen, as in Chord Shapes.</p></div><span class="tag opt t">Optional</span></div>
     <div class="row"><div class="ctl"><span class="chip">Chord cards</span><span class="chip">Next voicing</span></div><div class="what"><p>Click a card to hear it, see its shape and list only <b>its</b> suggestions below (green border = selected). Next voicing shows another shape. The width of a card is its length; drag the line after a card to change it.</p></div><span class="tag often t">Use often</span></div>
-    <div class="row"><div class="ctl"><span class="chip">Suggestions</span><span class="chip">Apply suggestion</span><span class="chip">Show all</span></div><div class="what"><p>Every single change found, with a reason. Double-click one to use it. With a chord selected, only that chord's ideas are listed; <b>Show all</b> (or a click on empty space) lists them all again.</p></div><span class="tag opt t">Optional</span></div>
+    <div class="row"><div class="ctl"><span class="chip">Substitutions</span><span class="chip">Show all</span></div><div class="what"><p>Select a chord in either row to see alternatives immediately below the reharmonized row. Hover over a card to see its guitar shape and why it works. <b>Replace</b> changes the selected chord. <b>Insert</b> borrows half the previous chord’s time and leads into the selected chord.</p><p>Click a card to hear it. Choose <b>Show all</b> to return to the complete list below the Tonnetz.</p></div><span class="tag often t">Use often</span></div>
+    <div class="row"><div class="ctl"><span class="chip">Play in context</span><span class="chip">Apply suggestion</span></div><div class="what"><p>After choosing a card, press Play in context to hear the change once with its neighbours. For example, select G7 in Dm7 G7 Cmaj7 and click the tritone substitution. You can then hear Dm7, D♭7 and Cmaj7 together in sequence.</p><p>Double-click the card or press Apply suggestion to change the bottom row. Undo restores the previous progression.</p></div><span class="tag often t">Use often</span></div>
     <div class="row"><div class="ctl"><span class="chip">Send to phrase</span></div><div class="what"><p>Writes the progression into Play &amp; Write as strummed chords.</p><p class="warnline">It replaces the notes already in the phrase. Undo brings them back.</p></div><span class="tag opt t">Optional</span></div>
   </div>
 </section>
@@ -525,11 +532,11 @@ footer { padding-block: 40px 60px; color: var(--muted); font-size: 0.9rem; }
 <section id="trainer">
   <div class="head">
     <h2>Trainer tab</h2>
-    <p>Quizzes for the neck and for your ears. The neck never shows answers before you answer.</p>
+    <p>Practise on the fretboard or by ear. While you answer, live highlights and note tooltips are hidden on the neck and piano. You can still play your answer.</p>
   </div>
   <div class="two">
-    <figure class="shot"><img src="img/m-trainer.jpg" width="1320" height="480" alt="Trainer with heat map"><figcaption>The heat map: green = notes you know, red = notes you miss.</figcaption></figure>
-    <figure class="shot"><img src="img/m-ear.jpg" width="1320" height="200" alt="Ear training: chord type"><figcaption>Ear training: hear a chord, name its type.</figcaption></figure>
+    <figure class="shot"><img src="img/m-trainer.jpg" width="1320" height="580" alt="Trainer with heat map"><figcaption>Green shows the notes you know. Red shows where you need practice.</figcaption></figure>
+    <figure class="shot"><img src="img/m-ear.jpg" width="1320" height="296" alt="Ear training: chord type"><figcaption>Listen to the chord and name its type.</figcaption></figure>
   </div>
   <div class="controls">
     <h3>Quizzes</h3>
@@ -546,7 +553,7 @@ footer { padding-block: 40px 60px; color: var(--muted); font-size: 0.9rem; }
     <div class="row"><div class="ctl"><span class="chip">Next</span><span class="chip">Check</span><span class="chip">Play again</span></div><div class="what"><p>A new question (answer time counts from here); check your clicks; hear an ear question again.</p></div><span class="tag often t">Use often</span></div>
     <div class="row"><div class="ctl"><span class="chip">Strings</span><span class="chip">Frets</span></div><div class="what"><p>Only these strings and this fret range (for example the 4th string, or frets 12–24).</p></div><span class="tag opt t">Optional</span></div>
     <div class="row"><div class="ctl"><span class="chip">Natural notes only</span><span class="chip">Drill my weak spots</span><span class="chip">Show heat map</span></div><div class="what"><p>No sharps/flats; ask your weak spots more often; colour the neck by how well you know it.</p></div><span class="tag opt t">Optional</span></div>
-    <div class="row"><div class="ctl"><span class="chip">Reset stats</span></div><div class="what"><p>Deletes all scores and the heat map.</p><p class="warnline">This cannot be undone.</p></div><span class="tag leave t">Leave alone</span></div>
+    <div class="row"><div class="ctl"><span class="chip">Reset stats</span></div><div class="what"><p>Click Reset stats, then Confirm reset within three seconds to delete all scores and the heat map.</p><p class="warnline">This cannot be undone.</p></div><span class="tag leave t">Leave alone</span></div>
   </div>
 </section>
 

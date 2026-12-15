@@ -828,7 +828,12 @@ namespace gl
 
     PhrasePanel::~PhrasePanel()
     {
-        proc.recordingGuitar = false;
+        // The host can destroy the editor mid-take. Keep the notes and the usual single Undo.
+        if (recordButton.getToggleState())
+        {
+            proc.cancelCountIn();
+            stopRecording();
+        }
         if (proc.stepInputMono.exchange (false))
             proc.rebuildTracker();
 
@@ -1862,7 +1867,7 @@ namespace gl
         gap (t2);
         put (t2, zoomLabel, 44);       put (t2, zoomOutButton, 28);    put (t2, zoomInButton, 28); put (t2, zoomFitButton, 40);
         gap (t2);
-        statusLabel.setBounds (t2);
+        statusLabel.setBounds (t2.getWidth() < 250 ? t1 : t2);
 
         // The writing settings.
         auto a = row();
@@ -1876,11 +1881,12 @@ namespace gl
         auto b = row();
         put (b, bendLabel, 40);        put (b, bendBox, 150);   put (b, bendAmountBox, 110);
         put (b, slideLabel, 40);       put (b, slideBox, 160);  put (b, slideDistance, 150);
-        put (b, vibratoToggle, 80);
-        put (b, vibLabel, 92);         put (b, vibDepth, 130);  put (b, vibRate, 130);
+        auto c = row();
+        auto& vibratoRow = b.getWidth() >= 532 ? b : c;
+        put (vibratoRow, vibratoToggle, 80);
+        put (vibratoRow, vibLabel, 92); put (vibratoRow, vibDepth, 130); put (vibratoRow, vibRate, 130);
         put (b, letRingToggle, 80);
 
-        auto c = row();
         put (c, strumDownToggle, 100);
         put (c, strumLabel, 44);       put (c, strumMs, 150);
         put (c, chordButton, 90);

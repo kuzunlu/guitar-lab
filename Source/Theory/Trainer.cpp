@@ -208,7 +208,7 @@ namespace gl
             case QuizMode::EarInterval:
             {
                 // Two notes, low then high (up to an octave), close together on the neck. Only heard, not shown.
-                const auto a = pickSpot();
+                auto a = pickSpot();
                 std::vector<FretPos> near;
                 for (int s = 0; s < inst.numStrings(); ++s)
                     for (int f = std::max (0, a.fret - 5); f <= std::min (kNumFrets, a.fret + 5); ++f)
@@ -222,6 +222,12 @@ namespace gl
                 {
                     std::uniform_int_distribution<size_t> pick (0, near.size() - 1);
                     b = near[pick (rng)];
+                }
+                else
+                {
+                    // At the very top of the neck the chosen note has to be the higher one.
+                    // A repeated note would be a unison, which this quiz cannot ask.
+                    a.fret -= std::uniform_int_distribution<int> (1, 5) (rng);
                 }
                 q.shown = { a, b };
                 q.interval = inst.noteAt (b) - inst.noteAt (a);

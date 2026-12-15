@@ -19,12 +19,12 @@ namespace gl
         {
             juce::String name;
             float hz = 0, clarity = 0, rms = 0;
-            int expected = -1;      // calibration: the note we want (-1 = none)
+            double centsCorrection = 0;
+            bool operator== (const Row&) const = default;
         };
 
         std::vector<Row> rows;
         float gate = 0.01f;         // level needed to start a note
-        double centsCorrection = 0; // whole-guitar calibration offset
 
         void paint (juce::Graphics&) override;
         juce::String getTooltip() override;
@@ -61,9 +61,6 @@ namespace gl
         void feed (const AnalysisFrame& f, double hopSeconds);
         void tick();                            // ~30 times a second: refresh texts
         void restoreUi() { memory.restoreAll(); } // after a project was loaded
-        bool isListening() const { return page == Page::Running; }
-        int  expectedNote() const { return session.expectedNote(); }
-        int  expectedString() const { return session.currentString(); }
 
         // What to show on the fretboard: the fret to play, or the chord shape.
         std::vector<FretPos> spotsToPlay() const;
@@ -149,6 +146,7 @@ namespace gl
 
     private:
         void updateStatus();
+        void updateMeters();
 
         // Calibration presets: plain-text files in the user's app data folder, shared by every project.
         static juce::File presetFolder();
@@ -158,7 +156,7 @@ namespace gl
         static constexpr int kDefaultPresetId = 1; // preset files use ids 2, 3, ...
         void savePreset();
         void deletePreset();
-        void showPresetMessage (const juce::String& text);
+        void showPresetMessage (const juce::String& text, bool success = false);
 
         GuitarLabProcessor& proc;
 
@@ -173,6 +171,7 @@ namespace gl
         juce::Array<juce::File> presetFiles;
         juce::uint32 deleteArmedAt = 0;   // Delete needs a second click within 3 seconds
         juce::String presetMessage;       // shown in the warning line for a few seconds
+        bool presetSuccess = false;
         juce::uint32 presetMessageAt = 0;
         juce::ComboBox modeBox, inputBox;
         juce::Slider safety, sensitivity, hysteresis;
@@ -188,6 +187,7 @@ namespace gl
         LighthouseTuner lighthouse { proc };
 
         TunerView tuner;
+        juce::Rectangle<int> setupArea;
         NoteLogView noteLog;
         juce::TextButton clearLogButton { "Clear" };
         std::vector<GuitarLabProcessor::TrackedEvent> trackedBuffer = std::vector<GuitarLabProcessor::TrackedEvent> (1024);

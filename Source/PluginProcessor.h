@@ -212,6 +212,7 @@ public:
     gl::Calibration calibration;         // message thread; copied into the tracker by rebuildTracker()
     std::atomic<bool> calibrating { false }; // true while the wizard runs: tracker sends no MIDI
     void rebuildTracker();               // call after changing calibration, instrument or tracking settings
+    void discardPendingUiEvents();       // start a new editor without replaying old notes into step input
     int  popFrames (gl::AnalysisFrame* dest, int maxFrames); // message thread: analysis frames for tuner + wizard
     int  numGuitarInputs() const { return getTotalNumInputChannels(); }
 
@@ -274,6 +275,7 @@ private:
 
     gl::PluckSynth synth;
     juce::MidiMessageCollector liveCollector;
+    juce::MidiBuffer midiOutput;
 
     juce::SpinLock eventsLock;
     std::shared_ptr<std::vector<gl::MidiEvent>> events = std::make_shared<std::vector<gl::MidiEvent>>();

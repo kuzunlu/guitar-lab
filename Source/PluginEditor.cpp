@@ -13,6 +13,7 @@ GuitarLabEditor::GuitarLabEditor (GuitarLabProcessor& p)
       trainerPanel (p),
       trackerPanel (p)
 {
+    proc.discardPendingUiEvents();
     setLookAndFeel (&lnf);
     tooltipWindow.setLookAndFeel (&lnf);
 
@@ -28,7 +29,7 @@ GuitarLabEditor::GuitarLabEditor (GuitarLabProcessor& p)
     tabs.addTab ("Trainer",       theme::panel, &trainerPanel, false);
     tabs.getTabbedButtonBar().getTabButton (TrackerTab)->setTooltip (
         "Guitar -> MIDI\nPlay your real guitar and turn it into MIDI in real time: notes, bends, slides, vibrato and velocity. "
-        "Works with a normal guitar (single notes) or a hex pickup (one input per string, chords too). "
+        "Use Mono for single notes, Poly for chords on a normal guitar, or Hex for one input per string. "
         "Calibrate it to your guitar first.");
     tabs.getTabbedButtonBar().getTabButton (PlayTab)->setTooltip (
         "Play & Write\nPlay the fretboard live (bends and slides with the mouse) and write MIDI phrases with "
@@ -159,6 +160,8 @@ GuitarLabEditor::GuitarLabEditor (GuitarLabProcessor& p)
 
 GuitarLabEditor::~GuitarLabEditor()
 {
+    stopTimer();
+    proc.allLiveNotesOff(); // delayed note-offs for previews cannot run once their panels are gone
     proc.onStateLoaded = nullptr;
     tooltipWindow.setLookAndFeel (nullptr);
     setLookAndFeel (nullptr);
@@ -266,8 +269,12 @@ void GuitarLabEditor::updateDisplay()
         default: break;
     }
 
-    for (auto p : pianoSpots)
-        marks.push_back ({ p, theme::accent, {}, false });
+    const bool quiz = currentTab() == TrainerTab && trainerPanel.awaitingAnswer();
+    fretboard.setQuizActive (quiz);
+    piano.setQuizActive (quiz);
+    if (currentTab() != TrainerTab)
+        for (auto p : pianoSpots)
+            marks.push_back ({ p, theme::accent, {}, false });
 
     std::map<MidiNote, juce::Colour> pianoMarks;
     for (const auto& m : marks)

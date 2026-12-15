@@ -63,21 +63,20 @@ namespace gl
             for (int i = 0; i < numSamples; ++i)
             {
                 ++samplesIn;
-                float x = lp2.process (lp1.process (samples[i]));
+                const float filtered = lp2.process (lp1.process (samples[i]));
                 if (++decimCounter < decimation)
                     continue;
                 decimCounter = 0;
 
                 // Low cut (~30 Hz): rumble and DC would look like the lowest notes.
-                const float y = x - dcIn + dcCoeff * dcOut;
-                dcIn = x;
+                const float y = filtered - dcIn + dcCoeff * dcOut;
+                dcIn = filtered;
                 dcOut = y;
-                x = y;
 
-                ring[(size_t) writePos] = x;
+                ring[(size_t) writePos] = y;
                 writePos = (writePos + 1) & (kLong - 1);
-                hopPeak = std::max (hopPeak, x < 0 ? -x : x);
-                hopSumSq += (double) x * x;
+                hopPeak = std::max (hopPeak, y < 0 ? -y : y);
+                hopSumSq += (double) y * y;
 
                 if (++hopCounter >= kHop)
                 {

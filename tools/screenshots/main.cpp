@@ -254,6 +254,177 @@ namespace
         for (auto& f : p.soundingFret) f = -1;
         for (auto& b : p.soundingBend) b = 0.0f;
     }
+
+    // Exercise the real editor without a desktop window, sound device or user presets.
+    int checkEditor (GuitarLabProcessor& proc, std::unique_ptr<juce::AudioProcessorEditor>& ed)
+    {
+        int failures = 0;
+        auto check = [&] (bool ok, const char* what)
+        {
+            if (! ok) { ++failures; std::printf ("FAIL: %s\n", what); }
+        };
+        auto* root = ed.get();
+        auto* tabs = findComp<juce::TabbedComponent> (root, [] (auto&) { return true; });
+        ed->setSize (1100, 560);
+        auto picture = [&] (const juce::String& name)
+        {
+            auto* panel = tabs->getCurrentContentComponent();
+            pump (80);
+            auto area = panel->getLocalBounds();
+            area.setHeight (juce::jmin (area.getHeight(), 600));
+            writePng (panel->createComponentSnapshot (area), name + ".jpg");
+            for (auto* c : panel->getChildren())
+                if (c->isVisible() && (dynamic_cast<juce::Button*> (c) || dynamic_cast<juce::Slider*> (c)
+                                      || dynamic_cast<juce::ComboBox*> (c)))
+                    check (c->getWidth() >= 24 && panel->getLocalBounds().contains (c->getBounds()),
+                           (name + " clipped control " + c->getName()).toRawUTF8());
+        };
+        picture ("mono");
+        click (button (root, "MIDI / Sound..."), "MIDI settings");
+        pump (250);
+        auto* box = findComp<juce::CallOutBox> (root, [] (auto&) { return true; });
+        check (box && root->getLocalBounds().contains (box->getBounds()), "MIDI settings fit inside the editor");
+        if (box)
+        {
+            auto* view = findComp<juce::Viewport> (box, [] (auto&) { return true; });
+            check (view && view->isVerticalScrollBarShown(), "short windows can scroll to the last setting");
+            box->dismiss();
+            pump (300);
+        }
+        setParam (proc, ParamIDs::trackMode, 3);
+        picture ("poly");
+        setParam (proc, ParamIDs::trackMode, 2);
+        selectItem (comboWithItem (root, "8 strings"), "8 strings");
+        picture ("hex");
+        setParam (proc, ParamIDs::trackMode, 1);
+        tabs->setCurrentTabIndex (1);
+        picture ("write");
+        tabs->setCurrentTabIndex (2);
+        picture ("shapes");
+        tabs->setCurrentTabIndex (3);
+        picture ("reharm");
+        auto* panel = dynamic_cast<ReharmPanel*> (tabs->getCurrentContentComponent());
+        auto* strip = findComp<ChordStrip> (panel, [] (ChordStrip& s) { return s.title.startsWith ("Reharmonized"); });
+        panel->setProgression ("Dm7 G7 Cmaj7");
+        strip->onClick (1);
+        picture ("substitutions");
+        auto* card = findComp<juce::TextButton> (panel, [] (auto& b)
+        {
+            return b.isVisible() && b.getTooltip().startsWith ("Tritone sub on chord");
+        });
+        check (card && card->getY() > strip->getBottom() && card->getY() < strip->getBottom() + 50,
+               "tritone card is directly under the selected chord row");
+        if (card)
+        {
+            const auto originalChord = strip->chords[1].chord;
+            auto mouseEvent = [] (juce::Component* c, int clicks)
+            {
+                const auto pos = c->getLocalBounds().getCentre().toFloat();
+                const auto now = juce::Time::getCurrentTime();
+                return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), pos, {}, 0, 0, 0, 0, 0,
+                                         c, c, now, pos, now, clicks, false);
+            };
+            juce::Component* target = card;
+            target->mouseEnter (mouseEvent (target, 0));
+            auto* shape = findComp<ShapeGrid> (panel, [] (auto& grid) { return grid.isVisible(); });
+            check (shape && shape->shapes.size() == 1 && shape->shapes.front().numPlayed() > 0, "hover shows a playable shape");
+            target->mouseExit (mouseEvent (target, 0));
+            check (shape && ! shape->isVisible(), "leaving a card hides the diagram");
+            click (card, "preview tritone");
+            check (strip->playing == 1, "single click auditions the replacement");
+            click (button (panel, "Play in context"), "context");
+            check (strip->playing == 0 && strip->chords[1].chord == originalChord, "context starts on previous chord without editing");
+            click (button (panel, "Apply suggestion"), "apply");
+            check (strip->playing == -1 && strip->chords[1].chord != originalChord, "apply stops preview and changes chord");
+            click (button (panel, "Undo"), "undo");
+            check (strip->chords[1].chord == originalChord, "undo restores original chord");
+            strip->onClick (0);
+            juce::Component* pair = findComp<juce::TextButton> (panel, [] (auto& b)
+            {
+                return b.isVisible() && b.getTooltip().startsWith ("Related ii-V on chord");
+            });
+            check (pair != nullptr, "ii-V insertion available");
+            if (pair)
+            {
+                pair->mouseEnter (mouseEvent (pair, 0));
+                check (shape && shape->isVisible() && shape->shapes.size() == 2, "hover shows both ii-V shapes");
+                pair->mouseExit (mouseEvent (pair, 0));
+                click (dynamic_cast<juce::Button*> (pair), "preview ii-V");
+                click (button (panel, "Play in context"), "preview across loop");
+                check (strip->playing == 2, "insertion before first chord starts with final chord");
+                pair->mouseDoubleClick (mouseEvent (pair, 2));
+                check (strip->chords.size() == 5 && strip->playing == -1, "double-click inserts the pair once");
+                click (button (panel, "Undo"), "undo insertion");
+                check (strip->chords.size() == 3, "undo removes both inserted chords");
+            }
+        }
+        tabs->setCurrentTabIndex (4);
+        auto* quiz = comboWithItem (root, "Ear: interval");
+        selectItem (quiz, "Ear: interval");
+        picture ("interval");
+        selectItem (quiz, "Ear: chord type");
+        picture ("ear");
+
+        // The question must sound, but neither instrument should light up before the answer.
+        auto* neck = findComp<FretboardComponent> (root, [] (auto&) { return true; });
+        auto* keys = findComp<PianoComponent> (root, [] (auto&) { return true; });
+        auto neckBefore = snap (*neck);
+        auto keysBefore = snap (*keys);
+        proc.soundingFret[0] = 3;
+        auto unchanged = [&] (juce::Component* c, const juce::Image& before)
+        {
+            auto during = snap (*c);
+            for (int y = 0; y < before.getHeight(); ++y)
+                for (int x = 0; x < before.getWidth(); ++x)
+                    if (before.getPixelAt (x, y) != during.getPixelAt (x, y)) return false;
+            return true;
+        };
+        check (unchanged (neck, neckBefore), "fretboard gives away ear question");
+        check (unchanged (keys, keysBefore), "piano gives away ear question");
+        const int asked = proc.trainer.totalAsked();
+        click (button (root, "Reset stats"), "reset");
+        check (proc.trainer.totalAsked() == asked && asked > 0, "one click must not erase practice history");
+        click (button (root, "Confirm reset"), "confirm reset");
+        check (proc.trainer.totalAsked() == 0, "confirmed reset clears history");
+        clearSounding (proc);
+        tabs->setCurrentTabIndex (0);
+        proc.liveNoteOn (0, 3);
+        juce::AudioBuffer<float> audio (2, 512);
+        juce::MidiBuffer midi;
+        auto process = [&] { audio.clear(); midi.clear(); proc.processBlock (audio, midi); };
+        process();
+        check (proc.soundingFret[0] == 3, "preview note starts");
+        ed.reset();
+        process();
+        check (proc.soundingFret[0] == -1, "closing the editor releases preview notes");
+
+        // Notes played while the DAW has no editor must not turn up as step input on reopening.
+        auto plucked = pluck (0.45, [] (double) { return 110.0; });
+        feed (proc, plucked);
+        feed (proc, silence (0.35));
+        ed.reset (proc.createEditor());
+        GuitarLabProcessor::TrackedEvent old;
+        check (proc.popTrackedEvents (&old, 1) == 0, "stale note replayed on reopen");
+        ed->setVisible (true);
+        tabs = findComp<juce::TabbedComponent> (ed.get(), [] (auto&) { return true; });
+        tabs->setCurrentTabIndex (1);
+        auto* count = toggle (ed.get(), "Count-in");
+        auto* rec = button (ed.get(), "Record guitar");
+        if (count && rec)
+        {
+            const auto size = proc.phrase.notes.size();
+            count->setToggleState (false, juce::dontSendNotification);
+            rec->setToggleState (true, juce::dontSendNotification);
+            click (rec, "start recording");
+            feed (proc, plucked);
+            feed (proc, silence (0.35));
+            ed.reset();
+            check (! proc.recordingGuitar.load() && proc.phrase.notes.size() > size, "editor close preserves recorded notes");
+        }
+        else check (false, "record controls unavailable after reopen");
+        std::printf ("Editor checks: %d failures\n", failures);
+        return failures == 0 ? 0 : 1;
+    }
 }
 
 
@@ -273,6 +444,7 @@ int main (int argc, char** argv)
     pump (300);
 
     auto* root = ed.get();
+    if (argc > 2 && juce::String (argv[2]) == "--check-ui") return checkEditor (*proc, ed);
     writePng (snap (*root), "00-opens-on.png");
     auto* tabs = findComp<juce::TabbedComponent> (root, [] (auto&) { return true; });
 
@@ -290,7 +462,7 @@ int main (int argc, char** argv)
         if (tv->onSelect) tv->onSelect (7);
     }
     writePng (snap (*root), "01-play-and-write.png");
-    writePng (snap (*root), "m-play-write.png", { 0, 284, 1320, 476 });
+    writePng (snap (*root), "m-play-write.png", { 0, 284, 1320, 544 });
     {
         // Export the lick as PDF and text, and draw the PDF page.
         gl::TabExportInfo info;
@@ -333,9 +505,9 @@ int main (int argc, char** argv)
         amount->setValue (85, juce::sendNotificationSync);
     click (button (root, "Reharmonize"), "Reharmonize");
     if (auto* strip = findComp<ChordStrip> (root, [] (ChordStrip& s) { return s.title.startsWith ("Reharmonized"); }))
-        if (strip->onClick) strip->onClick (2);
+        if (strip->onClick) strip->onClick (1);
     writePng (snap (*root), "05-reharm-lab.png");
-    writePng (snap (*root), "m-reharm.png", { 0, 284, 1320, 478 });
+    writePng (snap (*root), "m-reharm.png", { 0, 284, 1320, 508 });
 
     // ---------------------------------------------------------------- 5. Trainer
     tabs->setCurrentTabIndex (4);
@@ -343,11 +515,11 @@ int main (int argc, char** argv)
     if (auto* heat = toggle (root, "Show heat map")) heat->setToggleState (true, juce::sendNotificationSync);
     click (button (root, "Start"), "Start");
     writePng (snap (*root), "06-trainer-heat-map.png");
-    writePng (snap (*root), "m-trainer.png", { 0, 0, 1320, 480 });
+    writePng (snap (*root), "m-trainer.png", { 0, 0, 1320, 580 });
     selectItem (comboWithItem (root, "Ear: chord type"), "Ear: chord type");
     pump (300);
     writePng (snap (*root), "16-ear-training-chord-type.png");
-    writePng (snap (*root), "m-ear.png", { 0, 284, 1320, 200 });
+    writePng (snap (*root), "m-ear.png", { 0, 284, 1320, 296 });
     selectItem (comboWithItem (root, "Name the note"), "Name the note");
     pump (100);
 
@@ -379,9 +551,11 @@ int main (int argc, char** argv)
     // A2 picked, then bent up a little more than a half step.
     auto a2 = pluck (0.55, [] (double t) { return 110.0 * std::pow (2.0, std::clamp ((t - 0.2) / 0.25, 0.0, 1.0) * 1.2 / 12.0); });
     feed (*proc, a2);
-    writePng (snap (*root), "07-guitar-to-midi-tracking.png");
-    writePng (snap (*root), "m-topbar.png", { 0, 0, 1320, 64 });
-    writePng (snap (*root), "m-tracking.png", { 0, 284, 1320, 300 });
+    // Crop the same frame so the input meter cannot decay between pictures.
+    const auto tracking = snap (*root);
+    writePng (tracking, "07-guitar-to-midi-tracking.png");
+    writePng (tracking, "m-topbar.png", { 0, 0, 1320, 64 });
+    writePng (tracking, "m-tracking.png", { 0, 284, 1320, 480 });
     feed (*proc, silence (0.5));
 
     // ---------------------------------------------------------------- 6b. Poly mode: a strummed open C chord
@@ -430,7 +604,7 @@ int main (int argc, char** argv)
     // ---------------------------------------------------------------- 7. Calibration wizard: tuning first
     click (button (root, "Calibrate..."), "Calibrate...");
     writePng (snap (*root), "08-calibration-step-1-tuning.png");
-    writePng (snap (*root), "m-cal-start.png", { 20, 320, 1280, 435 });
+    writePng (snap (*root), "m-cal-start.png", { 0, 318, 1320, 446 });
 
     // ---------------------------------------------------------------- 8. Full calibration: every note
     click (button (root, "Full calibration (15-20 min)"), "Full calibration");
@@ -449,6 +623,7 @@ int main (int argc, char** argv)
     tabs->setCurrentTabIndex (1);
     pump (100);
     click (button (root, "Clear"), "Clear");
+    if (auto* count = toggle (root, "Count-in")) count->setToggleState (false, juce::dontSendNotification);
     if (auto* rec = button (root, "Record guitar"))
     {
         rec->setToggleState (true, juce::dontSendNotification);
@@ -470,8 +645,9 @@ int main (int argc, char** argv)
         rec->setToggleState (false, juce::dontSendNotification);
         click (rec, "Record guitar (stop)");
     }
+    if (proc->phrase.notes.empty()) { std::printf ("Recording example has no notes.\n"); return 1; }
     writePng (snap (*root), "12-record-guitar-into-tab.png");
-    writePng (snap (*root), "m-record.png", { 0, 284, 1320, 476 });
+    writePng (snap (*root), "m-record.png", { 0, 284, 1320, 544 });
 
     // ---------------------------------------------------------------- 9. 8-string, Drop E, Reharm Lab
     selectItem (comboWithItem (root, "8 strings"), "8 strings");

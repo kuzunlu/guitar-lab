@@ -23,6 +23,7 @@ namespace gl
         void setNoteMarks (std::map<MidiNote, juce::Colour> notes)        { noteMarks = std::move (notes); repaint(); }
         void setSounding (const std::set<MidiNote>& notes);
         void setPreferFlats (bool b) { preferFlats = b; repaint(); }
+        void setQuizActive (bool b) { quizActive = b; repaint(); }
 
         std::function<void (MidiNote)> onKeyPress;
         std::function<void (MidiNote)> onKeyRelease;
@@ -47,6 +48,7 @@ namespace gl
         std::map<MidiNote, juce::Colour> noteMarks;
         std::set<MidiNote> sounding;
         bool preferFlats = false;
+        bool quizActive = false;
         std::optional<MidiNote> hover, pressed;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PianoComponent)

@@ -541,9 +541,16 @@ namespace gl
                 }
                 if (progress && ! progress (from + (to - from) * (e + 1) / ls.epochs)) stopped = true;
             }
-            net.w1.assign (w.begin(), w.begin() + (std::ptrdiff_t) nw1);
-            net.b1.assign (w.begin() + (std::ptrdiff_t) nw1, w.begin() + (std::ptrdiff_t) (nw1 + (size_t) hidden));
-            net.w2.assign (w.begin() + (std::ptrdiff_t) (nw1 + (size_t) hidden), w.begin() + (std::ptrdiff_t) (nw1 + (size_t) (2 * hidden)));
+            // Train in double precision, then store the weights and biases as floats.
+            auto source = w.begin();
+            auto storeWeights = [&source] (std::vector<float>& dest, size_t count)
+            {
+                dest.resize (count);
+                for (auto& value : dest) value = static_cast<float> (*source++);
+            };
+            storeWeights (net.w1, nw1);
+            storeWeights (net.b1, (size_t) hidden);
+            storeWeights (net.w2, (size_t) hidden);
             net.b2 = (float) w.back();
             return net;
         }
