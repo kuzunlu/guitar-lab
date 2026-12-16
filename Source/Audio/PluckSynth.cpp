@@ -34,7 +34,9 @@ namespace gl
             const bool legato = v.note >= 0 && v.level > 0.01f; // a note still ringing: glide, no new pluck
             v.note = m.getNoteNumber();
             v.baseFreq = juce::MidiMessage::getMidiNoteInHertz (v.note);
-            v.decay = 0.996f;
+            // Loss per trip round the string loop, so a held note fades by 60 dB in about 20 s at any pitch
+            // (a fixed loss per trip made high notes die within a second).
+            v.decay = (float) std::pow (10.0, -3.0 / (20.0 * v.baseFreq));
 
             if (! legato || m.getVelocity() > 90)
             {
@@ -105,7 +107,8 @@ namespace gl
             right[i] += out * r;
         }
 
-        v.level *= std::pow (v.decay, (float) num * 0.05f);
+        // How loud it still is: the loop loses "decay" once per trip (freq trips a second). It stops below -80 dB.
+        v.level *= (float) std::pow ((double) v.decay, num * freq / sr);
     }
 
     void PluckSynth::render (juce::AudioBuffer<float>& audio, const juce::MidiBuffer& midi)

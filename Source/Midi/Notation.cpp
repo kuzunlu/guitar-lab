@@ -9,6 +9,7 @@
 #include <cmath>
 #include <functional>
 #include <map>
+#include <numeric>
 #include <set>
 
 namespace gl::notation
@@ -50,14 +51,26 @@ namespace gl::notation
         // Quantising: each beat gets the simplest grid that fits its notes (16ths, 8th-note triplets, 32nds or
         // 16th-note triplets), so played timing becomes readable rhythm and written timing stays exact.
         // =======================================================================
-        enum Grid { Straight16, Triplet8, Straight32, Triplet16, NumGrids };
-        constexpr int kGridTicks[NumGrids] = { 6, 8, 3, 4 };
-        constexpr double kGridCost[NumGrids] = { 0.0, 0.02, 0.03, 0.04 };   // per note, in beats: simpler grids win close calls
+        // Note lengths in ticks.
+        thread_local int kHalf = 2 * kBeat, kEighth = kBeat / 2, k16th = kBeat / 4, k32nd = kBeat / 8, k64th = kBeat / 16;
+
+        enum Grid { Straight16, Triplet8, Straight32, Triplet16, Straight64, NumGrids };
+        thread_local int kGridTicks[NumGrids] = { k16th, kBeat / 3, k32nd, kBeat / 6, k64th };
+
+        void setBeatTicks (int ticks)   // a multiple of 48
+        {
+            kBeat = ticks;
+            kHalf = 2 * kBeat; kEighth = kBeat / 2; k16th = kBeat / 4; k32nd = kBeat / 8; k64th = kBeat / 16;
+            const int grids[NumGrids] = { k16th, kBeat / 3, k32nd, kBeat / 6, k64th };
+            std::copy (std::begin (grids), std::end (grids), std::begin (kGridTicks));
+        }
+        constexpr double kGridCost[NumGrids] = { 0.0, 0.02, 0.03, 0.04, 0.05 };   // per note, in beats: simpler grids win close calls
 
         struct Quantiser
         {
             std::map<int, Grid> grids;   // per beat from the phrase start
             bool triplets = true;        // off in 6/8, 7/8 ... (8ths are the beat's own parts there)
+            std::set<int> straightOnly;  // beats a written tuplet covers only in part: the rest of the beat is straight
 
             static double snapIn (double ticks, int beat, Grid g)
             {
@@ -71,19 +84,39 @@ namespace gl::notation
             // points: (beats from the phrase start, weight)
             void choose (const std::vector<std::pair<double, double>>& points)
             {
+                // Written notes (Step box) sit exactly on a grid: the simplest grid that holds them all exactly wins.
+                // Played timing fits nothing exactly: the cheapest grid (never 64ths, they would show every wobble).
                 std::map<int, std::array<double, NumGrids>> cost;
+                std::map<int, std::array<bool, NumGrids>> exact;
                 for (auto [pos, weight] : points)
                 {
                     const double ticks = pos * kBeat;
-                    if ((int) std::lround (ticks) % kBeat == 0) continue;   // on a beat: every grid has it
-                    auto& c = cost[beatOf (ticks)];
+                    if ((int) std::lround (ticks) % kBeat == 0 && std::abs (ticks - std::round (ticks)) < 0.1) continue;   // on a beat: every grid has it
+                    const int beat = beatOf (ticks);
+                    auto& c = cost[beat];
+                    auto& x = exact.try_emplace (beat, std::array<bool, NumGrids> { true, true, true, true, true }).first->second;
                     for (int g = 0; g < NumGrids; ++g)
-                        c[(size_t) g] += weight * (std::abs (ticks - snapIn (ticks, beatOf (ticks), (Grid) g)) / kBeat + kGridCost[g]);
+                    {
+                        const double err = std::abs (ticks - snapIn (ticks, beat, (Grid) g));
+                        c[(size_t) g] += weight * (err / kBeat + kGridCost[g]);
+                        if (err > 0.1) x[(size_t) g] = false;
+                    }
                 }
                 for (auto& [beat, c] : cost)
                 {
-                    if (! triplets) c[Triplet8] = c[Triplet16] = 1e9;
-                    grids[beat] = (Grid) (std::min_element (c.begin(), c.end()) - c.begin());
+                    const bool noTriplets = ! triplets || straightOnly.count (beat) > 0;
+                    if (noTriplets) c[Triplet8] = c[Triplet16] = 1e9;
+                    auto x = exact[beat];
+                    if (noTriplets) x[Triplet8] = x[Triplet16] = false;
+                    int pick = -1;
+                    for (int g = 0; g < NumGrids && pick < 0; ++g)
+                        if (x[(size_t) g]) pick = g;
+                    if (pick < 0)
+                    {
+                        c[Straight64] = 1e9;
+                        pick = (int) (std::min_element (c.begin(), c.end()) - c.begin());
+                    }
+                    grids[beat] = (Grid) pick;
                 }
             }
 
@@ -109,46 +142,40 @@ namespace gl::notation
         // =======================================================================
         bool noteValue (int ticks, int& value, int& dots)
         {
-            switch (ticks)
+            // Whole .. 64th, and dotted ones down to the dotted 32nd.
+            for (int v : { 1, 2, 4, 8, 16, 32, 64 })
             {
-                case 144: value = 1; dots = 1; return true;
-                case 96: value = 1;  dots = 0; return true;
-                case 72: value = 2;  dots = 1; return true;
-                case 48: value = 2;  dots = 0; return true;
-                case 36: value = 4;  dots = 1; return true;
-                case 24: value = 4;  dots = 0; return true;
-                case 18: value = 8;  dots = 1; return true;
-                case 12: value = 8;  dots = 0; return true;
-                case 9:  value = 16; dots = 1; return true;
-                case 6:  value = 16; dots = 0; return true;
-                case 3:  value = 32; dots = 0; return true;
-                default: return false;
+                const int plain = 4 * kBeat / v;
+                if (ticks == plain) { value = v; dots = 0; return true; }
+                if (v <= 32 && ticks == plain * 3 / 2) { value = v; dots = 1; return true; }
             }
+            return false;
         }
 
         // The beats of a bar: 4/4 = four quarters (the middle stronger), 3/4 = three, 6/8 = two dotted quarters,
         // 12/8 = four (the middle stronger), 7/8 = 2 + 2 + 3 8ths, 5/8 = 2 + 3, 2/2 = two halves.
         struct Meter
         {
-            int num = 4, den = 4, bar = 96;
+            int num = 4, den = 4, bar = 4 * kBeat;
             bool compound = false;          // beats of three 8ths
             std::vector<int> beats;         // where the beats start
             std::vector<int> groups;        // stronger places inside the bar
 
-            Meter (int n, int d) : num (n), den (d), bar (n * 96 / d)
+            Meter (int n, int d) : num (n), den (d), bar (n * 4 * kBeat / d)
             {
                 std::vector<int> lengths;
-                if (d == 8 && n % 3 == 0) { compound = true; lengths.assign ((size_t) (n / 3), 36); }
+                const int dottedQuarter = 3 * kEighth;
+                if (d == 8 && n % 3 == 0) { compound = true; lengths.assign ((size_t) (n / 3), dottedQuarter); }
                 else if (d == 8)
                 {
-                    lengths.assign ((size_t) (n / 2), 24);
-                    if (n % 2 == 1) { if (! lengths.empty()) lengths.pop_back(); lengths.push_back (36); if (n == 3) lengths = { 36 }; }
+                    lengths.assign ((size_t) (n / 2), kBeat);
+                    if (n % 2 == 1) { if (! lengths.empty()) lengths.pop_back(); lengths.push_back (dottedQuarter); if (n == 3) lengths = { dottedQuarter }; }
                 }
-                else lengths.assign ((size_t) n, d == 2 ? 48 : 24);
+                else lengths.assign ((size_t) n, d == 2 ? kHalf : kBeat);
                 int at = 0;
                 for (int l : lengths) { beats.push_back (at); at += l; }
-                if (d == 4 && (n == 4 || n == 6 || n == 5)) groups.push_back (n == 4 ? 48 : 72);
-                if (d == 8 && n == 12) groups.push_back (72);
+                if (d == 4 && (n == 4 || n == 6 || n == 5)) groups.push_back (n == 4 ? kHalf : 3 * kBeat);
+                if (d == 8 && n == 12) groups.push_back (3 * kBeat);
             }
 
             int beatStart (int t) const
@@ -166,7 +193,7 @@ namespace gl::notation
             bool quarterBeats() const { return den == 4; }   // triplets only here
 
             // How strong a place is: 0 = bar start, 1 = a stronger place inside the bar (the middle of 4/4),
-            // 2 = beat, then the beat's halves (thirds in 6/8: 8ths), 16ths, 32nds.
+            // 2 = beat, then the beat's halves (thirds in 6/8: 8ths), 16ths, 32nds, 64ths.
             int level (int t) const
             {
                 if (t % bar == 0) return 0;
@@ -174,7 +201,7 @@ namespace gl::notation
                 const int s = beatStart (t);
                 if (t == s) return 2;
                 const int len = beatLength (t);
-                static const int halves[] = { 24, 12, 6, 3 };
+                const int halves[] = { kBeat, kEighth, k16th, k32nd, k64th };
                 int lvl = 3;
                 for (int d : halves)
                 {
@@ -197,21 +224,21 @@ namespace gl::notation
             if (! noteValue (d, value, dots)) return false;
             const int e = s + d;
             int crossed = 99;
-            for (int p = s + 3; p < e; p += 3)
+            for (int p = s + k64th; p < e; p += k64th)
                 crossed = std::min (crossed, m.level (p));
             const int bs = m.beatStart (s), bl = m.beatLength (s);
             if (rest)
             {
                 if (d == m.bar) return s == 0;
-                if (dots && ! (d % 36 == 0 && s == bs && (m.compound || bl == 36))) return false;   // a whole beat of three 8ths
+                if (dots && ! (d % (3 * kEighth) == 0 && s == bs && (m.compound || bl == 3 * kEighth))) return false;   // a whole beat of three 8ths
                 if (crossed <= 2) return m.level (s) <= 1 && (e == m.bar || m.level (e) <= 1);
                 return d >= bl || (s - bs) % d == 0;
             }
             if (crossed == 99 || m.level (s) <= crossed) return true;
             if (((m.num == 4 && m.den == 4) || (m.num == 2 && m.den == 2)) && d == m.bar / 2 && s == m.bar / 4) return true;
-            if (m.den == 4 && d == 24 && s - bs == 12 && crossed >= 2) return true;
-            if (d == 12 && (s - bs) % 12 == 6 && e <= bs + bl) return true;
-            if (d == 18 && s - bs == 6 && bl == 24) return true;
+            if (m.den == 4 && d == kBeat && s - bs == kEighth && crossed >= 2) return true;
+            if (d == kEighth && (s - bs) % kEighth == k16th && e <= bs + bl) return true;
+            if (d == 3 * k16th && s - bs == k16th && bl == kBeat) return true;
             return false;
         }
 
@@ -219,7 +246,7 @@ namespace gl::notation
         // triplets is 72 = three quarters).
         int tripletLevel (int t, int regionTicks)
         {
-            const int big = regionTicks == 72 ? 24 : 12;
+            const int big = regionTicks == 3 * kBeat ? kBeat : kEighth;
             return t == 0 ? 0 : t % big == 0 ? 1 : t % (big / 2) == 0 ? 2 : 3;
         }
 
@@ -228,7 +255,7 @@ namespace gl::notation
             int value = 0, dots = 0;
             if (! noteValue (d, value, dots) || (rest && dots)) return false;
             int crossed = 99;
-            for (int p = s + 6; p < s + d; p += 6)
+            for (int p = s + k16th; p < s + d; p += k16th)
                 crossed = std::min (crossed, tripletLevel (p, regionTicks));
             return crossed == 99 || tripletLevel (s, regionTicks) <= crossed;
         }
@@ -345,12 +372,25 @@ namespace gl::notation
             int legatoFrom = -1;          // id of the note it is slurred from
             std::string legatoLabel;      // "H", "P" or "" (tap, slide, release)
             bool slideLine = false;       // a straight line from that note (legato slide)
+            bool noSlur = false;          // the slide's target is picked again: the line without a slur
             bool firstOfSource = true;    // the first written note of its phrase note
             int graceMidi = -1;           // bend: the picked pitch, written as a grace note
             double bend = 0.0;
             bool preBend = false, releaseLater = false, release = false;
             int slideIn = 0, slideOut = 0;
             int fifthsPos = 0, graceFifthsPos = 0;
+            int block = -1;               // a tuplet group written with the Tuplet box (kept exactly)
+        };
+
+        // A tuplet group written with the Tuplet box: n notes in span beats from `from`, written n in the time of m.
+        struct Block
+        {
+            double from = 0.0, span = 0.0;
+            int n = 0, m = 0;
+            bool ok = true;
+            int fromTick = 0, endTick = 0;
+            int place() const { return (endTick - fromTick) / n; }   // ticks of one tuplet note
+            int unit() const  { return (endTick - fromTick) / m; }   // its written length in ticks
         };
 
         struct VoiceChord
@@ -376,22 +416,128 @@ namespace gl::notation
         for (const auto& n : phrase.notes)
             if (n.string >= 0 && n.string < strings) source.push_back (&n);
 
+        // ---- 0. Tuplets written with the Tuplet box are kept exactly (not quantised). A group is used when it lies in one
+        // bar, every note of it sits on one of its places, no other note starts or ends inside it, and it does not
+        // overlap another group; the tick unit becomes fine enough for it. Other groups are quantised like any note.
+        const int den = phrase.beatUnit == 2 || phrase.beatUnit == 8 ? phrase.beatUnit : 4;
+        std::vector<Block> blocks;
+        std::map<const NoteEvent*, int> blockOf;
+        {
+            const double barBeats = phrase.barBeats();
+            for (auto* n : source)
+            {
+                if (n->tuplet < 2 || n->tupletSpan <= 0.0) continue;
+                int found = -1;
+                for (size_t b = 0; b < blocks.size(); ++b)
+                    if (blocks[b].n == n->tuplet && std::abs (blocks[b].span - n->tupletSpan) < 1.0e-6
+                        && std::abs (blocks[b].from - n->tupletFrom) < 1.0e-6)
+                        found = (int) b;
+                if (found < 0)
+                {
+                    Block b;
+                    b.from = n->tupletFrom;
+                    b.span = n->tupletSpan;
+                    b.n = n->tuplet;
+                    const double beatsOfMeter = b.span * den / 4.0;   // the span in beats of the time signature
+                    const int x = (int) std::lround (beatsOfMeter);
+                    b.m = tupletNormal (b.n, x);
+                    b.ok = x >= 1 && std::abs (beatsOfMeter - x) < 1.0e-6 && b.m != b.n && b.span / b.m >= 1.0 / 16.0 - 1.0e-9
+                        && std::abs (b.from * 16.0 - std::round (b.from * 16.0)) < 1.0e-6
+                        && std::floor (b.from / barBeats + 1.0e-9) == std::floor ((b.from + b.span) / barBeats - 1.0e-9);
+                    blocks.push_back (b);
+                    found = (int) blocks.size() - 1;
+                }
+                blockOf[n] = found;
+            }
+            auto onPlace = [] (const Block& b, double t)
+            {
+                const double k = (t - b.from) / (b.span / b.n);
+                return std::abs (k - std::round (k)) < 1.0e-6;
+            };
+            for (size_t bi = 0; bi < blocks.size(); ++bi)
+            {
+                auto& b = blocks[bi];
+                if (! b.ok) continue;
+                const double end = b.from + b.span;
+                for (auto* n : source)
+                {
+                    const double s = writtenStart (phrase, *n), e = n->start + n->length;
+                    for (double t : { s, e })
+                        if (t > b.from + 1.0e-6 && t < end - 1.0e-6 && ! onPlace (b, t)) b.ok = false;
+                    if (blockOf.count (n) && blockOf[n] == (int) bi && (s < b.from - 1.0e-6 || s > end - 1.0e-6)) b.ok = false;
+                }
+                for (size_t o = 0; o < bi; ++o)
+                    if (blocks[o].ok && blocks[o].from < end - 1.0e-6 && b.from < blocks[o].from + blocks[o].span - 1.0e-6) b.ok = false;
+            }
+            // The tick unit: 48 a beat, times what the groups need so that their places and written lengths are whole ticks.
+            long long ticks = 48;
+            for (const auto& b : blocks)
+                if (b.ok)
+                {
+                    const long long halves = std::llround (b.span * 2.0);
+                    for (long long d : { 2LL * b.n, 2LL * b.m })
+                        ticks = std::lcm (ticks, d / std::gcd (halves, d));
+                }
+            const double lastBeat = std::max (phrase.lengthBeats, phrase.endBeat()) + 64.0;
+            if ((double) ticks * lastBeat > 2.0e9)   // too fine for whole numbers: those tuplets are rounded instead
+            {
+                for (auto& b : blocks) b.ok = false;
+                ticks = 48;
+            }
+            setBeatTicks ((int) ticks);
+            for (auto& b : blocks)
+            {
+                b.fromTick = (int) std::llround (b.from * kBeat);
+                b.endTick = (int) std::llround ((b.from + b.span) * kBeat);
+            }
+        }
+        score.beatTicks = kBeat;
+
         // ---- 1. Quantise onto each beat's grid
-        const Meter meter (std::clamp (phrase.beatsPerBar, 1, 16), phrase.beatUnit == 2 || phrase.beatUnit == 8 ? phrase.beatUnit : 4);
+        const Meter meter (std::clamp (phrase.beatsPerBar, 1, 16), den);
         score.beatsPerBar = meter.num;
         score.beatUnit = meter.den;
         score.barTicks = meter.bar;
         Quantiser q;
         q.triplets = meter.quarterBeats();
+        for (const auto& b : blocks)
+            if (b.ok)
+            {
+                if (b.fromTick % kBeat != 0) q.straightOnly.insert (floorDiv (b.fromTick, kBeat));
+                if (b.endTick % kBeat != 0) q.straightOnly.insert (floorDiv (b.endTick, kBeat));
+            }
         {
             std::vector<std::pair<double, double>> points;
             for (auto* n : source)
             {
+                const auto bl = blockOf.find (n);
+                if (bl != blockOf.end() && blocks[(size_t) bl->second].ok)
+                {
+                    const auto& b = blocks[(size_t) bl->second];
+                    if (n->start + n->length > b.from + b.span + 1.0e-6) points.push_back ({ n->start + n->length, 0.5 });
+                    continue;   // its places are exact
+                }
                 points.push_back ({ writtenStart (phrase, *n), 1.0 });
                 points.push_back ({ n->start + n->length, 0.5 });
             }
             q.choose (points);
         }
+
+        // Inside a written tuplet every edge sits on one of its places (also edges of other notes, and where a slide or a
+        // bend release splits a note), so the group can be written.
+        auto onPlace = [&] (int t)
+        {
+            for (const auto& b : blocks)
+                if (b.ok && t > b.fromTick && t < b.endTick)
+                    return b.fromTick + (int) std::lround ((double) (t - b.fromTick) / b.place()) * b.place();
+            return t;
+        };
+        auto inBlock = [&] (double beats)
+        {
+            for (const auto& b : blocks)
+                if (b.ok && beats > b.from + 1.0e-6 && beats < b.from + b.span - 1.0e-6) return true;
+            return false;
+        };
 
         std::vector<Written> w;
         for (auto* n : source)
@@ -400,8 +546,23 @@ namespace gl::notation
             x.src = n;
             x.string = n->string;
             x.fret = n->fret;
-            x.start = std::max (0, q.tick (writtenStart (phrase, *n)));
-            x.end = std::max (q.tick (n->start + n->length), x.start + q.unitAt (x.start));
+            const auto bl = blockOf.find (n);
+            if (bl != blockOf.end() && blocks[(size_t) bl->second].ok)
+            {
+                const auto& b = blocks[(size_t) bl->second];
+                x.block = bl->second;
+                x.start = (int) std::llround (writtenStart (phrase, *n) * kBeat);
+                const double end = n->start + n->length;
+                x.end = end <= b.from + b.span + 1.0e-6 ? (int) std::llround (end * kBeat) : std::max (q.tick (end), b.endTick);
+                x.end = std::max (x.end, x.start + b.place());
+            }
+            else
+            {
+                const double s = writtenStart (phrase, *n), e = n->start + n->length;
+                x.start = std::max (0, inBlock (s) ? (int) std::llround (s * kBeat) : q.tick (s));
+                x.end = inBlock (e) ? (int) std::llround (e * kBeat) : std::max (q.tick (e), onPlace (x.start + q.unitAt (x.start)));
+                if (x.end <= x.start) x.end = x.start + q.unitAt (x.start);
+            }
             w.push_back (x);
         }
         std::stable_sort (w.begin(), w.end(), [] (const Written& a, const Written& b) { return a.start < b.start; });
@@ -436,12 +597,23 @@ namespace gl::notation
                 x.slideOut = n.slide == SlideType::SlideOutDown ? -1 : n.slide == SlideType::SlideOutUp ? 1 : 0;
                 x.id = nextId++;
 
-                auto splitAt = [&] (int mid) { return mid - x.start >= q.unitAt (x.start) && x.end - mid >= q.unitAt (mid); };
+                // A tuplet note splits on its group's places; others on their beat's grid.
+                auto unitAt = [&] (int t)
+                {
+                    return x.block >= 0 && t < blocks[(size_t) x.block].endTick ? blocks[(size_t) x.block].place() : q.unitAt (t);
+                };
+                auto tickAt = [&] (double beats)
+                {
+                    if (x.block < 0 || beats * kBeat >= blocks[(size_t) x.block].endTick) return onPlace (q.tick (beats));
+                    const auto& b = blocks[(size_t) x.block];
+                    return b.fromTick + (int) std::lround ((beats * kBeat - b.fromTick) / b.place()) * b.place();
+                };
+                auto splitAt = [&] (int mid) { return mid - x.start >= unitAt (x.start) && x.end - mid >= unitAt (mid); };
 
-                if (n.slide == SlideType::SlideTo && n.slideToFret != n.fret)
+                if (n.slide == SlideType::SlideTo && n.slideToFret != n.fret && ! slideTargetFollows (phrase, n))
                 {
                     const double from = x.start / (double) kBeat, len = (x.end - x.start) / (double) kBeat;
-                    const int mid = q.tick (from + std::clamp (n.slideStart, 0.0, 1.0) * len);
+                    const int mid = tickAt (from + std::clamp (n.slideStart, 0.0, 1.0) * len);
                     if (splitAt (mid))
                     {
                         Written b = x;
@@ -478,7 +650,7 @@ namespace gl::notation
                         }
                         if (n.bend.back().semitones < peak - 0.5)
                         {
-                            const int mid = q.tick ((x.start + x.end) / 2.0 / kBeat);
+                            const int mid = tickAt ((x.start + x.end) / 2.0 / kBeat);
                             if (up >= 1 && splitAt (mid))
                             {
                                 Written r = x;
@@ -521,6 +693,7 @@ namespace gl::notation
         }
 
         // Hammer-ons, pull-offs and taps are slurred from the note before on the same string, when it ends close by.
+        // So is the target of a slide that is its own note (with the slide line).
         {
             std::vector<int> lastOn ((size_t) strings, -1);
             for (size_t i = 0; i < w.size(); ++i)
@@ -528,6 +701,16 @@ namespace gl::notation
                 auto& x = w[i];
                 const auto t = x.src->technique;
                 const int before = lastOn[(size_t) x.string];
+                if (x.firstOfSource && x.legatoFrom < 0 && before >= 0)
+                {
+                    const auto& b = *w[(size_t) before].src;
+                    if (b.slide == SlideType::SlideTo && b.slideToFret == x.src->fret && std::abs (b.start + b.length - x.src->start) < 1.0e-3)
+                    {
+                        x.legatoFrom = before;
+                        x.slideLine = true;
+                        x.noSlur = b.slidePicked;
+                    }
+                }
                 if (x.firstOfSource && x.legatoFrom < 0 && before >= 0 && x.start - w[(size_t) before].end <= kBeat / 2
                     && (t == Technique::HammerOn || t == Technique::PullOff || t == Technique::Tap))
                 {
@@ -817,27 +1000,58 @@ namespace gl::notation
                     if (s.start > 0) inner.insert (s.start);
                     if (s.end < meter.bar) inner.insert (s.end);
                 }
+                struct Region { int start, end, tuplet, written, normal, unit; bool exact; };
+                std::vector<Region> regions;
+                {
+                    // Tuplet groups written with the Tuplet box that have notes in this voice.
+                    // (Also a group where this voice has an edge on one of its places that a straight grid has not, e.g. a
+                    // held bass note that ends there: it is written tied into the bracket.)
+                    std::set<int> mine;
+                    for (const auto& s : local)
+                        if (s.chord >= 0)
+                            for (int i : chords[v][(size_t) s.chord].notes)
+                                if (w[(size_t) i].block >= 0) mine.insert (w[(size_t) i].block);
+                    for (size_t bi = 0; bi < blocks.size(); ++bi)
+                        if (blocks[bi].ok)
+                            for (const auto& s : local)
+                                for (int t : { s.start + b0, s.end + b0 })
+                                    if (t > blocks[bi].fromTick && t < blocks[bi].endTick && t % k64th != 0) mine.insert ((int) bi);
+                    for (int bi : mine)
+                    {
+                        const auto& bk = blocks[(size_t) bi];
+                        if (bk.fromTick < b0 || bk.endTick > b1) continue;
+                        const int spanTicks = bk.endTick - bk.fromTick;
+                        regions.push_back ({ bk.fromTick - b0, bk.endTick - b0, bk.n, (int) ((long long) spanTicks * bk.n / bk.m),
+                                             bk.m, bk.unit(), true });
+                    }
+                }
+                auto inWritten = [&] (int from, int to)
+                {
+                    for (const auto& r : regions)
+                        if (r.exact && r.start < to && from < r.end) return true;
+                    return false;
+                };
+
                 const int beatsInBar = meter.quarterBeats() ? meter.bar / kBeat : 0;
                 std::vector<bool> tripletBeat ((size_t) beatsInBar, false);
                 for (int beat = 0; beat < beatsInBar; ++beat)
                 {
+                    if (inWritten (beat * kBeat, (beat + 1) * kBeat)) continue;
                     const Grid g = q.gridAt ((b0 / kBeat) + beat);
                     if (g != Triplet8 && g != Triplet16) continue;
                     for (int t : inner)
-                        if (t > beat * kBeat && t < (beat + 1) * kBeat && t % 3 != 0) tripletBeat[(size_t) beat] = true;
+                        if (t > beat * kBeat && t < (beat + 1) * kBeat && t % k32nd != 0) tripletBeat[(size_t) beat] = true;
                 }
-                struct Region { int start, end, tuplet, written; };
-                std::vector<Region> regions;
                 for (int beat = 0; beat < beatsInBar;)
                 {
                     const int h0 = beat * kBeat;
                     bool quarters = beat + 1 < beatsInBar && tripletBeat[(size_t) beat] && tripletBeat[(size_t) beat + 1]
-                                 && meter.level (h0) <= 1 && (h0 + 48 == meter.bar || meter.level (h0 + 48) <= 1);
+                                 && meter.level (h0) <= 1 && (h0 + kHalf == meter.bar || meter.level (h0 + kHalf) <= 1);
                     for (int t : inner)
-                        if (t > h0 && t < h0 + 48 && (t - h0) % 16 != 0) quarters = false;
+                        if (t > h0 && t < h0 + kHalf && (t - h0) % (kHalf / 3) != 0) quarters = false;
                     if (quarters)
                     {
-                        regions.push_back ({ h0, h0 + 48, 3, 72 });
+                        regions.push_back ({ h0, h0 + kHalf, 3, 3 * kBeat, 2, k16th, false });
                         beat += 2;
                         continue;
                     }
@@ -845,8 +1059,8 @@ namespace gl::notation
                     {
                         bool sixteenths = false;
                         for (int t : inner)
-                            if (t > h0 && t < h0 + kBeat && (t - h0) % 8 != 0) sixteenths = true;
-                        regions.push_back ({ h0, h0 + kBeat, sixteenths ? 6 : 3, 36 });
+                            if (t > h0 && t < h0 + kBeat && (t - h0) % (kBeat / 3) != 0) sixteenths = true;
+                        regions.push_back ({ h0, h0 + kBeat, sixteenths ? 6 : 3, 3 * kEighth, sixteenths ? 4 : 2, k16th, false });
                     }
                     ++beat;
                 }
@@ -870,7 +1084,7 @@ namespace gl::notation
                     const auto& seg = local[(size_t) s];
                     const bool rest = seg.chord < 0;
 
-                    struct Piece { int start, ticks, written, tuplet; };
+                    struct Piece { int start, ticks, written, tuplet, normal; };
                     std::vector<Piece> ps;
                     std::vector<int> cuts { seg.start };
                     for (const auto& r : regions)
@@ -883,19 +1097,30 @@ namespace gl::notation
                     {
                         const int a = cuts[c], e = cuts[c + 1];
                         std::vector<std::pair<int, int>> out;
-                        if (const auto* r = regionAt (a))
+                        if (const auto* r = regionAt (a); r != nullptr && r->exact)
+                        {
+                            // Written tuplet: lengths in written ticks (N in the time of M), any note value that fits.
+                            const long long nn = r->tuplet, mm = r->normal;
+                            splitSpan ((int) ((a - r->start) * nn / mm), (int) ((e - r->start) * nn / mm), r->unit,
+                                       [] (int t) { return t == 0 ? 0 : 3; },
+                                       [rest] (int, int d) { int value = 0, dots = 0; return noteValue (d, value, dots) && ! (rest && dots); },
+                                       out);
+                            for (auto [s0, d] : out)
+                                ps.push_back ({ r->start + (int) (s0 * mm / nn), (int) (d * mm / nn), d, r->tuplet, r->normal });
+                        }
+                        else if (r != nullptr)
                         {
                             const int len = r->written;
-                            splitSpan ((a - r->start) * 3 / 2, (e - r->start) * 3 / 2, 6,
+                            splitSpan ((a - r->start) * 3 / 2, (e - r->start) * 3 / 2, k16th,
                                        [len] (int t) { return tripletLevel (t, len); },
                                        [rest, len] (int s0, int d) { return fitsTriplet (s0, d, rest, len); }, out);
-                            for (auto [s0, d] : out) ps.push_back ({ r->start + s0 * 2 / 3, d * 2 / 3, d, r->tuplet });
+                            for (auto [s0, d] : out) ps.push_back ({ r->start + s0 * 2 / 3, d * 2 / 3, d, r->tuplet, r->normal });
                         }
                         else
                         {
-                            splitSpan (a, e, 3, [&meter] (int t) { return meter.level (t); },
+                            splitSpan (a, e, k64th, [&meter] (int t) { return meter.level (t); },
                                        [&meter, rest] (int s0, int d) { return fitsStraight (meter, s0, d, rest); }, out);
-                            for (auto [s0, d] : out) ps.push_back ({ s0, d, d, 0 });
+                            for (auto [s0, d] : out) ps.push_back ({ s0, d, d, 0, 0 });
                         }
                     }
 
@@ -905,7 +1130,8 @@ namespace gl::notation
                         e.start = ps[p].start;
                         e.ticks = ps[p].ticks;
                         e.tuplet = ps[p].tuplet;
-                        if (! noteValue (ps[p].written, e.value, e.dots)) { e.value = 32; e.dots = 0; }
+                        e.tupletNormal = ps[p].normal;
+                        if (! noteValue (ps[p].written, e.value, e.dots)) { e.value = 64; e.dots = 0; }
                         e.rest = rest;
                         e.hidden = rest && v == 1 && (s < firstChord || s > lastChord);
                         if (! rest)
@@ -1048,7 +1274,7 @@ namespace gl::notation
             for (auto& voice : bar.voices)
             {
                 auto& ev = voice.events;
-                const int span = meter.num == 4 && meter.den == 4 ? 48 : meter.den == 4 && meter.bar <= 72 ? meter.bar : 0;
+                const int span = meter.num == 4 && meter.den == 4 ? kHalf : meter.den == 4 && meter.bar <= 3 * kBeat ? meter.bar : 0;
                 std::map<int, int> count;
                 std::map<int, bool> plain;
                 if (span > 0)
@@ -1059,23 +1285,33 @@ namespace gl::notation
                         if (plain.count (h) == 0) plain[h] = true;
                         if (e.rest || e.value != 8 || e.dots || e.tuplet) plain[h] = false;
                     }
-                auto group = [&] (const Event& e)
+                // A tuplet is one beam group (7 in 2 beats goes across the beat).
+                std::vector<int> tupletGroup (ev.size(), -1);
+                for (size_t k = 0, id = 0, open = 0; k < ev.size(); ++k)
                 {
-                    if (span > 0 && plain[e.start / span] && count[e.start / span] == span / 12) return 1000 + e.start / span;
+                    if (ev[k].tupletStart) { open = 1; ++id; }
+                    if (open) tupletGroup[k] = (int) id;
+                    if (ev[k].tupletStop) open = 0;
+                }
+                auto group = [&] (size_t k)
+                {
+                    const auto& e = ev[k];
+                    if (tupletGroup[k] >= 0) return 2000000000 - tupletGroup[k];
+                    if (span > 0 && plain[e.start / span] && count[e.start / span] == span / kEighth) return 1000 + e.start / span;
                     return meter.beatStart (e.start);
                 };
-                auto beams = [] (const Event& e) { return e.value == 8 ? 1 : e.value == 16 ? 2 : e.value == 32 ? 3 : 0; };
+                auto beams = [] (const Event& e) { return e.value == 8 ? 1 : e.value == 16 ? 2 : e.value == 32 ? 3 : e.value == 64 ? 4 : 0; };
 
                 for (size_t i = 0; i < ev.size();)
                 {
                     if (ev[i].rest || beams (ev[i]) == 0) { ++i; continue; }
                     size_t j = i + 1;
-                    while (j < ev.size() && ! ev[j].rest && beams (ev[j]) > 0 && group (ev[j]) == group (ev[i])) ++j;
+                    while (j < ev.size() && ! ev[j].rest && beams (ev[j]) > 0 && group (j) == group (i)) ++j;
                     if (j - i >= 2)
                         for (size_t m = i; m < j; ++m)
                         {
                             ev[m].beam[0] = m == i ? Event::Begin : m + 1 == j ? Event::End : Event::Continue;
-                            for (int l = 2; l <= 3; ++l)
+                            for (int l = 2; l <= 4; ++l)
                             {
                                 auto& b = ev[m].beam[l - 1];
                                 if (beams (ev[m]) < l) continue;
@@ -1125,12 +1361,13 @@ namespace gl::notation
                 const int from = w[i].legatoFrom;
                 if (from < 0 || w[(size_t) from].voice != w[i].voice || next[(size_t) from] >= 0) continue;
                 if (! pieces[(size_t) from].first.valid() || ! pieces[i].first.valid()) continue;
+                if (w[i].slideLine)
+                    score.spans.push_back ({ Span::SlideLine, pieces[(size_t) from].second, pieces[i].first, "" });
+                if (w[i].noSlur) continue;   // picked again: no slur
                 next[(size_t) from] = (int) i;
                 prev[i] = from;
                 if (! w[i].legatoLabel.empty())
                     score.spans.push_back ({ Span::Legato, pieces[(size_t) from].first, pieces[i].first, w[i].legatoLabel });
-                if (w[i].slideLine)
-                    score.spans.push_back ({ Span::SlideLine, pieces[(size_t) from].second, pieces[i].first, "" });
             }
             for (size_t i = 0; i < w.size(); ++i)
                 if (prev[i] < 0 && next[i] >= 0)

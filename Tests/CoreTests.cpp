@@ -43,8 +43,8 @@ namespace
         check (a == b, what);
     }
 
-    // Every voice of every staff in each measure lasts exactly one bar (96 divisions in 4/4); grace notes take no time.
-    bool musicXmlBarsAreFull (const std::string& xml, int measuresExpected, int barTicks = 96)
+    // Every voice of every staff in each measure lasts exactly one bar (4 * kBeat divisions in 4/4); grace notes take no time.
+    bool musicXmlBarsAreFull (const std::string& xml, int measuresExpected, int barTicks = 4 * gl::notation::kBeat)
     {
         int measures = 0;
         bool ok = true;
@@ -444,7 +444,7 @@ static void testNotation()
             return notate (p, g);
         };
         const auto waltz = meter (3, 4, { note (1, 1, 0, 1), note (1, 3, 1, 2) });
-        check (waltz.barTicks == 72 && rhythm (waltz.bars[0].voices[0]) == "4 2", "notation: 3/4 quarter + half");
+        check (waltz.barTicks == 3 * kBeat && rhythm (waltz.bars[0].voices[0]) == "4 2", "notation: 3/4 quarter + half");
         checkEq (rhythm (meter (3, 4, { note (1, 1, 0, 1) }).bars[0].voices[0]), std::string ("4 r4 r4"), "notation: 3/4 rests by the beat");
         std::vector<NoteEvent> six;
         for (int i = 0; i < 6; ++i) six.push_back (note (1, i, i * 0.5, 0.5));
@@ -452,7 +452,7 @@ static void testNotation()
         const auto& ev = sixScore.bars[0].voices[0].events;
         check (ev[0].beam[0] == Event::Begin && ev[5].beam[0] == Event::End, "notation: six plain 8ths of 3/4 under one beam");
         const auto jig = meter (6, 8, { note (1, 1, 0, 1.5), note (1, 3, 1.5, 0.5), note (1, 5, 2, 0.5), note (1, 3, 2.5, 0.5) });
-        check (jig.barTicks == 72 && rhythm (jig.bars[0].voices[0]) == "4. 8 8 8"
+        check (jig.barTicks == 3 * kBeat && rhythm (jig.bars[0].voices[0]) == "4. 8 8 8"
                && jig.bars[0].voices[0].events[1].beam[0] == Event::Begin, "notation: 6/8 dotted quarter + three beamed 8ths");
         checkEq (rhythm (meter (6, 8, { note (1, 1, 0, 0.5) }).bars[0].voices[0]), std::string ("8 r8 r8 r4."), "notation: 6/8 rests (dotted for a whole beat)");
         checkEq (rhythm (meter (7, 8, { note (1, 1, 0, 3.5) }).bars[0].voices[0]), std::string ("4~ 4~ 4."), "notation: 7/8 shows 2 + 2 + 3");
@@ -486,6 +486,34 @@ static void testNotation()
                && back.notes[4].pick == 1, "phrase: time signature, keys and pick strokes are saved");
         check (phraseFromText ("L 16 0\nN 1 3 0 1 100 0 0 0 0.5 3 0 0.4 5.5 0.3 0 -1 0\n").notes.size() == 1,
                "phrase: an older phrase (no pick) still loads");
+        Phrase si;
+        auto in = note (1, 5, 0, 1);
+        in.slide = SlideType::SlideInBelow;
+        in.slideInLength = 0.6;
+        si.notes.push_back (in);
+        check (std::abs (phraseFromText (phraseToText (si)).notes[0].slideInLength - 0.6) < 1e-9, "phrase: a slow slide in is saved");
+    }
+
+    // A slide whose target is its own note (Slide up / down, recorded slides): the target is written once.
+    {
+        Phrase p;
+        p.lengthBeats = 4;
+        auto a = note (3, 10, 0, 1);
+        a.slide = SlideType::SlideTo;
+        a.slideToFret = 12;
+        a.slideStart = 0.25;
+        p.notes.push_back (a);
+        p.notes.push_back (note (3, 12, 1, 1));
+        p.sort();
+        check (slideTargetFollows (p, p.notes[0]) && ! slideTargetFollows (p, p.notes[1]), "slide: the target note is found");
+        checkEq (noteTabText (p.notes[0], true) + " " + noteTabText (p.notes[1]), std::string ("10/ 12"), "slide: tab shows 10/ then 12");
+        const auto s = notate (p, g);
+        checkEq (rhythm (s.bars[0].voices[0]), std::string ("4 4 r2"), "slide: two written notes, the target not doubled");
+        int slides = 0, slurs = 0;
+        for (const auto& sp : s.spans) { slides += sp.kind == Span::SlideLine; slurs += sp.kind == Span::Slur; }
+        check (slides == 1 && slurs == 1, "slide: one slide line and one slur to the target note");
+        p.notes[1].start = 2.0;   // not right after it: the slide keeps its own target note
+        check (! slideTargetFollows (p, p.notes[0]), "slide: a later note on that fret is not the target");
     }
 
     // Chord names in 3/4 stay inside their bars.
@@ -531,16 +559,16 @@ static void testNotation()
             p.beatsPerBar = meter[0];
             p.beatUnit = meter[1];
             p.lengthBeats = p.barBeats() * (1 + (int) (u (rng) * 4));
-            const double steps[] = { 0.25, 0.5, 1.0 / 3.0, 1.0, 2.0, 1.0 / 6.0, 0.125, 0.75 };
+            const double steps[] = { 0.25, 0.5, 1.0 / 3.0, 1.0, 2.0, 1.0 / 6.0, 0.125, 0.75, 0.0625 };
             double t = 0.0;
             for (int i = 0, count = (int) (u (rng) * 30); i < count; ++i)
             {
-                t += u (rng) < 0.2 ? 0.0 : steps[(size_t) (u (rng) * 8)];
+                t += u (rng) < 0.2 ? 0.0 : steps[(size_t) (u (rng) * 9)];
                 NoteEvent n;
                 n.string = (int) (u (rng) * strings);
                 n.fret = (int) (u (rng) * 25);
                 n.start = std::max (0.0, t + (round % 2 ? (u (rng) - 0.5) * 0.08 : 0.0));
-                n.length = round % 2 ? 0.05 + u (rng) * 2.5 : steps[(size_t) (u (rng) * 8)] * (1 + (int) (u (rng) * 3));
+                n.length = round % 2 ? 0.05 + u (rng) * 2.5 : steps[(size_t) (u (rng) * 9)] * (1 + (int) (u (rng) * 3));
                 n.technique = (Technique) (int) (u (rng) * (int) Technique::NumTechniques);
                 if (u (rng) < 0.15) n.bend = makeBend ((BendPreset) (1 + (int) (u (rng) * 6)), 0.5 + (int) (u (rng) * 4) * 0.5);
                 if (u (rng) < 0.15) { n.slide = (SlideType) (1 + (int) (u (rng) * 5)); n.slideToFret = (int) (u (rng) * 25); }
@@ -548,6 +576,25 @@ static void testNotation()
                 n.letRing = u (rng) < 0.1;
                 if (u (rng) < 0.2) n.group = (int) (u (rng) * 5);
                 p.notes.push_back (n);
+            }
+            // Now and then a tuplet written with the Tuplet box: N notes (some left out) in x beats of the time signature.
+            if (round % 3 == 0)
+            {
+                static const int counts[] = { 3, 5, 6, 7, 11, 13, 2, 4 };
+                const int count = counts[(size_t) (u (rng) * 8)], x = 1 + (int) (u (rng) * 3);
+                NoteEvent t;
+                t.tuplet = count;
+                t.tupletSpan = x * 4.0 / p.beatUnit;
+                t.tupletFrom = std::floor (u (rng) * p.lengthBeats * 4.0) / 4.0;
+                t.string = (int) (u (rng) * strings);
+                for (int k = 0; k < count; ++k)
+                    if (u (rng) < 0.8)
+                    {
+                        t.start = t.tupletFrom + k * t.tupletSpan / count;
+                        t.length = t.tupletSpan / count * (u (rng) < 0.8 ? 1 : 2);
+                        t.fret = (int) (u (rng) * 25);
+                        p.notes.push_back (t);
+                    }
             }
             p.sort();
             const auto s = notate (p, inst);
@@ -557,9 +604,9 @@ static void testNotation()
                     int at = 0, beam = 0, tuplet = 0;
                     for (const auto& e : voice.events)
                     {
-                        int ticks = 96 / e.value, add = ticks;
+                        int ticks = 4 * kBeat / e.value, add = ticks;
                         for (int d = 0; d < e.dots; ++d) ticks += (add /= 2);
-                        if (e.tuplet) ticks = ticks * 2 / 3;
+                        if (e.tuplet) ticks = (int) ((long long) ticks * e.tupletNormal / e.tuplet);
                         if (e.start != at || e.ticks != ticks || e.rest != e.notes.empty()) ++bad;
                         at += e.ticks;
                         if (e.beam[0] == Event::Begin) { bad += beam; beam = 1; }
@@ -577,6 +624,112 @@ static void testNotation()
             }
         }
         checkEq (bad, 0, "notation: random phrases are always written correctly");
+    }
+
+    // Tuplets written with the Tuplet box: N notes in x beats, any N and x.
+    {
+        auto group = [&] (int count, double span, double from, int string, double barBeats, int beatsPerBar, int unit)
+        {
+            Phrase p;
+            p.beatsPerBar = beatsPerBar;
+            p.beatUnit = unit;
+            p.lengthBeats = barBeats;
+            for (int k = 0; k < count; ++k)
+            {
+                auto n = note (string, 5 + k % 7, from + k * span / count, span / count);
+                n.tuplet = count;
+                n.tupletSpan = span;
+                n.tupletFrom = from;
+                p.notes.push_back (n);
+            }
+            p.sort();
+            return p;
+        };
+        auto tupletRun = [] (const Voice& v, int count, int normal)
+        {
+            int inside = 0, starts = 0;
+            for (const auto& e : v.events)
+            {
+                if (e.tuplet == count && e.tupletNormal == normal) ++inside;
+                starts += e.tupletStart;
+            }
+            return std::pair { inside, starts };
+        };
+
+        const auto seven = group (7, 2.0, 0.0, 1, 4.0, 4, 4);
+        const auto s7 = notate (seven, g);
+        checkEq (rhythm (s7.bars[0].voices[0]), std::string ("8/7 8/7 8/7 8/7 8/7 8/7 8/7 r2"), "tuplet: 7 in 2 beats = seven 8ths");
+        check (tupletRun (s7.bars[0].voices[0], 7, 4) == std::pair { 7, 1 }, "tuplet: 7 in the time of 4, one bracket");
+        const auto& e7 = s7.bars[0].voices[0].events;
+        check (e7[0].beam[0] == Event::Begin && e7[6].beam[0] == Event::End, "tuplet: 7 in 2 beats is one beam group across the beat");
+        const auto x7 = phraseToMusicXml (seven, g, TabExportInfo {});
+        check (musicXmlBarsAreFull (x7, 1) && x7.find ("<actual-notes>7</actual-notes><normal-notes>4</normal-notes>") != std::string::npos,
+               "musicxml: 7:4 and full bars");
+        const auto t7 = phraseToTextTab (seven, g, TabExportInfo {});
+        check (t7.find ("|5--6--7--8--9--10--11-") != std::string::npos, "text tab: each of the 7 has its own column");
+
+        const auto five = group (5, 3.0, 0.0, 1, 4.0, 4, 4);
+        const auto s5 = notate (five, g);
+        checkEq (rhythm (s5.bars[0].voices[0]), std::string ("4/5 4/5 4/5 4/5 4/5 r4"), "tuplet: 5 in 3 beats = five quarters");
+        check (tupletRun (s5.bars[0].voices[0], 5, 3).first == 5, "tuplet: 5 in the time of 3");
+
+        const auto thirteen = group (13, 1.0, 1.0, 2, 4.0, 4, 4);
+        const auto s13 = notate (thirteen, g);
+        check (tupletRun (s13.bars[0].voices[0], 13, 8).first == 13 && rhythm (s13.bars[0].voices[0]).rfind ("r4 32/13", 0) == 0,
+               "tuplet: 13 in 1 beat = 32nds in the time of 8");
+
+        const auto quad = group (4, 1.5, 0.0, 1, 3.0, 6, 8);   // 6/8: four in a dotted quarter (three 8ths)
+        const auto sq = notate (quad, g);
+        checkEq (rhythm (sq.bars[0].voices[0]), std::string ("8/4 8/4 8/4 8/4 r4."), "tuplet: 4 in 3 eighths (6/8)");
+        check (tupletRun (sq.bars[0].voices[0], 4, 3).first == 4 && musicXmlBarsAreFull (phraseToMusicXml (quad, g, TabExportInfo {}), 1, sq.barTicks),
+               "tuplet: 4:3 in 6/8, full bars");
+
+        // Across the bar line it cannot be written as one group: the notes are rounded, and the bars stay whole.
+        auto across = group (5, 2.0, 3.0, 1, 8.0, 4, 4);
+        const auto sa = notate (across, g);
+        int bad = 0;
+        for (const auto& bar : sa.bars)
+            for (const auto& voice : bar.voices)
+            {
+                int at = 0;
+                for (const auto& e : voice.events) { if (e.start != at) ++bad; at += e.ticks; }
+                if (at != sa.barTicks) ++bad;
+            }
+        checkEq (bad, 0, "tuplet: a group across the bar line falls back to rounding, bars stay full");
+
+        const auto back = phraseFromText (phraseToText (seven));
+        check (back.notes[3].tuplet == 7 && std::abs (back.notes[3].tupletSpan - 2.0) < 1e-9 && std::abs (back.notes[3].start - 6.0 / 7.0) < 1e-9,
+               "phrase: tuplets are saved");
+        const auto pdf = phraseToSheetMusicPdf (five, g, TabExportInfo {}, true);
+        check (pdf.find ("(5:3)") != std::string::npos || pdf.find ("5:3") != std::string::npos, "sheet music: the 5:3 bracket number");
+    }
+
+    // 64ths and 32nds written with the Step box: exact rhythm, four beams, and every export keeps every note.
+    {
+        Phrase p;
+        p.lengthBeats = 4;
+        for (int i = 0; i < 4; ++i) p.notes.push_back (note (1, 5 + i, i * 0.0625, 0.0625));      // four 64ths
+        for (int i = 0; i < 2; ++i) p.notes.push_back (note (1, 9 + i, 0.25 + i * 0.125, 0.125));   // two 32nds
+        p.notes.push_back (note (1, 12, 0.5, 0.5));
+        p.sort();
+        const auto s = notate (p, g);
+        checkEq (rhythm (s.bars[0].voices[0]), std::string ("64 64 64 64 32 32 8 r4 r2"), "notation: 64ths and 32nds written exactly");
+        const auto& ev = s.bars[0].voices[0].events;
+        check (ev[0].beam[3] == Event::Begin && ev[3].beam[3] == Event::End && ev[4].beam[3] == Event::None,
+               "notation: 64ths get a fourth beam");
+        const auto xml = phraseToMusicXml (p, g, TabExportInfo {});
+        check (xml.find ("<type>64th</type>") != std::string::npos && musicXmlBarsAreFull (xml, 1), "musicxml: 64th notes, full bar");
+        const auto text = phraseToTextTab (p, g, TabExportInfo {});
+        check (text.find ("|5-6-7-8-9-") != std::string::npos && text.find ("10") != std::string::npos && text.find ("12") != std::string::npos,
+               "text tab: every 64th and 32nd note has its own column");
+        const auto gp = phraseToGuitarPro3 (p, g, TabExportInfo {});
+        check (gp.size() > 100, "gp3: written with 64ths");
+        const auto pdf = phraseToSheetMusicPdf (p, g, TabExportInfo {}, true);
+        check (pdf.find ("%%EOF") != std::string::npos && pdf.find ("nan") == std::string::npos, "sheet music: 64ths drawn");
+        Phrase late;
+        late.lengthBeats = 2052;
+        late.notes.push_back (note (1, 5, 2048.0625, 0.0625));
+        check (std::abs (phraseFromText (phraseToText (late)).notes[0].start - 2048.0625) < 1e-6, "phrase: a 64th late in a long phrase is saved exactly");
     }
 }
 
@@ -1463,6 +1616,135 @@ static void testMidi()
         if ((e.data[0] & 0xF0) == 0x90 && e.data[1] == 59 + 17) hammerOn = e.beat;
     }
     check (hammerOn >= 0 && bentOff > hammerOn, "legato overlap: next note-on before previous note-off");
+
+    // A slide into its own target note: one pick, the pitch glides there and stays (re-picked only when asked).
+    {
+        Phrase sl;
+        sl.lengthBeats = 4;
+        NoteEvent a;
+        a.string = 2; a.fret = 10; a.start = 0; a.length = 1;
+        a.slide = SlideType::SlideTo; a.slideToFret = 12; a.slideStart = 0.5;
+        sl.add (a);
+        NoteEvent b;
+        b.string = 2; b.fret = 12; b.start = 1; b.length = 1;
+        sl.add (b);
+        auto ons = [&]
+        {
+            int on = 0;
+            bool reached = false;
+            double off = -1.0;
+            for (auto& e : renderPhrase (sl, g, s, 120))
+            {
+                const int status = e.data[0] & 0xF0;
+                if (status == 0x90) ++on;
+                if (status == 0x80) off = e.beat;
+                if (status == 0xE0 && (e.data[1] | (e.data[2] << 7)) == pitchBendValue (2.0, s.bendRange)) reached = true;
+            }
+            return std::tuple { on, off, reached };
+        };
+        const auto [on1, off1, reached1] = ons();
+        check (on1 == 1 && off1 >= 2.0 - 1e-9, "slide into its target: one note-on, it rings to the target's end");
+        check (reached1, "slide into its target: the pitch reaches the target fret");
+        sl.notes[0].slidePicked = true;
+        const auto [on2, off2, reached2] = ons();
+        checkEq (on2, 2, "slide with a re-picked target: two note-ons");
+        {
+            // The re-picked note sounds at its own fret: the bend is back at the middle after its note-on.
+            int lastBend = 8192;
+            for (const auto& e : renderPhrase (sl, g, s, 120.0))
+                if ((e.data[0] & 0xF0) == 0xE0 && e.beat <= 1.5) lastBend = e.data[1] | (e.data[2] << 7);
+            checkEq (lastBend, 8192, "slide with a re-picked target: the new note is not left bent");
+        }
+        Phrase back = phraseFromText (phraseToText (sl));
+        check (back.notes[0].slidePicked && ! back.notes[1].slidePicked, "slide: re-pick is saved");
+    }
+
+    // A strummed chord: written on one spot, heard strummed.
+    {
+        Phrase cp;
+        cp.lengthBeats = 4;
+        Voicing am { { 0, 1, 2, 2, 0, kMuted } };
+        cp.addChord (am, 1.0, 2.0, 90, true, 20.0, 120.0);
+        check (std::all_of (cp.notes.begin(), cp.notes.end(), [] (const NoteEvent& n) { return n.start == 1.0 && n.length == 2.0; }),
+               "chord: every note written on the chord's spot, same length");
+        std::vector<double> ons, offs;
+        for (const auto& e : renderPhrase (cp, g, s, 120.0))
+        {
+            if ((e.data[0] & 0xF0) == 0x90) ons.push_back (e.beat);
+            if ((e.data[0] & 0xF0) == 0x80) offs.push_back (e.beat);
+        }
+        std::sort (ons.begin(), ons.end());
+        check (ons.size() == 5 && ons.front() == 1.0 && ons.back() > 1.03 && ons.back() < 1.05,
+               "chord: heard strummed (20 ms over the 5 strings)");
+        check (std::all_of (offs.begin(), offs.end(), [] (double b) { return std::abs (b - 3.0) < 1e-9; }), "chord: every note ends together");
+        const auto back = phraseFromText (phraseToText (cp));
+        check (back.notes.size() == 5 && back.notes.back().strumDelay > 0.0 && back.notes.back().start == 1.0, "chord: strum delay saved");
+        // Saved before strum delays: the notes were written apart. They come back on one spot.
+        const auto old = phraseFromText ("L 4 1\nN 4 0 1 2 90 0 0 0 0.5 3 0 0.4 5.5 0.3 0 0 0\nN 3 2 1.02 1.98 88 0 0 0 0.5 3 0 0.4 5.5 0.3 0 0 0\n");
+        check (old.notes.size() == 2 && old.notes[0].start == 1.0 && old.notes[1].start == 1.0
+               && std::abs (old.notes[1].strumDelay - 0.02) < 1e-9 && std::abs (old.notes[1].length - 2.0) < 1e-9,
+               "chord: an older strummed chord is put back on one spot");
+    }
+
+    // Vibrato up / around / down, tremolo picking, chained bends.
+    {
+        Phrase vp;
+        vp.lengthBeats = 4;
+        NoteEvent v;
+        v.string = 1; v.fret = 7; v.start = 0; v.length = 2;
+        v.vibrato = true; v.vibratoDepth = 2.0; v.vibratoDelay = 0.0;
+        vp.add (v);
+        auto bendRange = [&] (int shape)
+        {
+            vp.notes[0].vibratoShape = shape;
+            int lo = 8192, hi = 8192;
+            for (const auto& e : renderPhrase (vp, g, s, 120.0))
+                if ((e.data[0] & 0xF0) == 0xE0) { const int b = e.data[1] | (e.data[2] << 7); lo = std::min (lo, b); hi = std::max (hi, b); }
+            return std::pair { lo, hi };
+        };
+        const int whole = pitchBendValue (2.0, s.bendRange) - 8192;
+        const auto up = bendRange (0), around = bendRange (1), down = bendRange (2);
+        check (up.first >= 8192 && up.second > 8192 + whole * 0.9, "vibrato up: only above the note, a whole step wide");
+        check (down.second <= 8192 && down.first < 8192 - whole * 0.9, "vibrato down: only below the note");
+        check (around.first < 8192 - whole * 0.4 && around.second > 8192 + whole * 0.4 && around.second < 8192 + whole * 0.6,
+               "vibrato around: half the width each way");
+        for (int shape : { 0, 1, 2 })
+            for (double hz : { 5.3, 4.7, 7.1 })
+            {
+                // Any speed: it ends on the note's own pitch (whole waves fit the note).
+                vp.notes[0].vibratoShape = shape;
+                vp.notes[0].vibratoRateHz = hz;
+                int lastBend = 8192;
+                for (const auto& e : renderPhrase (vp, g, s, 120.0))
+                    if ((e.data[0] & 0xF0) == 0xE0 && e.beat < 2.0 - 1e-9) lastBend = e.data[1] | (e.data[2] << 7);
+                check (std::abs (lastBend - 8192) < 60, "vibrato ends on the note's own pitch");
+            }
+        vp.notes[0].vibratoRateHz = 5.5;
+
+        vp.notes[0].vibrato = false;
+        vp.notes[0].tremolo = 4;
+        int ons = 0;
+        for (const auto& e : renderPhrase (vp, g, s, 120.0)) ons += (e.data[0] & 0xF0) == 0x90;
+        checkEq (ons, 8, "tremolo 1/16 on a half note: 8 picks");
+        check (phraseToMusicXml (vp, g, TabExportInfo {}).find ("<tremolo type=\"single\">2</tremolo>") != std::string::npos,
+               "musicxml: tremolo 16ths on a half note = 2 slashes");
+
+        vp.notes[0].vibratoShape = 2; vp.notes[0].vibratoPerBeat = 4.0;
+        const auto back = phraseFromText (phraseToText (vp));
+        check (back.notes[0].tremolo == 4 && back.notes[0].vibratoShape == 2 && back.notes[0].vibratoPerBeat == 4.0, "phrase: tremolo and vibrato kind saved");
+        const auto old = phraseFromText ("L 4 0\nN 1 7 0 1 100 0 0 0 0.5 3 1 0.4 5.5 0.3 0 -1 0\n");
+        check (old.notes.size() == 1 && old.notes[0].vibratoShape == 1 && std::abs (old.notes[0].vibratoDepth - 0.8) < 1e-9,
+               "phrase: an older vibrato (0.4 each way) loads as 0.8 wide, around the note");
+
+        NoteEvent chain = v;
+        chain.vibrato = false;
+        chain.bend = { { 0.0, 0.0 }, { 0.1, 2.0 }, { 0.3, 2.0 }, { 0.4, 1.0 }, { 0.6, 1.0 }, { 0.7, 1.5 }, { 1.0, 1.5 } };
+        checkEq (noteTabText (chain), std::string ("7b2r1b1.5"), "tab: a chain of bend moves shows every move");
+        chain.bend = makeBend (BendPreset::BendAndRelease, 2.0);
+        checkEq (noteTabText (chain), std::string ("7b2r"), "tab: bend and release stays b2r");
+        chain.bend = { { 0.0, 2.0 }, { 0.2, 0.0 }, { 0.5, 0.0 }, { 0.7, 2.0 }, { 1.0, 2.0 } };
+        checkEq (noteTabText (chain), std::string ("7pb2rb2"), "tab: pre-bend, release, bend again");
+    }
 
     auto setup = setupMessages (s, 6);
     check (setup.size() >= 6 * 7, "setup has RPN for every string");
@@ -2704,7 +2986,7 @@ static void testRecorder()
         if (! n.empty())
         {
             check (std::abs (n[0].vibratoRateHz - 5.5) < 1.0, "vibrato speed about 5.5 Hz");
-            check (n[0].vibratoDepth > 0.2 && n[0].vibratoDepth < 0.6, "vibrato depth about 0.4");
+            check (n[0].vibratoDepth > 0.4 && n[0].vibratoDepth < 1.2 && n[0].vibratoShape == 1, "vibrato width about 0.8, around the note");
             check (n[0].bend.empty(), "vibrato is not saved as a bend");
         }
     }

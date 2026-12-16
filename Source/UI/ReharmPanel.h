@@ -199,6 +199,7 @@ namespace gl
         bool& selectedInResult = proc.work.reharmSelectedInResult;
         int&  selectedIndex = proc.work.reharmSelected;
         Voicing& shownVoicing = proc.work.reharmShown;
+        int& shownRoot = proc.work.reharmShownRoot;
         unsigned& seed = proc.work.reharmSeed;
         std::vector<TimedChord>& ideas = proc.work.reharmIdeas;           // the chord ideas shown (empty = not asked)
         unsigned& ideaRound = proc.work.reharmIdeaRound;                   // 0 = the best ones; Shuffle counts up

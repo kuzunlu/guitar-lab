@@ -9,12 +9,13 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <numeric>
 #include <sstream>
 #include <vector>
 
 namespace gl
 {
-    std::string noteTabText (const NoteEvent& n)
+    std::string noteTabText (const NoteEvent& n, bool targetFollows)
     {
         std::string s;
         switch (n.technique)
@@ -39,14 +40,45 @@ namespace gl
             for (auto& b : n.bend) peak = std::max (peak, b.semitones);
             const double shown = std::max (0.5, std::round (peak * 2.0) / 2.0);
             const bool release = n.bend.back().semitones < peak - 0.5;
-            char amount[16];
-            std::snprintf (amount, sizeof amount, shown == std::floor (shown) ? "%.0f" : "%.1f", shown);
-            s += (n.bend.front().semitones > 0.3 ? "pb" : "b") + std::string (amount) + (release ? "r" : "");
+            auto amountText = [] (double v)
+            {
+                char amount[16];
+                std::snprintf (amount, sizeof amount, v == std::floor (v) ? "%.0f" : "%.1f", v);
+                return std::string (amount);
+            };
+            // A chain of moves (picked once): every turn of the curve, "b2r1b1.5" = up to 2, back to 1, up to 1.5.
+            auto halfSteps = [] (double v) { return std::round (v * 2.0) / 2.0; };
+            const double first = n.bend.front().semitones;
+            std::vector<double> turns;
+            double extreme = first;
+            int dir = 0;
+            for (const auto& b : n.bend)
+            {
+                const double v = b.semitones;
+                if (dir == 0) { if (std::abs (v - first) > 0.4) { dir = v > first ? 1 : -1; extreme = v; } }
+                else if ((v - extreme) * dir > 0.0) extreme = v;
+                else if ((extreme - v) * dir > 0.4) { turns.push_back (extreme); dir = -dir; extreme = v; }
+            }
+            if (dir != 0) turns.push_back (extreme);
+            if (turns.size() >= 2)
+            {
+                double before = halfSteps (first);
+                if (before > 0.3) s += "pb" + amountText (before);
+                for (double t : turns)
+                {
+                    const double v = halfSteps (t);
+                    if (std::abs (v - before) < 0.25) continue;
+                    s += v > before ? "b" + amountText (v) : "r" + (v <= 0.0 ? std::string() : amountText (v));
+                    before = v;
+                }
+            }
+            else
+                s += (first > 0.3 ? "pb" : "b") + amountText (shown) + (release ? "r" : "");
         }
 
         switch (n.slide)
         {
-            case SlideType::SlideTo:      s += (n.slideToFret >= n.fret ? "/" : "\\") + std::to_string (n.slideToFret); break;
+            case SlideType::SlideTo:      s += (n.slideToFret >= n.fret ? "/" : "\\") + (targetFollows ? std::string() : std::to_string (n.slideToFret)); break;
             case SlideType::SlideInBelow: s = "/" + s; break;
             case SlideType::SlideInAbove: s = "\\" + s; break;
             case SlideType::SlideOutDown: s += "\\"; break;
@@ -73,17 +105,24 @@ namespace gl
             return start;
         }
 
-        // Slots per beat: 16ths, or 12 when a note really sits on a triplet (and not on a 16th).
+        // Slots per beat (see below).
         int slotsPerBeat (const Phrase& p)
         {
+            // 16ths, or 32nds / 64ths when notes sit exactly there (written with those Steps), times 3 for triplets.
+            // Played timing that fits nothing exactly is rounded to 16ths.
+            int straight = 4;
+            bool triplets = false;
+            auto off = [] (double b, int perBeat) { return std::abs (b * perBeat - std::round (b * perBeat)) / perBeat; };
             for (const auto& n : p.notes)
             {
+                if (n.tuplet >= 2) continue;   // written tuplets get columns of their own
                 const double b = writtenStart (p, n);
-                const double off16 = std::abs (b * 4.0 - std::round (b * 4.0)) / 4.0;
-                const double offTriplet = std::abs (b * 3.0 - std::round (b * 3.0)) / 3.0;
-                if (offTriplet < 0.01 && off16 > 0.04) return 12;
+                if (off (b, 4) < 1.0e-3) continue;
+                if (off (b, 8) < 1.0e-3)       straight = std::max (straight, 8);
+                else if (off (b, 16) < 1.0e-3) straight = 16;
+                else if (off (b, 3) < 0.01 && off (b, 4) > 0.04) triplets = true;
             }
-            return 4;
+            return triplets ? std::lcm (straight, 12) : straight;
         }
 
         std::vector<std::string> stringNames (const Instrument& inst, bool flats)
@@ -106,30 +145,60 @@ namespace gl
             return t;
         }
 
-        // [bar][slot][string] -> text
+        // [bar][column][string] -> text. Each bar has its own columns: the grid (16ths, 32nds, 64ths or triplets), plus
+        // the exact places of tuplets written with the Tuplet box (7 in 2 beats ...).
         struct Grid
         {
-            int perBeat = 4, perBar = 16, bars = 1, strings = 6;
+            int perBeat = 4, gridPerBar = 16, bars = 1, strings = 6;
+            std::vector<std::vector<double>> times;   // [bar][column] beats from the bar start
             std::vector<std::vector<std::vector<std::string>>> cells;
+            int columns (int bar) const { return (int) times[(size_t) bar].size(); }
         };
 
         Grid buildGrid (const Phrase& p, const Instrument& inst)
         {
             Grid g;
+            const double barBeats = p.barBeats();
             g.perBeat = slotsPerBeat (p);
-            g.perBar = (int) std::lround (g.perBeat * p.barBeats());
+            g.gridPerBar = (int) std::lround (g.perBeat * barBeats);
             g.strings = inst.numStrings();
-            g.bars = std::max (1, (int) std::ceil (std::max (p.lengthBeats, p.endBeat()) / p.barBeats() - 1e-9));
-            g.cells.assign ((size_t) g.bars, std::vector<std::vector<std::string>> ((size_t) g.perBar,
-                                                                                      std::vector<std::string> ((size_t) g.strings)));
+            g.bars = std::max (1, (int) std::ceil (std::max (p.lengthBeats, p.endBeat()) / barBeats - 1e-9));
+            g.times.assign ((size_t) g.bars, {});
+            for (auto& t : g.times)
+                for (int k = 0; k < g.gridPerBar; ++k) t.push_back ((double) k / g.perBeat);
+
+            // Where a note goes: a bar and a time in it (written tuplets exactly, everything else on the grid).
+            auto placeOf = [&] (const NoteEvent& n)
+            {
+                const double s = writtenStart (p, n);
+                int bar = (int) std::floor (s / barBeats + 1e-9);
+                double rel = s - bar * barBeats;
+                if (n.tuplet < 2) rel = std::round (rel * g.perBeat) / g.perBeat;
+                if (rel >= barBeats - 1e-9) { ++bar; rel = 0.0; }
+                return std::pair { bar, rel };
+            };
+            for (const auto& n : p.notes)
+                if (n.tuplet >= 2)
+                    if (const auto [bar, rel] = placeOf (n); bar >= 0 && bar < g.bars) g.times[(size_t) bar].push_back (rel);
+            for (auto& t : g.times)
+            {
+                std::sort (t.begin(), t.end());
+                t.erase (std::unique (t.begin(), t.end(), [] (double a, double b) { return std::abs (a - b) < 1e-6; }), t.end());
+            }
+
+            g.cells.resize ((size_t) g.bars);
+            for (int b = 0; b < g.bars; ++b)
+                g.cells[(size_t) b].assign ((size_t) g.columns (b), std::vector<std::string> ((size_t) g.strings));
             for (const auto& n : p.notes)
             {
                 if (n.string < 0 || n.string >= g.strings) continue;
-                const int slot = (int) std::lround (writtenStart (p, n) * g.perBeat);
-                const int bar = slot / g.perBar;
+                const auto [bar, rel] = placeOf (n);
                 if (bar < 0 || bar >= g.bars) continue;
-                auto& cell = g.cells[(size_t) bar][(size_t) (slot % g.perBar)][(size_t) n.string];
-                if (cell.empty()) cell = noteTabText (n);
+                const auto& t = g.times[(size_t) bar];
+                const auto it = std::lower_bound (t.begin(), t.end(), rel - 1e-6);
+                if (it == t.end() || std::abs (*it - rel) > 1e-6) continue;
+                auto& cell = g.cells[(size_t) bar][(size_t) (it - t.begin())][(size_t) n.string];
+                if (cell.empty()) cell = noteTabText (n, slideTargetFollows (p, n));
             }
             return g;
         }
@@ -166,8 +235,8 @@ namespace gl
             std::vector<std::vector<size_t>> widths;
             for (int b = first; b < last; ++b)
             {
-                std::vector<size_t> w ((size_t) g.perBar, 1);
-                for (int k = 0; k < g.perBar; ++k)
+                std::vector<size_t> w ((size_t) g.columns (b), 1);
+                for (int k = 0; k < g.columns (b); ++k)
                     for (int s = 0; s < g.strings; ++s)
                         w[(size_t) k] = std::max (w[(size_t) k], g.cells[(size_t) b][(size_t) k][(size_t) s].size() + 1);
                 widths.push_back (w);
@@ -191,9 +260,9 @@ namespace gl
             size_t pos = nameW + 1;
             for (int b = first; b < last; ++b)
             {
-                for (int k = 0; k < g.perBar; ++k)
+                for (int k = 0; k < g.columns (b); ++k)
                 {
-                    const double beat = b * phrase.barBeats() + (double) k / g.perBeat;
+                    const double beat = b * phrase.barBeats() + g.times[(size_t) b][(size_t) k];
                     for (const auto& c : chords)
                         if (std::abs (c.start - beat) < 1e-6)
                         {
@@ -218,7 +287,7 @@ namespace gl
                 line += "|";
                 for (int b = first; b < last; ++b)
                 {
-                    for (int k = 0; k < g.perBar; ++k)
+                    for (int k = 0; k < g.columns (b); ++k)
                     {
                         auto cell = g.cells[(size_t) b][(size_t) k][(size_t) s];
                         cell.resize (widths[(size_t) (b - first)][(size_t) k], '-');
@@ -250,7 +319,7 @@ namespace gl
         const double systemH = 36.0 + (g.strings - 1) * lineGap + 22.0;
         const auto chords = info.chordNames ? chordTimeline (phrase, inst, info.flats) : std::vector<ChordSpan> {};
         const double fontSize = 7.5;
-        const double minSlot = g.perBar > 16 ? 3.6 : 5.5;   // an empty 16th (or triplet) step
+        const double minSlot = g.gridPerBar > 32 ? 1.8 : g.gridPerBar > 16 ? 3.6 : 5.5;   // an empty step (64ths: narrow)
 
         // Text in the PDF: palm mute is written above the staff ("P.M. - - -"), so not in the note itself.
         auto cellText = [&] (int b, int k, int s)
@@ -266,8 +335,8 @@ namespace gl
         std::vector<double> barNatural ((size_t) g.bars, 0.0);
         for (int b = 0; b < g.bars; ++b)
         {
-            colW[(size_t) b].assign ((size_t) g.perBar, minSlot);
-            for (int k = 0; k < g.perBar; ++k)
+            colW[(size_t) b].assign ((size_t) g.columns (b), minSlot);
+            for (int k = 0; k < g.columns (b); ++k)
                 for (int s = 0; s < g.strings; ++s)
                 {
                     const auto t = cellText (b, k, s);
@@ -333,9 +402,9 @@ namespace gl
                 pdf.text (bx + 2.0, top + 4.0, 6.5, false, std::to_string (b + 1));
 
                 double x = bx + 3.0 * scale;
-                for (int k = 0; k < g.perBar; ++k)
+                for (int k = 0; k < g.columns (b); ++k)
                 {
-                    const double beat = b * phrase.barBeats() + (double) k / g.perBeat;
+                    const double beat = b * phrase.barBeats() + g.times[(size_t) b][(size_t) k];
                     for (const auto& c : chords)
                         if (std::abs (c.start - beat) < 1e-6)
                             pdf.text (x, top + 22.0, 9.0, true, c.name);   // chord name, above the bar numbers
@@ -353,7 +422,7 @@ namespace gl
                         pm = pm || isPalmMuted (b, k, s);
                         widest = std::max (widest, w);
                     }
-                    if (pm) palmMutes.push_back ({ x, x + widest, b * phrase.barBeats() + (double) k / g.perBeat });
+                    if (pm) palmMutes.push_back ({ x, x + widest, b * phrase.barBeats() + g.times[(size_t) b][(size_t) k] });
                     x += colW[(size_t) b][(size_t) k] * scale;
                 }
                 bx += bw;
@@ -402,22 +471,29 @@ namespace gl
     // =======================================================================
     namespace
     {
-        constexpr int kDivisions = 12; // per beat: fits 16ths and triplets
+        constexpr int kDivisions = 48; // per beat: fits 64ths, 32nds and 8th / 16th / 32nd triplets
 
         struct Piece { int ticks; const char* type; bool dot; bool triplet; };
         const Piece kPieces[] = {
-            { 48, "whole", false, false }, { 36, "half", true, false }, { 24, "half", false, false },
-            { 18, "quarter", true, false }, { 12, "quarter", false, false }, { 9, "eighth", true, false },
-            { 6, "eighth", false, false }, { 4, "eighth", false, true }, { 3, "16th", false, false },
-            { 2, "16th", false, true }, { 1, "32nd", false, true },
+            { 192, "whole", false, false }, { 144, "half", true, false }, { 96, "half", false, false },
+            { 72, "quarter", true, false }, { 48, "quarter", false, false }, { 36, "eighth", true, false },
+            { 24, "eighth", false, false }, { 18, "16th", true, false }, { 16, "eighth", false, true },
+            { 12, "16th", false, false }, { 8, "16th", false, true }, { 6, "32nd", false, false },
+            { 4, "32nd", false, true }, { 3, "64th", false, false }, { 2, "64th", false, true },
         };
 
         std::vector<Piece> split (int ticks)
         {
             std::vector<Piece> out;
             while (ticks > 0)
+            {
+                const Piece* fit = nullptr;
                 for (const auto& p : kPieces)
-                    if (p.ticks <= ticks) { out.push_back (p); ticks -= p.ticks; break; }
+                    if (p.ticks <= ticks) { fit = &p; break; }
+                if (fit == nullptr) break;   // a sliver under a 64th triplet (64ths mixed with triplets): left out
+                out.push_back (*fit);
+                ticks -= fit->ticks;
+            }
             return out;
         }
 
@@ -519,8 +595,10 @@ namespace gl
                 for (const auto& n : phrase.notes)
                 {
                     if (n.string < 0 || n.string >= strings) continue;
-                    // Same grid as the tab (16ths, or triplets): small timing differences do not make tiny notes.
-                    const int tick = (int) std::lround (writtenStart (phrase, n) * perBeat) * (kDivisions / perBeat);
+                    // Same grid as the tab (16ths, 32nds or 64ths, or triplets): small timing differences do not make tiny notes.
+                    // Guitar Pro 3 cannot store most tuplets (5:3, 7:4 in 2 beats ...): written tuplets go to the nearest 64th.
+                    const int grid = n.tuplet >= 2 ? 16 : perBeat;
+                    const int tick = (int) std::lround (writtenStart (phrase, n) * grid) * (kDivisions / grid);
                     if (tick >= m * measureTicks && tick < (m + 1) * measureTicks)
                         starts.push_back ({ tick - m * measureTicks, &n });
                 }
@@ -601,7 +679,7 @@ namespace gl
 
         static const char* types[] = { "", "whole", "half", "", "quarter", "", "", "", "eighth", "", "", "", "", "", "", "", "16th",
                                        "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "32nd" };
-        auto typeOf = [] (int value) { return std::string (types[std::clamp (value, 1, 32)]); };
+        auto typeOf = [] (int value) { return value >= 64 ? std::string ("64th") : std::string (types[std::clamp (value, 1, 32)]); };
         auto spelled = [] (const Note& n, bool shifted)
         {
             const int alter = n.pitch.alter;
@@ -627,7 +705,7 @@ namespace gl
             o << "    <measure number=\"" << (m + 1) << "\">\n";
             if (m == 0)
             {
-                o << "      <attributes><divisions>" << kBeat << "</divisions><key><fifths>" << score.fifths << "</fifths><mode>"
+                o << "      <attributes><divisions>" << score.beatTicks << "</divisions><key><fifths>" << score.fifths << "</fifths><mode>"
                   << (score.minor ? "minor" : "major") << "</mode></key><time><beats>" << score.beatsPerBar << "</beats><beat-type>" << score.beatUnit << "</beat-type></time>"
                      "<staves>2</staves>"
                      "<clef number=\"1\"><sign>G</sign><line>2</line><clef-octave-change>-1</clef-octave-change></clef>"
@@ -725,7 +803,7 @@ namespace gl
                                   << (n->accidental > 0 ? "sharp" : n->accidental < 0 ? "flat" : "natural") << "</accidental>";
                             if (ev.tuplet)
                                 o << "<time-modification><actual-notes>" << ev.tuplet << "</actual-notes><normal-notes>"
-                                  << ev.tuplet * 2 / 3 << "</normal-notes></time-modification>";
+                                  << ev.tupletNormal << "</normal-notes></time-modification>";
                             if (n != nullptr && ev.value >= 2) o << "<stem>" << (ev.stemUp ? "up" : "down") << "</stem>";
                             if (n != nullptr && n->head == Head::Cross) o << "<notehead>x</notehead>";
                             if (n != nullptr && n->head == Head::Diamond && staff == 1)
@@ -734,7 +812,7 @@ namespace gl
                             if (n != nullptr && i == 0)
                             {
                                 static const char* beamNames[] = { "", "begin", "continue", "end", "forward hook", "backward hook" };
-                                for (int l = 0; l < 3; ++l)
+                                for (int l = 0; l < 4; ++l)
                                     if (ev.beam[l] != Event::None) o << "<beam number=\"" << (l + 1) << "\">" << beamNames[ev.beam[l]] << "</beam>";
                             }
 
@@ -776,6 +854,14 @@ namespace gl
                                     if (n->slideIn < 0) art += "<scoop/>";
                                     if (n->slideIn > 0) art += "<plop/>";
                                     if (n->source != nullptr && n->source->vibrato) orn += "<other-ornament>vibrato</other-ornament>";
+                                }
+                                if (n->source != nullptr && n->source->tremolo > 0 && i == 0)
+                                {
+                                    // Tremolo picking: slashes that, with the flags, make the picking speed's note value.
+                                    auto strokes = [] (int value) { int count = 0; for (int x = 8; x <= value; x *= 2) ++count; return count; };
+                                    const int t = n->source->tremolo;
+                                    const int marks = strokes (t <= 3 ? 8 : t <= 6 ? 16 : t <= 8 ? 32 : 64) - strokes (ev.value);
+                                    if (marks > 0) orn += "<tremolo type=\"single\">" + std::to_string (marks) + "</tremolo>";
                                 }
                                 if (n->slideOut < 0) art += "<falloff/>";
                                 if (n->slideOut > 0) art += "<doit/>";
@@ -847,7 +933,7 @@ namespace gl
         int gpDurationCode (const Piece& p)
         {
             const std::string t = p.type;
-            return t == "whole" ? -2 : t == "half" ? -1 : t == "quarter" ? 0 : t == "eighth" ? 1 : t == "16th" ? 2 : 3;
+            return t == "whole" ? -2 : t == "half" ? -1 : t == "quarter" ? 0 : t == "eighth" ? 1 : t == "16th" ? 2 : t == "32nd" ? 3 : 4;
         }
     }
 

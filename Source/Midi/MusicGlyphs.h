@@ -30,7 +30,7 @@ namespace gl::glyphs
     void rest (std::string& out, int value, double x, double y, double sp);
     double restWidth (int value);
 
-    // 8th, 16th and 32nd flags (count 1..3) at a stem end: x = the stem's left edge, y = the stem's end.
+    // 8th, 16th, 32nd and 64th flags (count 1..4) at a stem end: x = the stem's left edge, y = the stem's end.
     void flags (std::string& out, int count, bool up, double x, double y, double sp);
 
     // Treble clef: x = left edge, y = the G line (second line from the bottom).

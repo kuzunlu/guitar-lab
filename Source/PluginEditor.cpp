@@ -85,8 +85,11 @@ GuitarLabEditor::GuitarLabEditor (GuitarLabProcessor& p)
 
     fretboard.onDrag = [this] (FretPos start, double bend, double slide)
     {
-        // Live bends and slides work in every tab.
-        proc.liveBend (start.string, bend + slide);
+        // Live bends and slides work in every tab. Play & Write also shows them on the neck and writes them (Write mode).
+        if (currentTab() == PlayTab)
+            phrasePanel.fretDragged (start, bend, slide);
+        else
+            proc.liveBend (start.string, bend + slide);
     };
 
     fretboard.onRelease = [this] (FretPos pos)

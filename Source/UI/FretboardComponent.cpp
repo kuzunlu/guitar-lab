@@ -254,7 +254,7 @@ namespace gl
         for (int s = 0; ! quizActive && s < strings && s < (int) soundFrets.size(); ++s)
         {
             const int f = soundFrets[(size_t) s];
-            if (f < 0) continue;
+            if (f < 0 || s == dragHint.string) continue;   // a dragged note is drawn by its hint below
 
             const auto base = centreOf ({ s, f });
             const float bend = (size_t) s < soundBends.size() ? soundBends[(size_t) s] : 0.0f;
@@ -269,6 +269,40 @@ namespace gl
             g.setColour (theme::sounding.withAlpha (0.25f));
             g.fillEllipse (juce::Rectangle<float> (dotR * 3.0f, dotR * 3.0f).withCentre (c));
             drawDot (g, c, dotR, theme::sounding, juce::String (pitchClassName (pitchClassOf (inst.noteAt ({ s, f })), preferFlats)), true);
+        }
+
+        // The note being dragged: between frets for a slide, moved up by a bend, with what will be written.
+        if (! quizActive && dragHint.string >= 0 && dragHint.string < strings)
+        {
+            const double v = juce::jlimit (0.0, (double) kNumFrets, dragHint.fret);
+            const int f0 = (int) std::floor (v), f1 = std::min (kNumFrets, f0 + 1);
+            const auto a = centreOf ({ dragHint.string, f0 }), b = centreOf ({ dragHint.string, f1 });
+            const auto base = a + (b - a) * (float) (v - f0);
+            const auto c = base.translated (0.0f, -dragHint.bend * gap * 0.5f);
+            if (std::abs (dragHint.bend) > 0.05f)
+            {
+                g.setColour (theme::sounding.withAlpha (0.6f));
+                g.drawLine (base.x, base.y, c.x, c.y, 3.0f);
+            }
+            g.setColour (theme::sounding.withAlpha (0.25f));
+            g.fillEllipse (juce::Rectangle<float> (dotR * 3.0f, dotR * 3.0f).withCentre (c));
+            const int note = inst.noteAt ({ dragHint.string, (int) std::lround (v) }) + (int) std::lround (dragHint.bend);
+            drawDot (g, c, dotR, theme::sounding, juce::String (pitchClassName (pitchClassOf (note), preferFlats)), true);
+
+            if (dragHint.label.isNotEmpty())
+            {
+                const juce::FontOptions font (13.0f, juce::Font::bold);
+                const float w = juce::GlyphArrangement::getStringWidth (font, dragHint.label) + 12.0f;
+                auto box = juce::Rectangle<float> (w, 20.0f).withCentre (c.translated (0.0f, -dotR - 14.0f));
+                box = box.withX (juce::jlimit (0.0f, std::max (0.0f, getWidth() - w), box.getX())).withY (std::max (0.0f, box.getY()));
+                g.setColour (theme::panel.withAlpha (0.92f));
+                g.fillRoundedRectangle (box, 5.0f);
+                g.setColour (theme::sounding);
+                g.drawRoundedRectangle (box, 5.0f, 1.5f);
+                g.setFont (font);
+                g.setColour (theme::text);
+                g.drawText (dragHint.label, box, juce::Justification::centred, false);
+            }
         }
 
         // Hover
@@ -300,8 +334,8 @@ namespace gl
 
         if (std::abs (dy) >= std::abs (dx))
         {
-            // Up or down both bend the note up, like pushing or pulling a real string.
-            bend = std::abs (dy) / gapY() * 2.0;
+            // Up = the pitch goes up (a bend), down = it goes down (like releasing a pre-bent string).
+            bend = -dy / gapY() * 2.0;
         }
         else
         {
@@ -356,7 +390,7 @@ namespace gl
             return "Fretboard (24 frets)\n"
                    "Top line = highest string, like guitar tab.\n"
                    "Click a spot to play it. While holding the mouse:\n"
-                   "  - drag up or down to BEND the note (one string gap = one whole step),\n"
+                   "  - drag up to BEND the note up, down to bend it down (one string gap = one whole step),\n"
                    "  - drag left or right to SLIDE along the string.\n"
                    "Green dots = notes sounding now. Coloured dots = the scale or chord you picked.";
 
@@ -365,6 +399,6 @@ namespace gl
         return juce::String ("String ") + juce::String (stringNumber) + " (" + juce::String (midiNoteName (inst.tuning()[(size_t) hover->string], preferFlats))
              + "), fret " + juce::String (hover->fret) + "\n"
              + "Note: " + juce::String (midiNoteName (note, preferFlats)) + "   MIDI number: " + juce::String (note) + "\n"
-             + "Click to play. Hold and drag up/down to bend, left/right to slide.";
+             + "Click to play. Hold and drag up / down to bend up / down, left / right to slide.";
     }
 }

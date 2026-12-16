@@ -61,7 +61,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout GuitarLabProcessor::createLa
     layout.add (std::make_unique<AudioParameterBool>  (ParameterID { ParamIDs::sendMpe, 1 },        "Send MPE setup", true));
     layout.add (std::make_unique<AudioParameterBool>  (ParameterID { ParamIDs::syncToHost, 1 },     "Sync to host", true));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::internalBpm, 1 },    "Internal tempo",
-                    NormalisableRange<float> (40.0f, 300.0f, 1.0f), 120.0f, AudioParameterFloatAttributes().withLabel ("bpm")));
+                    NormalisableRange<float> (40.0f, 300.0f, 1.0f), 100.0f, AudioParameterFloatAttributes().withLabel ("bpm")));
     layout.add (std::make_unique<AudioParameterBool>  (ParameterID { ParamIDs::synthOn, 1 },        "Built-in sound", true));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::synthVolume, 1 },    "Sound volume",
                     NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.5f));
@@ -395,10 +395,10 @@ void GuitarLabProcessor::renderCue (juce::AudioBuffer<float>& audio)
     }
 }
 
-void GuitarLabProcessor::setInternalPlaying (bool shouldPlay)
+void GuitarLabProcessor::setInternalPlaying (bool shouldPlay, double fromBeat)
 {
     if (shouldPlay && ! internalPlaying.load())
-        internalPpq = 0.0; // set before the flag, so the audio thread sees the reset
+        internalPpq = std::max (0.0, fromBeat); // set before the flag, so the audio thread sees the reset
     internalPlaying = shouldPlay;
 }
 

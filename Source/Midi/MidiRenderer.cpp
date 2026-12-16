@@ -72,8 +72,8 @@ namespace gl
             return ! n.bend.empty() || n.slide != SlideType::None || n.vibrato;
         }
 
-        // Pitch offset (semitones) at "pos" (0..1) of the note. seconds = time since note start.
-        double pitchOffset (const NoteEvent& n, double pos, double seconds, double lengthBeats)
+        // Pitch offset (semitones) at "pos" (0..1) of the note. secondsPerBeat = the tempo (vibrato speed in Hz).
+        double pitchOffset (const NoteEvent& n, double pos, double secondsPerBeat, double lengthBeats)
         {
             double st = bendAt (n.bend, pos);
 
@@ -93,7 +93,8 @@ namespace gl
                 case SlideType::SlideInBelow:
                 case SlideType::SlideInAbove:
                 {
-                    const double inLen = std::min (0.25, 0.5 / std::max (0.25, lengthBeats)); // about half a beat max
+                    const double inLen = n.slideInLength > 0.0 ? n.slideInLength                     // set by the Slide buttons
+                                                               : std::min (0.25, 0.5 / std::max (0.25, lengthBeats)); // about half a beat max
                     const double sign  = n.slide == SlideType::SlideInBelow ? -1.0 : 1.0;
                     if (pos < inLen)
                         st += sign * n.slideDistance * (1.0 - pos / inLen);
@@ -113,9 +114,20 @@ namespace gl
 
             if (n.vibrato && pos > n.vibratoDelay)
             {
-                const double vibPos = (pos - n.vibratoDelay) / std::max (0.001, 1.0 - n.vibratoDelay);
+                const double span = std::max (0.001, 1.0 - n.vibratoDelay);
+                const double vibPos = (pos - n.vibratoDelay) / span;
                 const double fadeIn = std::min (1.0, vibPos * 4.0);
-                st += n.vibratoDepth * fadeIn * std::sin (2.0 * kPi * n.vibratoRateHz * seconds);
+                // Whole waves from where the vibrato starts to the end of the note, so it always ends on the note's own
+                // pitch: the speed moves a little to fit (at most half a wave over the note).
+                const double vibBeats = span * n.length;
+                const double waves = n.vibratoPerBeat > 0.0 ? n.vibratoPerBeat * vibBeats : n.vibratoRateHz * vibBeats * secondsPerBeat;
+                const double whole = std::max (1.0, std::round (waves));
+                const double phase = 2.0 * kPi * whole * vibPos;
+                // Up: from the note to "width" above it and back (a guitar without a bar); down: below; around: both.
+                // Around crosses the note at full speed, so it gets smaller over its last half wave and settles there.
+                const double wave = n.vibratoShape == 1 ? 0.5 * std::sin (phase) * std::min (1.0, (1.0 - vibPos) * whole * 2.0)
+                                                        : 0.5 * (1.0 - std::cos (phase));
+                st += (n.vibratoShape == 2 ? -1.0 : 1.0) * n.vibratoDepth * fadeIn * wave;
             }
 
             return st;
@@ -147,8 +159,17 @@ namespace gl
         return out;
     }
 
-    std::vector<MidiEvent> renderPhrase (const Phrase& phrase, const Instrument& inst, const MidiSettings& s, double bpm)
+    std::vector<MidiEvent> renderPhrase (const Phrase& written, const Instrument& inst, const MidiSettings& s, double bpm)
     {
+        // A strummed chord's notes are written together; each sounds its strum delay later (and ends at the same place).
+        Phrase phrase = written;
+        for (auto& n : phrase.notes)
+            if (n.strumDelay > 0.0)
+            {
+                n.start += n.strumDelay;
+                n.length = std::max (0.01, n.length - n.strumDelay);
+            }
+
         std::vector<MidiEvent> out;
         bpm = std::max (1.0, bpm);
         const double loopEnd = phrase.lengthBeats;
@@ -166,25 +187,43 @@ namespace gl
 
             int lastBend = 8192;
 
+            // A slide into its own target note (not picked again) rings on into it: no new note-on.
+            auto slidesOn = [&] (size_t k)
+            {
+                if (k + 1 >= notes.size()) return false;
+                const auto& a = *notes[k];
+                const auto& b = *notes[k + 1];
+                auto plain = [] (Technique t)
+                {
+                    return t != Technique::DeadNote && t != Technique::NaturalHarmonic && t != Technique::PinchHarmonic;
+                };
+                return a.slide == SlideType::SlideTo && ! a.slidePicked && b.fret == a.slideToFret
+                    && std::abs (a.start + a.length - b.start) < 1.0e-3 && plain (a.technique) && plain (b.technique);
+            };
+
             for (size_t i = 0; i < notes.size(); ++i)
             {
+                // Notes i..j sound as one (a legato slide chain): picked once, the pitch moving from fret to fret.
+                size_t j = i;
+                while (slidesOn (j)) ++j;
                 const NoteEvent& n = *notes[i];
-                const NoteEvent* next = i + 1 < notes.size() ? notes[i + 1] : nullptr;
+                const NoteEvent& last = *notes[j];
+                const NoteEvent* next = j + 1 < notes.size() ? notes[j + 1] : nullptr;
 
                 // --- Length ---
-                double length = n.length;
-                if (n.technique == Technique::PalmMute) length *= s.palmMuteLengthScale;
-                if (n.technique == Technique::DeadNote) length = std::min (length, s.deadNoteLengthBeats);
+                double length = last.length;
+                if (last.technique == Technique::PalmMute) length *= s.palmMuteLengthScale;
+                if (last.technique == Technique::DeadNote) length = std::min (length, s.deadNoteLengthBeats);
 
-                double end = n.start + length;
-                if (n.letRing)
+                double end = last.start + length;
+                if (last.letRing)
                     end = next != nullptr ? next->start : loopEnd;
 
                 // One string = one sounding note. The next note cuts this one (with overlap for legato).
                 if (next != nullptr)
                 {
                     const bool nextLegato = isLegato (next->technique)
-                                          || (n.slide == SlideType::SlideTo && next->fret == n.slideToFret);
+                                          || (last.slide == SlideType::SlideTo && ! last.slidePicked && next->fret == last.slideToFret);
                     // A legato note that follows straight on (no gap) overlaps a little, so the synth glides.
                     if (nextLegato && s.legatoOverlap && end >= next->start - 1e-6)
                         end = next->start + s.legatoOverlapBeats;
@@ -218,9 +257,19 @@ namespace gl
                     out.push_back (cc (end, ch, s.palmMuteCC, 0));
                 }
 
+                // The pitch at a beat: the note of the chain sounding then, plus how far its fret is from the picked one.
+                auto offsetAt = [&] (double b)
+                {
+                    size_t k = i;
+                    while (k < j && b >= notes[k + 1]->start) ++k;
+                    const NoteEvent& m = *notes[k];
+                    const double segment = k == j ? end - m.start : notes[k + 1]->start - m.start;
+                    const double pos = (b - m.start) / std::max (0.001, m.length); // shape follows the written length
+                    return (m.fret - n.fret) + pitchOffset (m, std::min (pos, 1.0), 60.0 / bpm, segment);
+                };
+
                 // --- Pitch bend at the start (reset, or pre-bend) ---
-                const double lenBeats = end - n.start;
-                const int startBend = pitchBendValue (pitchOffset (n, 0.0, 0.0, lenBeats), s.bendRange);
+                const int startBend = pitchBendValue (offsetAt (n.start), s.bendRange);
                 if (startBend != lastBend)
                 {
                     out.push_back (bendMsg (n.start, ch, startBend));
@@ -229,14 +278,26 @@ namespace gl
 
                 out.push_back (noteOn (n.start, ch, pitch, (int) std::lround (vel)));
 
+                // --- Tremolo picking: picked again every 1/tremolo beat while it rings (up strokes a little softer) ---
+                if (n.tremolo > 0)
+                {
+                    const double every = 1.0 / n.tremolo;
+                    bool up = true;
+                    for (double t = n.start + every; t < end - every * 0.5; t += every, up = ! up)
+                    {
+                        out.push_back (noteOff (t, ch, pitch));
+                        out.push_back (noteOn (t, ch, pitch, (int) std::lround (vel * (up ? 0.85 : 1.0))));
+                    }
+                }
+
                 // --- Moving pitch: bends, slides, vibrato ---
-                if (hasMovingPitch (n))
+                bool moving = false;
+                for (size_t k = i; k <= j; ++k) moving = moving || hasMovingPitch (*notes[k]);
+                if (moving)
                 {
                     for (double b = n.start + s.bendStepBeats; b < end; b += s.bendStepBeats)
                     {
-                        const double pos = (b - n.start) / std::max (0.001, n.length); // shape follows the written length
-                        const double secs = (b - n.start) * 60.0 / bpm;
-                        const int v = pitchBendValue (pitchOffset (n, std::min (pos, 1.0), secs, lenBeats), s.bendRange);
+                        const int v = pitchBendValue (offsetAt (b), s.bendRange);
                         if (v != lastBend)
                         {
                             out.push_back (bendMsg (b, ch, v));
@@ -246,6 +307,7 @@ namespace gl
                 }
 
                 out.push_back (noteOff (end, ch, pitch));
+                i = j;   // the rest of the chain is played
             }
 
             // Leave the channel clean at the loop end.

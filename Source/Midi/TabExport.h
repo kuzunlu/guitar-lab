@@ -7,7 +7,7 @@
 namespace gl
 {
     // Short tab text for one note, as on screen: "h7", "PM5", "<12>", "7b2r", "5/9", "7~", "x".
-    std::string noteTabText (const NoteEvent& n);
+    std::string noteTabText (const NoteEvent& n, bool slideTargetFollows = false); // true: "10/", the 12 is its own note
 
     struct TabExportInfo
     {

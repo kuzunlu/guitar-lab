@@ -255,7 +255,8 @@ namespace gl::glyphs
             case 4: return 1.05;
             case 8: return 1.0;
             case 16: return 1.25;
-            default: return 1.45;
+            case 32: return 1.45;
+            default: return 1.65;
         }
     }
 
@@ -272,9 +273,9 @@ namespace gl::glyphs
             nib (p, pts, -38.0, 0.52);
             return;
         }
-        // 8th, 16th, 32nd: a slanting stem with one blob and arm per flag.
-        const int count = value == 8 ? 1 : value == 16 ? 2 : 3;
-        const double top = value == 32 ? 1.58 : 0.58, bottom = value == 8 ? -1.0 : -2.0;
+        // 8th, 16th, 32nd, 64th: a slanting stem with one blob and arm per flag.
+        const int count = value == 8 ? 1 : value == 16 ? 2 : value == 32 ? 3 : 4;
+        const double top = value >= 32 ? 1.58 : 0.58, bottom = value == 8 ? -1.0 : value == 64 ? -3.0 : -2.0;
         const double slope = 0.30;   // across per staff space down
         auto stemX = [&] (double v) { return 1.0 - slope * (top - v) + (value == 8 ? 0.0 : 0.15); };
         ribbon (p, { { stemX (top), top, 0.13 }, { stemX (bottom), bottom, 0.13 } }, 2);

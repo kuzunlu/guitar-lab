@@ -20,14 +20,36 @@ Tab order (= the `Tab` enum in `PluginEditor.h`, = the `addTab` order):
    **Record guitar** writes the tracked notes into the phrase as editable tab (`PhraseRecorder`), with an optional
    1-bar count-in. **Step input:** in Write mode, fretboard clicks AND real-guitar notes (`TrackerPanel::onTrackedNote`
    -> `PhrasePanel::guitarNote`, only while this tab is open and Record guitar is off) are written at the cursor;
-   Horizontal moves the cursor on after each note, Vertical stacks them into a chord until Enter / Next step. Vertical
-   never replaces a note: a guitar note whose string is taken on that beat goes to another string with the same pitch
+   a click always moves the cursor one Step (holding A / D makes it a hammer-on / pull-off, `writeNote`; Shift + click collects notes; Add chord writes them all at once, one Step
+   long, and moves one Step; a note clicked in the tab view is replaced by the next note written (same spot and length),
+   then **insert** is on (`insertMode`): each later note, chord or Enter rest first moves everything from the cursor on (all
+   strings) right (`makeRoom`), until the cursor / selection is changed by hand, Undo or Write mode off; Backspace / Delete remove every note starting in the step before the cursor and move it back,
+   `deleteStepBack`; with Write off, or a selection made by hand in the tab view (`selectionByHand`), they delete the selection; a neck click gives the keys back to the tab view). No bend / slide
+   boxes: **Slide up / down** (`armSlide`, keys / \) arm the next written note: the note ending there on its string
+   becomes `SlideTo` it (`slideStart` 0.75..0 = slower), else it slides in (`slideInLength`); Enter instead = slide out.
+   **Bend up / down** (`armBend`, keys B / Shift + B): the next clicked fret is the pitch the note before bends up to (or
+   comes back down to): `applyArmedBend` adds the move to its bend curve and makes it one Step longer (no new note); when
+   it cannot, the clicked note bends on its own (up: fretted 2 lower and bent up into it; down: starts bent, comes down).
+   With "Re-pick" on, the string is picked again while bent (a new note on the same fret starting at the bent pitch).
+   The moves chain (each adds to the bend curve and one Step: `addBendMove`); **Bend 1/4** (key Q, Shift = down, `quarterBend`)
+   adds a quarter-step move (quarter steps only here, never on the neck). Switching Re-pick with a slide selected changes it.
+   Write mode off: Slide edits the slide into the selected note, Bend removes its bend. A press + drag on the neck in Write mode
+   (`dragWrite`, `FretboardComponent::setDragHint` shows the dot and "bend full" / "slide to 12") writes on release: every
+   turn of the drag is one move, one Step each, picked once (`Turns`, 0.6 back = a turn; `dragSlides` = the kind it made;
+   the drag's speed is not used: slides are medium, a bend move takes the first 35% of its Step):
+   bends in whole half steps (below the pressed pitch = fretted lower and pre-bent; Re-pick = each move after the first is a
+   new picked note), or slides from fret to fret (10 -> 12 -> 10 = `SlideTo` chain, one note-on). Backspace cuts notes ringing into
+   the step (`cutNote` takes back the bend move added there). A SlideTo whose target note follows (`slideTargetFollows`) is written "10/" + "12" in tab and notation, and
+   `MidiRenderer` plays the pair as ONE note (no second note-on) unless `NoteEvent::slidePicked` ("Re-pick"
+   switch: a shift slide, no slur in the notation). The "Guitar: melody / chord" box is for guitar notes only: chord stacks them until Enter /
+   Next step and never replaces a note: a guitar note whose string is taken on that beat goes to another string with the same pitch
    (`freeSpot`). A note the tracker moves to another string (note-off + note-on of the same pitch at the same sample)
    moves in the phrase too; a real unison keeps both. While Write mode is on (tab open, not recording),
    `proc.stepInputMono` makes `rebuildTracker` swap Poly for Mono (one note at a time: no overtone ghosts);
    the editor timer sets it from `PhrasePanel::wantsOneAtATime` / `ReharmPanel::wantsOneAtATime` (and back).
    Writing past the end of the phrase adds a bar (up to 512) instead of going back to bar 1. Practice/edit tools: loop a section (drag in the ruler), metronome, zoom, multi-select
-   (Ctrl + click, box drag), copy/cut/paste, move/transpose with buttons or keys. Export: MIDI, text tab, PDF tab, sheet music PDF,
+   (Ctrl + click, box drag), copy/cut/paste (at the cursor; with a selection made by hand, the selected notes go and the paste starts at the first of
+   them; pasted notes win: notes on their strings are cut or removed, `pasteClipboard`), move/transpose with buttons or keys. Export: MIDI, text tab, PDF tab, sheet music PDF,
    MusicXML, Guitar Pro 3 (`Midi/TabExport`). Gold chord names under the bar numbers show the harmony over time
    (`Midi/ChordTimeline`); "To Reharm Lab" sends them there. **Recommend** (below the controls): ideas for the chord at
    the cursor from the chords before it (`PhrasePanel::recommend`); click = into the chord builder + heard, double-click
@@ -35,8 +57,19 @@ Tab order (= the `Tab` enum in `PluginEditor.h`, = the `addTab` order):
    `voicingsFrom` (the smoothest move from the chord before the cursor first); < > or clicking the idea again shows the
    others, and the shape shown is the one written. **Chord length** box (half bar / next bar = default / 2 bars / 4 bars /
    one step; ids 5, 1, 3, 4, 2): a written chord rings to the next half bar or bar line (plus 1 or 3 bars) and the cursor
-   goes there. **Shorter / Longer** (Shift + Left / Right): the selected notes ring one Step shorter / longer; one note of
-   a strummed chord (same `group`) takes the whole chord along; the phrase grows past the end.
+   goes there. **Shorter / Longer** (Ctrl + Left / Right; Left / Right alone and < > move the first selected note to the next grid line, by the zoom, Shift = 64ths, Alt = 16ths, `nudgeSelection`; every
+   edit lands on grid lines (selection drag: `moveFirst` snaps);
+   moved left, the notes that ended where the selection started, on all strings, end where it now starts: `moveSelection`): the end goes to the next / previous grid line (`stepLength`; a tuplet note: its unit) (growing into the next note on their string pushes it and everything after it, all strings, right: `makeRoom`); only the selected
+   notes (each note of a chord has its own length); the phrase grows past the end. Pressing a note in the tab
+   view and dragging changes its length by the zoom's grid step (`lineStep`; a tuplet note by its own unit; right / up = longer, `TabView::onLengthDrag`, one undo step per drag); a plain
+   click there selects only that note. A note of a selection of 2+ notes pressed and dragged moves the whole selection
+  (`TabView::onMoveDrag`: across = grid steps (by the zoom), up / down = other strings with the same frets, one undo step; on release `movedNotesWin`
+  cuts or removes the notes under it, like paste); a click without a drag selects only that note. Ctrl + wheel zooms keeping the view edge on the mouse's half (`setZoom` with an anchor); right-button drag pans
+   (`TabView::onPan`), a right-click without a drag deletes the note (on release). Digits typed with notes selected by hand set their fret (`setSelectionFret`; two digits within 0.8 s = 10..24, one undo step; slides
+   keep their distance, a slide into its own target note aims at its new fret). With nothing selected, a click on an empty place also sets
+   `TabView::cursorString` (the row; a small box): a typed digit writes that fret there (`writeNote`, the cursor moves one Step; a quick
+   second digit changes it to 10..24, `typedNote`), with or without Write mode. A control changed with notes selected
+   (`applyControlsToSelected`) sets only that setting on EVERY selected note (found by comparing with the shown note).
    Layout: the commands (play, record, undo, delete, cut/copy/paste, selection tools, zoom, export) sit in their own
    strip at the top (`commandArea`, drawn in `paint`); the rows under it hold only writing settings. Keep it that way. The **Tonnetz** (switch, `PhrasePanel::updateTonnetz`) shows
    the chords before the cursor, like Recommend; `heightFor` makes the page taller for it. A double-click on a chord card
@@ -145,7 +178,16 @@ Keep `Theory/`, `Midi/` and `Tracking/` free of JUCE, so they stay testable and 
   Tuning boxes in the top bar are shown low-to-high, so they map `box i -> string (count - 1 - i)`.
 - **One MIDI channel per string.** Highest string = `firstChannel` (default 2), next string = next channel.
   With MPE on, channel 1 is the master channel. Never put two strings on one channel: pitch bend is per channel.
+- **Strummed chords** (`Phrase::addChord`) are written with every note on the chord's spot; the strum is `NoteEvent::strumDelay`,
+  added only by `renderPhrase` (the note sounds that much later and ends at the same place). Older phrases (notes written
+  apart) are put back on one spot when loaded.
 - Bends, slides and vibrato are **pitch bend**, limited by the bend range setting (default 12).
+  Vibrato (`NoteEvent`): `vibratoDepth` = width in half steps (lowest to highest), `vibratoShape` 0 = up (default, a
+  guitar without a bar), 1 = around, 2 = down; `vibratoPerBeat` > 0 = in time with the tempo (else `vibratoRateHz`). `MidiRenderer` fits whole waves
+  from the vibrato's start to the note's end (the speed moves a little), so it always ends on the note's pitch; Around also
+  gets smaller over its last half wave. Phrases
+  saved before these fields had the depth as the swing each way: they load as around, twice as wide. `tremolo` = tremolo
+  picking, picks a beat (`MidiRenderer` repeats the note-on; slashes on the stem in the sheet music).
   `setupMessages()` sends the MPE zone (RPN 6) and bend range (RPN 0) at playback start.
 - Inside `MidiRenderer`, events on the same beat are ordered: note-off, then controls/bends, then note-on.
   Legato notes (hammer/pull/tap, slide target) overlap the previous note by `legatoOverlapBeats`.
@@ -316,10 +358,20 @@ Keep `Theory/`, `Midi/` and `Tracking/` free of JUCE, so they stay testable and 
   mute is "P.M. - - -" above the staff. Guitar Pro 3 (.gp3) is written by hand too (up to 7 strings, no palm mute in
   that format); the newer .gp format is not written.
 - **Sheet music (`Midi/Notation`, `Midi/SheetMusic`, `Midi/MusicGlyphs`, `Midi/PdfWriter`)**: `notate` turns the phrase
-  into standard notation (JUCE-free, 24 ticks per quarter note, in the phrase's time signature: `Meter` = its beats, e.g.
+  into standard notation (JUCE-free; `kBeat` ticks per quarter note = 48, or a multiple of 48 that `notate` picks so the
+  phrase's written tuplets are whole ticks (`setBeatTicks`, `Score::beatTicks`; exports read it right after `notate`):
+  write tick lengths as kHalf / kEighth / k16th / k32nd / k64th, never as numbers; in the phrase's time signature: `Meter` = its beats, e.g.
   6/8 = two dotted quarters, 7/8 = 2 + 2 + 3 8ths; triplets only in x/4); the sheet music PDF (`phraseToSheetMusicPdf`, with
   or without tab) and the MusicXML (two staves: notation, then tab with string/fret) are both drawn from it. Rules it
-  keeps: each beat gets its own grid (16ths, 8th triplets, 32nds, 16th triplets; the simplest that fits); notes may
+  keeps: each beat gets its own grid (16ths, 8th triplets, 32nds, 16th triplets, 64ths; the simplest that holds the
+  notes exactly (written with the Step box), else the cheapest, never 64ths for played timing); **tuplets written with
+  the Tuplet box** (`NoteEvent::tuplet` N, `tupletSpan` beats, `tupletFrom`: N notes in x beats of the time signature,
+  written in the time of `tupletNormal (N, x)` = x * 2^k <= N: 7 in 2 = 7:4 8ths, 5 in 3 = 5:3 quarters, 2 in 3) are kept
+  exactly (a `Block`) when the group lies in one bar, its notes sit on its places, no other note starts or ends inside
+  it off its places, and it overlaps no other group; every edge or slide / release split inside a block goes on its
+  places, a voice with such an edge gets the bracket too, and a beat a block covers only in part is straight-only;
+  other groups are quantised like played notes (Guitar Pro 3 rounds tuplets to 64ths; text / PDF tab give them their
+  own columns); the bracket shows "N" or "N:m" when the ratio is not the usual one; notes may
   not cross a stronger place in the bar than they start on (except q-h-q, e-q-e, s-e-s, s-e.); rests stricter (no
   dotted rests); quarter triplets per half bar; a note ringing a beat or more under later notes that are ALL higher
   goes to voice 2 (stems down), let ring never does; key = Krumhansl profiles + bass time, minus notes outside the
@@ -333,12 +385,21 @@ Keep `Theory/`, `Midi/` and `Tracking/` free of JUCE, so they stay testable and 
   H / P with no note before it gets the letter alone (`Span::Letter`, also T); `NoteEvent::pick` (Pick box) = down / up
   stroke marks. `testNotation` checks the rules and 150 random phrases in 9 time signatures (every voice fills its bars, values match lengths); run it
   for any change here. To look at a page: `tools/screenshots` renders our PDF operators (`renderPdfPage`).
+- **Step / grid / Tuplet (Play & Write):** Step = the length of the next note (the cursor moves by it). There is no Grid box:
+  the grid follows the zoom (`TabView::lineStep`: the finest of 1/4 .. 1/64 with lines 24+ px apart), clicks snap to it and
+  to written tuplet places (`TabView::snap`), Alt + click = no snapping. A Step change with 2+ notes selected by hand scales them by new / old Step
+  from the selection's start (`scaleSelection`: strums keep their spread, the notes after it move along, one undo step).
+  Tuplet (N, "in x beats") makes each written note one tuplet note (`markTuplet`: joins the group of the same kind that
+  holds the place, else starts one); copy / paste / move carry `tupletFrom` along. There are no triplet Steps:
+  triplets are Tuplet 3.
 - **Time signature (`Phrase::beatsPerBar` / `beatUnit`, Time box):** positions stay in quarter notes; a bar is
   `Phrase::barBeats()` quarter notes (7/8 = 3.5). Use it, never 4, for bars: tab view, Length, Step "1 bar", chord
   lengths, loop, count-in, recorder (`Settings::barBeats`), chord timeline (2-beat windows inside each bar), all exports.
   The processor keeps `barBeats` / `clickBeats` atomics (set in `phraseChanged`) for the metronome: 6/8 clicks dotted
   quarters, 7/8 8ths. Saved in the phrase text (`M`, `K` lines, pick at the end of `N`; old phrases still load).
-- **Practice tools in the processor:** `loopStart` / `loopEnd` (beats, atomics) loop Guitar Lab's own Play;
+- **Practice tools in the processor:** `setInternalPlaying (play, fromBeat)` starts Play there (Play & Write's "From cursor" switch:
+  the cursor, else 0); Play & Write's tempo box (`tempoBox`, digits only) and **Tap** button / key T (`tapTempo`) sets `internalBpm` to the rounded average of the last
+  taps (whole BPM, 40..300; a 2 s pause starts again); `loopStart` / `loopEnd` (beats, atomics) loop Guitar Lab's own Play;
   `startCountIn()` plays one bar of clicks, then starts Play at the given bar and (for Record guitar) sets
   `recordingGuitar` in the same block, so the recording uses the transport clock. The metronome is the
   `metronome` parameter; clicks are mixed into the audio output only (never MIDI).

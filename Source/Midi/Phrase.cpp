@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <sstream>
 
 namespace gl
@@ -96,8 +97,9 @@ namespace gl
             NoteEvent n;
             n.string    = strings[(size_t) i];
             n.fret      = v.frets[(size_t) n.string];
-            n.start     = start + offset;
-            n.length    = std::max (0.05, length - offset);
+            n.start     = start;            // written together (one spot in the tab); the strum is heard on playback
+            n.length    = length;
+            n.strumDelay = offset;
             n.velocity  = std::clamp (velocity - i * 2, 1, 127); // later strings a little softer, like a real strum
             n.technique = technique;
             n.group     = group;
@@ -159,10 +161,30 @@ namespace gl
         }
     }
 
+    bool slideTargetFollows (const Phrase& p, const NoteEvent& n)
+    {
+        if (n.slide != SlideType::SlideTo || n.slideToFret == n.fret)
+            return false;
+        const double end = n.start + n.length;
+        return std::any_of (p.notes.begin(), p.notes.end(), [&] (const NoteEvent& m)
+        {
+            return &m != &n && m.string == n.string && m.fret == n.slideToFret && std::abs (m.start - end) < 1.0e-3;
+        });
+    }
+
+    int tupletNormal (int n, double spanBeats)
+    {
+        const int span = std::max (1, (int) std::lround (spanBeats));
+        int m = span;
+        while (m * 2 <= n) m *= 2;
+        return m;
+    }
+
     // -----------------------------------------------------------------------
     std::string phraseToText (const Phrase& p)
     {
         std::ostringstream out;
+        out.precision (10);   // 64ths far into a long phrase stay exact (2048.0625)
         out << "L " << p.lengthBeats << ' ' << p.nextGroup << '\n';
         if (p.beatsPerBar != 4 || p.beatUnit != 4) out << "M " << p.beatsPerBar << ' ' << p.beatUnit << '\n';
         for (const auto& k : p.keys)
@@ -175,7 +197,9 @@ namespace gl
                 << n.vibratoDelay << ' ' << (int) n.letRing << ' ' << n.group << ' ' << n.bend.size();
             for (const auto& b : n.bend)
                 out << ' ' << b.position << ' ' << b.semitones;
-            out << ' ' << n.pick << '\n';   // added later: older phrases end before it
+            out << ' ' << n.pick << ' ' << n.slideInLength << ' ' << (int) n.slidePicked
+                << ' ' << n.tuplet << ' ' << n.tupletSpan << ' ' << n.tupletFrom
+                << ' ' << n.vibratoShape << ' ' << n.vibratoPerBeat << ' ' << n.tremolo << ' ' << n.strumDelay << '\n';   // added later: older phrases end before them
         }
         return out.str();
     }
@@ -185,6 +209,7 @@ namespace gl
         Phrase p;
         std::istringstream in (text);
         std::string line;
+        std::vector<size_t> strummedApart;   // notes saved before strum delays existed
 
         while (std::getline (in, line))
         {
@@ -241,9 +266,43 @@ namespace gl
                         n.bend.push_back (b);
                 }
                 if (int pick = 0; ls >> pick) n.pick = std::clamp (pick, 0, 2);
+                if (double in = 0.0; ls >> in) n.slideInLength = std::clamp (in, 0.0, 1.0);
+                if (int picked = 0; ls >> picked) n.slidePicked = picked != 0;
+                if (int tup = 0; ls >> tup >> n.tupletSpan >> n.tupletFrom && tup >= 2 && tup <= 31 && n.tupletSpan > 0.0)
+                    n.tuplet = tup;
+                else
+                    n.tuplet = 0;
+                if (int shape = 0, trem = 0; ls >> shape >> n.vibratoPerBeat >> trem)
+                {
+                    n.vibratoShape = std::clamp (shape, 0, 2);
+                    n.vibratoPerBeat = std::clamp (n.vibratoPerBeat, 0.0, 16.0);
+                    n.tremolo = std::clamp (trem, 0, 16);
+                }
+                else
+                {
+                    // Older phrases: the depth was the swing each way around the note.
+                    n.vibratoShape = 1;
+                    n.vibratoPerBeat = 0.0;
+                    n.vibratoDepth *= 2.0;
+                }
+                if (double delay = 0.0; ls >> delay) n.strumDelay = std::clamp (delay, 0.0, 1.0);
+                else strummedApart.push_back (p.notes.size());
                 p.notes.push_back (n);
             }
         }
+        // Older phrases wrote a strummed chord's notes apart: put them on the chord's first spot, the strum as a delay.
+        std::map<int, double> chordStart;
+        for (size_t i : strummedApart)
+            if (const auto& n = p.notes[i]; n.group >= 0)
+                chordStart[n.group] = chordStart.count (n.group) ? std::min (chordStart[n.group], n.start) : n.start;
+        for (size_t i : strummedApart)
+            if (auto& n = p.notes[i]; n.group >= 0)
+                if (const double delay = n.start - chordStart[n.group]; delay > 1.0e-9 && delay <= 0.25)
+                {
+                    n.start -= delay;
+                    n.length += delay;
+                    n.strumDelay = delay;
+                }
         p.sort();
         std::sort (p.keys.begin(), p.keys.end(), [] (const KeyChange& a, const KeyChange& b) { return a.bar < b.bar; });
         return p;

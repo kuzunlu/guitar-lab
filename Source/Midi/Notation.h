@@ -18,7 +18,10 @@
 //    pitch), vibrato, palm mute, let ring, harmonics (diamond heads), dead notes (x heads).
 namespace gl::notation
 {
-    constexpr int kBeat = 24;           // ticks per quarter note: fits 32nds, 8th-note triplets and 16th-note triplets
+    // Ticks per quarter note. 48 fits 64ths, 32nds and triplets; notate() makes it a multiple of 48 that also fits the
+    // tuplets written in the phrase (7 in 2 beats, 5 in 3 ...). It stays as set until the next notate() (the exports
+    // read it right after), and is in Score::beatTicks.
+    inline thread_local int kBeat = 48;
     constexpr int kNoSign = 99;         // Note::accidental when no sign is shown
 
     // A written pitch: letter (0 = C .. 6 = B), flat / sharp (-1, 0, 1) and octave, as written (an octave above the sound).
@@ -65,9 +68,10 @@ namespace gl::notation
         enum Beam { None, Begin, Continue, End, HookForward, HookBack };
 
         int start = 0, ticks = 0;       // ticks from the bar start, and how long it lasts
-        int value = 4;                  // 1 = whole, 2 = half, 4 = quarter, 8, 16, 32
+        int value = 4;                  // 1 = whole, 2 = half, 4 = quarter, 8, 16, 32, 64
         int dots = 0;
-        int tuplet = 0;                 // 0, 3 (three in the time of two) or 6 (six in the time of four)
+        int tuplet = 0;                 // 0, or N of a tuplet: N notes in the time of tupletNormal (3:2, 6:4, 7:4, 5:3 ...)
+        int tupletNormal = 0;
         bool tupletStart = false, tupletStop = false;
         bool rest = false;
         bool hidden = false;            // a filler rest of the second voice: not drawn
@@ -75,7 +79,7 @@ namespace gl::notation
         bool octaveShift = false;       // under an 8va line (written an octave lower)
         std::vector<Note> notes;        // low to high
         std::vector<Note> graces;       // bends: the fretted pitch as a grace note before the main note
-        Beam beam[3] = { None, None, None };  // the 8th, 16th and 32nd beams
+        Beam beam[4] = { None, None, None, None };  // the 8th, 16th, 32nd and 64th beams
     };
 
     struct Voice
@@ -126,6 +130,7 @@ namespace gl::notation
         bool minor = false;
         int beatsPerBar = 4, beatUnit = 4;
         int barTicks = 4 * kBeat;
+        int beatTicks = kBeat;          // kBeat for this score
         std::vector<Bar> bars;
         std::vector<Span> spans;
 

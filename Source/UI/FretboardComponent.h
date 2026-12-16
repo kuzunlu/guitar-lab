@@ -45,6 +45,11 @@ namespace gl
         void setPreferFlats (bool b)      { preferFlats = b; repaint(); }
         void setFretRangeHighlight (int lo, int hi) { rangeLo = lo; rangeHi = hi; repaint(); }
 
+        // A bend or slide being dragged (Play & Write): a dot where the pitch is now (fret may be between frets, bend in
+        // semitones moves it up) with a label ("bend full", "slide to 12"). string -1 = none.
+        struct DragHint { int string = -1; double fret = 0.0; float bend = 0.0f; juce::String label; };
+        void setDragHint (const DragHint& h) { dragHint = h; repaint(); }
+
         // --- Mouse callbacks ---
         std::function<void (FretPos, const juce::ModifierKeys&)> onPress;
         std::function<void (FretPos start, double bendSemis, double slideFrets)> onDrag; // live bends / slides
@@ -77,6 +82,7 @@ namespace gl
         std::function<double (FretPos)> heat;
         std::vector<int> soundFrets;
         std::vector<float> soundBends;
+        DragHint dragHint;
 
         bool showAllNames = false;
         bool quizActive = false;

@@ -113,6 +113,7 @@ public:
         std::vector<gl::Voicing> reharmVoicings;
         std::vector<int> reharmVoicingChoice;
         gl::Voicing reharmShown;
+        int  reharmShownRoot = -1;               // root of reharmShown when it is not the chosen card or idea (Tonnetz, Play)
         bool reharmSelectedInResult = true;
         int  reharmSelected = -1;
         unsigned reharmSeed = 1;
@@ -184,7 +185,7 @@ public:
     void liveRaw     (const juce::MidiMessage& m);
 
     // Internal transport (used when "sync to host" is off or the host is stopped).
-    void setInternalPlaying (bool shouldPlay);
+    void setInternalPlaying (bool shouldPlay, double fromBeat = 0.0);   // fromBeat: where Play starts (beats)
     bool isInternalPlaying() const { return internalPlaying.load(); }
 
     // Loop one section of the phrase while Guitar Lab's own Play runs (beats). loopEnd <= loopStart = whole phrase.

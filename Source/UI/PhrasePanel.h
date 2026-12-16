@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include "Midi/PhraseRecorder.h"
 #include "Midi/ChordTimeline.h"
 #include "Midi/TabExport.h"
@@ -19,11 +21,16 @@ namespace gl
         explicit TabView (GuitarLabProcessor& p) : proc (p) { setWantsKeyboardFocus (true); }
 
         double cursor = 0.0;
+        int    cursorString = -1;      // the string row clicked with the cursor (a typed fret number is written there), -1 = none
         int    selected = -1;          // the note the controls show (index into proc.phrase.notes), -1 = none
         std::vector<int> selection;    // every selected note (Ctrl + click, or drag a box)
         std::vector<ChordSpan> chords; // chord timeline, shown under the bar numbers
-        double gridStep = 0.5;
+        double lengthStep = 1.0 / 64.0;   // a length drag changes the note by this much: the grid step, or its tuplet unit
         float  pxPerBeat = 52.0f;      // set by PhrasePanel (zoom)
+        // The grid follows the zoom: the finest of 1/4 .. 1/64 whose lines are at least 24 px apart (zoomed far out:
+        // beats, then bars). Clicks snap to it and to the places of written tuplets; Alt + click = no snapping.
+        double lineStep() const;
+        double lineNext (double beat, int dir, double step = 0.0) const;   // the line after (+1) / before (-1) a beat (step 0 = the zoom's)
 
         bool isSelected (int i) const { return std::find (selection.begin(), selection.end(), i) != selection.end(); }
 
@@ -33,7 +40,10 @@ namespace gl
         std::function<void()> onSelectionChanged;
         std::function<void()> onLoopChanged;
         std::function<bool (const juce::KeyPress&)> onKey;
-        std::function<void (float)> onZoom;   // Ctrl + mouse wheel: factor
+        std::function<void (float, double, float)> onZoom;   // Ctrl + mouse wheel: factor, beat under the mouse, its x here
+        std::function<void (double, bool)> onLengthDrag;     // a pressed note dragged: beats longer (+) / shorter (-), first change
+        std::function<void (int, bool)> onPan;               // right-button drag: screen px moved since the press, press
+        std::function<void (double, int, int)> onMoveDrag;   // a selected note dragged: beats, strings since the press; 0 press, 1 drag, 2 release
 
         void paint (juce::Graphics&) override;
         void mouseDown (const juce::MouseEvent&) override;
@@ -46,12 +56,25 @@ namespace gl
     private:
         float beatToX (double beat) const;
         double xToBeat (float x) const;
-        double snap (double beat) const { return std::max (0.0, std::round (beat / gridStep) * gridStep); }
+        double snap (double beat) const;   // the nearest grid line (from the bar start) or written tuplet place
         int noteAt (juce::Point<float> p) const;
 
         GuitarLabProcessor& proc;
         bool boxSelecting = false, loopDragging = false, dragged = false;
         juce::Point<float> boxStart, boxEnd;
+        bool lengthDragging = false;   // a note was pressed: dragging changes its length
+        int  lengthSteps = 0;          // steps applied so far in this drag
+        bool lengthChanged = false;    // this drag already changed it (one undo step for the whole drag)
+        bool lengthTuplet = false;     // that note is a tuplet note (it changes by its own unit, not by the grid lines)
+        double lengthFromEnd = 0.0;    // where the note ended when it was pressed
+        int    lengthString = 0;       // that note: its string and start (they do not change while its length does)
+        double lengthStart = 0.0;
+        bool moveDragging = false;     // a note of a selection was pressed: dragging moves the whole selection
+        int  moveHit = -1;             // that note (a click without a drag selects only it)
+        double moveFirst = 0.0;        // where the earliest selected note started (it lands on the grid lines)
+        bool panning = false;          // right button down: drag = move the view, click = delete the note
+        int  panHit = -1, panStartScreenX = 0;
+        juce::Point<float> pressPoint;
         double loopAnchor = 0.0;
     };
 
@@ -101,21 +124,37 @@ namespace gl
 
         void resized() override;
         void paint (juce::Graphics&) override;
+        // Keys pressed while one of this tab's buttons or boxes has the focus (the tab view handles its own).
+        bool keyPressed (const juce::KeyPress& k) override { return handleKey (k); }
 
     private:
         void pushUndo();
         void undo();
         void commit();             // after any phrase change
-        void writeNote (FretPos pos, double at = -1.0); // at >= 0: write there and leave the cursor
+        void writeNote (FretPos pos, double at = -1.0, bool stack = false); // at >= 0: write there and leave the cursor; stack: the cursor stays
         FretPos freeSpot (FretPos pos, double beat) const;
         void nextStep();           // the cursor moves on one step (Enter / Next step)
-        bool stacking() const { return directionBox.getSelectedId() == 2; } // Vertical: notes stack into a chord
-        void addChordFromBuilder();
+        bool   tupletOn() const;                            // a Tuplet is chosen that can be written (N:m is a real tuplet)
+        double tupletSpanBeats() const;                     // its span in quarter-note beats
+        void   markTuplet (NoteEvent& n, double anchor) const;   // a written note joins its tuplet group (or starts one)
+        void deleteStepBack();     // Write mode Backspace / Delete: the notes of the step before the cursor go, the cursor moves back
+        void armSlide (int direction);          // Slide up (+1) / down (-1): again = slower, the 5th press = off
+        void armBend (int direction);           // Bend up (+1) / down (-1): again = slower, the 5th press = off (Write mode off: remove a bend)
+        void updateArmedButtons();
+        void applyArmedSlide (NoteEvent& n);    // before n is added: the note before slides into it, or n slides in
+        void editSelectedSlide (int direction); // Write mode off: the slide into the selected note, slower each press
+        std::optional<NoteEvent> applyArmedBend (NoteEvent& n); // the note before bends to n (returned, n not written)
+        NoteEvent* noteEndingAt (int string, double beat);      // the note on that string that ends there, if any
+        void cutNote (NoteEvent& n, double keep);               // shorter, taking back a bend move past the cut
+        bool stacking() const { return directionBox.getSelectedId() == 2; } // Guitar: chord: guitar notes stack into a chord
+        void addChordFromBuilder (bool oneStep = false); // oneStep: Add chord (one Step), else the Chord length box
         void applyControlsToSelected();
         void setKeyAtCursor();     // the Key box: a key from the cursor's bar on
         void loadControlsFrom (const NoteEvent& n);
         NoteEvent noteFromControls (FretPos pos) const;
         double stepBeats() const;
+        void nudgeSelection (int direction, const juce::ModifierKeys& mods);   // Left / Right, < >: to the next grid line (Shift 64th, Alt 16th)
+        void stepLength (int direction);   // Shorter / Longer: the end to the next / previous grid line (a tuplet note: its unit)
         void showExportMenu();
         void exportAs (int kind);  // 1 MIDI, 2 text tab, 3 PDF, 4 MusicXML, 6 GP3, 7 sheet music + tab, 8 sheet music
         TabExportInfo exportInfo (const juce::String& title) const;
@@ -125,10 +164,24 @@ namespace gl
         void copySelection();
         void deleteSelection();
         void pasteClipboard();
-        void moveSelection (double beats);
-        void lengthenSelection (double beats);  // the selected notes (and the rest of their chords) ring longer / shorter
+        double moveSelection (double beats, bool undoStep = true);   // returns the beats it really moved
+        void movedNotesWin();      // after a move drag: notes under the moved ones (same string) are cut or removed
+        // Insert (Write mode): a clicked note is replaced by the next note written; after it every written note (or rest)
+        // first makes room: everything from the cursor on, on all strings, moves right. Ends when the cursor or the
+        // selection is changed by hand, on Undo or with Write mode off.
+        bool   insertMode = false;
+        double roomMadeAt = -1.0;             // the spot room was made for last (notes stacked there make no more)
+        void   makeRoom (double at, double beats);
+        void scaleSelection (double ratio);
+        void setSelectionFret (int fret, bool undoStep);   // digits typed with notes selected by hand
+        int  fretTyped = -1;                  // the fret typed last, and when (a second digit quickly = two digits)
+        juce::uint32 fretTypedAt = 0;
+        NoteEvent typedNote;                  // the note written last by typing a fret number (a quick second digit changes it)   // Step changed with a box selection: it plays ratio times as long
+        int  stepIdBefore = 0;                // the Step box before its last change (0 = not known yet)
+        void lengthenSelection (double beats, bool undoStep = true);  // the selected notes (and the rest of their chords) ring longer / shorter
         void transposeSelection (int semitones);
-        void moveSelectionString (int direction); // -1 = to the next higher string, +1 = lower; same pitch
+        // -1 = to the next higher string, +1 = lower; same pitch (keys), or the same frets (a drag in the tab view)
+        bool moveSelectionString (int direction, bool undoStep = true, bool samePitch = true);
         void selectAll();
         void selectMatching (const std::vector<NoteEvent>& notes);
         std::vector<int> selectedIndices() const;
@@ -143,7 +196,8 @@ namespace gl
         Voicing chordBefore() const;    // the shape written last before the cursor (empty: none)
         void updateTonnetz();
 
-        void setZoom (float factor);    // 0 = fit the whole phrase
+        void setZoom (float factor, double anchorBeat = -1.0, int anchorOffset = 0);   // 0 = fit the whole phrase;
+                                        // anchorBeat >= 0: that beat stays anchorOffset px from the left of the view
         void updateLoopButton();
         void startRecording();
         void stopRecording();
@@ -158,14 +212,39 @@ namespace gl
         juce::Viewport tabViewport;
 
         juce::ToggleButton writeToggle { "Write mode" };
-        juce::ComboBox directionBox;                     // Horizontal (one after another) / Vertical (a chord)
+        juce::ComboBox directionBox;                     // Guitar: melody (one after another) / chord (stacked)
         juce::TextButton nextStepButton { "Next step" };
+        juce::TextButton slideUpButton { "Slide up" }, slideDownButton { "Slide down" },
+                         bendUpButton { "Bend up" }, bendDownButton { "Bend down" };
+        juce::TextButton bendQuarterButton { "Bend 1/4" };
+        juce::ToggleButton slidePickToggle { "Re-pick" };   // slides / button bends written now pick the string again
+        int slideArmed = 0;                              // the next written note slides: +1..+4 up, -1..-4 down (higher = slower)
+        int bendArmed = 0;                               // the next clicked pitch is a bend: +1..+4 up, -1..-4 down (higher = slower)
+        // Write mode: the note written by a press on the neck, and what the drag does to it (written on release).
+        // The turns of a drag, each one a move: up / down for a bend (half steps), left / right for a slide (frets).
+        struct Turns
+        {
+            std::vector<double> samples;   // the value from the pressed pitch / fret, as dragged
+            void add (double v) { samples.push_back (v); }
+            std::vector<int> path() const; // 0, then every turn and the end, rounded, without repeats
+        };
+        struct DragWrite { int string = -1, fret = 0; double start = 0.0; Turns bend, slide; bool sliding = false; };
+        DragWrite dragWrite;
+        static bool dragSlides (const DragWrite& d);   // the drag's moves are slides (else bends)
+        void addBendMove (NoteEvent& note, double target, double extra, int level);   // see applyArmedBend
+        void quarterBend (int direction);  // Bend 1/4 button: the note before bends a quarter step further up / down
+        struct MoveDrag { double beats = 0.0; int strings = 0; bool changed = false; };   // a selection dragged in the tab view
+        MoveDrag moveDrag;
+        bool selectionByHand = false;                    // the selection was made in the tab view (not the note just written)
         struct GuitarWrite { int pitch = 0, trackerString = 0; FretPos spot; double start = 0.0, seconds = 0.0; };
         std::vector<GuitarWrite> recentGuitar;           // the last notes written from the guitar (to follow string moves)
-        juce::ComboBox stepBox, barsBox, techniqueBox, bendBox, bendAmountBox, slideBox, pickBox, timeBox, keyBox;
-        juce::Slider   slideDistance, velocity, vibDepth, vibRate, strumMs;
+        juce::ComboBox stepBox, barsBox, techniqueBox, pickBox, timeBox, keyBox;
+        juce::Label tupletLabel;
+        juce::ComboBox tupletBox, tupletSpanBox;          // Tuplet: N notes (id = N, 1 = none) in x beats (id = x)
+        juce::Slider   velocity, vibDepth, vibRate, strumMs;
         juce::ToggleButton vibratoToggle { "Vibrato" }, letRingToggle { "Let ring" }, strumDownToggle { "Down strum" };
-        juce::Label stepLabel, barsLabel, techniqueLabel, bendLabel, slideLabel, velLabel, vibLabel, strumLabel, statusLabel,
+        juce::ComboBox vibShapeBox, vibSyncBox, tremoloBox;   // vibrato up / around / down; Hz or in time; tremolo picking speed
+        juce::Label stepLabel, barsLabel, techniqueLabel, velLabel, tremoloLabel, strumLabel, statusLabel,
                     pickLabel, timeLabel, keyLabel;
 
         juce::TextButton playButton { "Play" }, clearButton { "Clear" }, undoButton { "Undo" },
@@ -173,7 +252,13 @@ namespace gl
                          exportButton { "Export..." };
 
         // Practice / editing tools
-        juce::ToggleButton loopToggle { "Loop section" }, metronomeToggle { "Metronome" }, countInToggle { "Count-in" };
+        juce::ToggleButton loopToggle { "Loop section" }, metronomeToggle { "Metronome" }, countInToggle { "Count-in" },
+                           playFromCursorToggle { "From cursor" };
+        juce::TextButton tapButton { "Tap" };   // tap tempo: the internal tempo from the last taps, a whole number
+        juce::Label tempoBox;                   // the internal tempo, typed in (whole BPM)
+        std::vector<double> taps;               // when they were tapped (ms)
+        void tapTempo();
+        void setTempo (int bpm);                // the internal tempo parameter (40..300)
         juce::TextButton zoomOutButton { "-" }, zoomInButton { "+" }, zoomFitButton { "Fit" },
                          copyButton { "Copy" }, cutButton { "Cut" }, pasteButton { "Paste" },
                          earlierButton { "<" }, laterButton { ">" }, pitchUpButton { "+1" }, pitchDownButton { "-1" },
@@ -182,6 +267,7 @@ namespace gl
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> metronomeAtt;
         std::vector<NoteEvent>& clipboard = proc.work.clipboard; // starts relative to the first copied note (kept in the processor)
         float zoom = 1.0f;
+        int   panStartX = 0;                // view position when a right-button drag started
         bool  autoFit = true;               // short phrases fill the width
         bool  playbackForRecording = false; // Play was started by the count-in: stop it with the recording
         DragMidiArea dragArea;

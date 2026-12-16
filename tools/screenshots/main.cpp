@@ -525,10 +525,10 @@ int main (int argc, char** argv)
     }
 
     // ---------------------------------------------------------------- 2. Tooltip
-    if (auto* bendBox = comboWithItem (root, "Bend + release"))
+    if (auto* bendButton = findComp<juce::TextButton> (root, [] (auto& b) { return b.getButtonText() == "Bend up"; }))
     {
         auto img = snap (*root);
-        drawTooltip (img, *root, *bendBox);
+        drawTooltip (img, *root, *bendButton);
         writePng (img, "02-tooltip-bend-control.png");
     }
     if (auto* tv = findComp<TabView> (root, [] (auto&) { return true; }))

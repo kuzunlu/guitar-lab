@@ -216,7 +216,8 @@ namespace gl
             const double seconds = (lastCross - firstCross) * 60.0 / settings.bpm;
             n.vibrato = true;
             n.vibratoRateHz = std::clamp ((crossings / 2.0) / seconds, 1.0, 12.0);
-            n.vibratoDepth = std::clamp (wobbleSum / wobble.size() * 1.57, 0.05, 1.0); // mean |sine| -> its size
+            n.vibratoDepth = std::clamp (wobbleSum / wobble.size() * 1.57 * 2.0, 0.1, 3.0); // mean |sine| -> its size; width = both ways
+            n.vibratoShape = 1;   // the slow part went into the bend: the wobble is around it
             n.vibratoDelay = std::clamp (pos (firstCross) - 0.05, 0.0, 0.9);
 
             // Average over exactly one vibrato wave: that cancels the wobble and leaves only a real bend.

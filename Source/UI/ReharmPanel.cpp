@@ -524,8 +524,15 @@ namespace gl
 
         tonnetz.onClick = [this] (const Chord& c)
         {
+            // The neck shows this chord now, not the card chosen before.
+            selectCard (selectedInResult, -1);
             if (const auto found = findVoicings (c, proc.instrument, voicingOptions(), 1); ! found.empty())
-                playVoicing (found.front());
+            {
+                shownVoicing = found.front();
+                shownRoot = c.root;
+                playVoicing (shownVoicing);
+            }
+            if (onDisplayChanged) onDisplayChanged();
         };
         tonnetz.onDoubleClick = [this] (const Chord& c) { addChord (chordNameInKey (c, currentKey())); };
         addAndMakeVisible (tonnetz);
@@ -743,7 +750,10 @@ namespace gl
         updateKeyInfo();
 
         if (selectedInResult && selectedIndex >= 0 && selectedIndex < (int) voicings.size())
+        {
             shownVoicing = voicings[(size_t) selectedIndex];
+            shownRoot = -1;
+        }
         else if (selectedIndex < 0)
             shownVoicing = {};
 
@@ -757,6 +767,7 @@ namespace gl
     {
         selectedInResult = resultRow;
         selectedIndex = index;
+        shownRoot = -1;
         if (ideaSelected >= 0)
         {
             ideaSelected = ideaStrip.selected = -1;
@@ -807,6 +818,7 @@ namespace gl
         choice = (choice + 1) % (int) alts.size();
         voicings[(size_t) selectedIndex] = alts[(size_t) choice];
         shownVoicing = voicings[(size_t) selectedIndex];
+        shownRoot = -1;
 
         playVoicing (shownVoicing);
         if (onDisplayChanged) onDisplayChanged();
@@ -916,6 +928,10 @@ namespace gl
             chordStartMs = now;
             resultStrip.playing = audition ? previewTargets[(size_t) card] : card;
             resultStrip.repaint();
+            // The neck shows the chord sounding now, and keeps it after Play or a preview ends.
+            shownVoicing = v;
+            shownRoot = sequence[(size_t) card].chord.root;
+            if (onDisplayChanged) onDisplayChanged();
         }
         const int played = (int) shapes[(size_t) card].numPlayed() - (int) strumLeft.size();
         if (! strumLeft.empty() && now - chordStartMs >= played * 15.0)
@@ -933,7 +949,9 @@ namespace gl
 
         const auto& chords = selectedInResult ? result : original;
         PitchClass root = 0;
-        if (ideaSelected >= 0 && ideaSelected < (int) ideas.size())
+        if (shownRoot >= 0)
+            root = shownRoot;   // the last chord heard was not the chosen card or idea (Tonnetz click, Play)
+        else if (ideaSelected >= 0 && ideaSelected < (int) ideas.size())
             root = ideas[(size_t) ideaSelected].chord.root;
         else if (selectedIndex >= 0 && selectedIndex < (int) chords.size())
             root = chords[(size_t) selectedIndex].chord.root;

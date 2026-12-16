@@ -494,7 +494,7 @@ namespace gl
                         g.bottom = lowY - kSp / 2;
                         if (g.stem)
                         {
-                            const double extra = ev.beam[0] == Event::None ? (ev.value == 16 ? 0.3 : ev.value == 32 ? 1.0 : 0.0) * kSp : 0.0;
+                            const double extra = ev.beam[0] == Event::None ? (ev.value == 16 ? 0.3 : ev.value == 32 ? 1.0 : ev.value == 64 ? 1.85 : 0.0) * kSp : 0.0;
                             if (g.up)
                             {
                                 g.stemX = g.x + g.headW - kStem;
@@ -527,7 +527,7 @@ namespace gl
                     {
                         gs.push_back (&geo[key (b, v, k)]);
                         const int val = events[(size_t) k].value;
-                        levels = std::max (levels, val == 16 ? 2 : val == 32 ? 3 : 1);
+                        levels = std::max (levels, val == 16 ? 2 : val == 32 ? 3 : val == 64 ? 4 : 1);
                     }
                     const bool up = gs.front()->up;
                     auto inner = [&] (const Geo* g) { return up ? g->headY.back() : g->headY.front(); };
@@ -722,8 +722,29 @@ namespace gl
                             if (ev.beam[0] == Event::None && ev.value >= 8)
                             {
                                 std::string f;
-                                gx::flags (f, ev.value == 8 ? 1 : ev.value == 16 ? 2 : 3, g.up, g.stemX, g.stemTo, kSp);
+                                gx::flags (f, ev.value == 8 ? 1 : ev.value == 16 ? 2 : ev.value == 32 ? 3 : 4, g.up, g.stemX, g.stemTo, kSp);
                                 c.path (f, g.stemTo - 3.5 * kSp, g.stemTo + 3.5 * kSp);
+                            }
+                        }
+
+                        // Tremolo picking: slashes across the stem; with the flags / beams they make the picking speed's
+                        // note value (8th triplets are drawn like 8ths, 16th triplets like 16ths).
+                        int tremolo = 0;
+                        for (const auto& n : ev.notes) if (n.source != nullptr) tremolo = std::max (tremolo, n.source->tremolo);
+                        if (tremolo > 0)
+                        {
+                            auto strokes = [] (int value) { int count = 0; for (int x = 8; x <= value; x *= 2) ++count; return count; };
+                            const int pickValue = tremolo <= 3 ? 8 : tremolo <= 6 ? 16 : tremolo <= 8 ? 32 : 64;
+                            const int slashes = strokes (pickValue) - strokes (ev.value);
+                            const double sx = g.stem ? g.stemX + kStem / 2 : g.x + g.headW / 2;
+                            const double mid = g.stem ? (g.stemFrom + g.stemTo) / 2 : g.top + 1.2 * kSp + (slashes - 1) * 0.4 * kSp;
+                            const double w = 0.6 * kSp, rise = 0.3 * kSp, thick = 0.3 * kSp;
+                            for (int k = 0; k < slashes; ++k)
+                            {
+                                const double y = mid + (k - (slashes - 1) / 2.0) * 0.8 * kSp;
+                                std::string sp = num (sx - w) + " " + num (y - rise) + " m " + num (sx + w) + " " + num (y + rise) + " l "
+                                               + num (sx + w) + " " + num (y + rise + thick) + " l " + num (sx - w) + " " + num (y - rise + thick) + " l h f\n";
+                                c.path (sp, y - rise, y + rise + thick);
                             }
                         }
 
@@ -803,7 +824,7 @@ namespace gl
                             c.path (bp, std::min (ya, yb + d * thick), std::max (ya, yb + d * thick));
                         };
                         beamAt (x1, x2, 0);
-                        for (int level = 1; level < 3; ++level)
+                        for (int level = 1; level < 4; ++level)
                             for (int k = e; k <= z; ++k)
                             {
                                 const auto beam = events[(size_t) k].beam[level];
@@ -848,7 +869,11 @@ namespace gl
                             if (gk.stem && gk.up == above) { xa = std::min (xa, gk.stemX); xz = std::max (xz, gk.stemX + kStem); }
                         }
                         const double y = edge + d * 0.8 * kSp;
-                        const std::string label = std::to_string (events[(size_t) e].tuplet);
+                        // "7" when it is the usual ratio (7 in the time of 4); "5:3", "2:3" when it is not.
+                        const int tn = events[(size_t) e].tuplet, tm = events[(size_t) e].tupletNormal;
+                        int usual = 1;
+                        while (usual * 2 < tn) usual *= 2;
+                        const std::string label = std::to_string (tn) + (tm > 0 && tm != usual ? ":" + std::to_string (tm) : std::string());
                         const double size = 1.9 * kSp;
                         const double mid = (xa + xz) / 2;
                         const double ty = above ? y + 0.1 * kSp : y - 0.75 * size;
