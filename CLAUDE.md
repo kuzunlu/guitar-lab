@@ -143,7 +143,9 @@ Tab order (= the `Tab` enum in `PluginEditor.h`, = the `addTab` order):
    width, the selected layer): blocks over time, groups above their parts (one row per level); click a group = zoom in
    (it fills the width, the path on top zooms out), hover + = split / one more part, - = remove the block (the others
    share its time), click a hit = rest. It edits the tree (`polyStepsOf` / `polyStoreSteps`). The Pattern box shows the
-   selected layer's text. Drag a layer's number chip up / down = `moveLayer` (colours stay with the places). **Undo / Redo** (buttons, Ctrl + Z / Y): `proc.work.polyUndo` /
+   selected layer's text. Drag a layer's number chip up / down: it follows the mouse,
+   the others slide out of its way and it eases into place on release (`dragLayer` / `dropLayer`, `rowSlot`, ease in-out
+   200 ms), then `moveLayer`. Colours belong to the layer (`PolyLayer::colour`, saved; a new layer gets an unused one). **Undo / Redo** (buttons, Ctrl + Z / Y): `proc.work.polyUndo` /
    `polyRedo` hold `polyToText` states; `changed()` starts a new step after a 0.5 s pause or a `checkpoint()` (a click, preset,
    pattern, layer added / removed), so a slider or split drag is one step. `PolygonView` = one ring per
    layer (outside = layer 1), steps as polygon corners, split hits along the edges, a hand and a running dot per layer;

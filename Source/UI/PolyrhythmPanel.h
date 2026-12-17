@@ -43,6 +43,7 @@ namespace gl
         juce::String getTooltip() override;
     private:
         std::pair<int, int> hitAt (juce::Point<int> p) const;   // layer, hit; -1 = none
+        std::vector<Row> shownRows() const;   // where the rows are now (they slide while a layer is dragged)
         float xOf (double phase) const;
         PolyrhythmPanel& owner;
         // A press on a hit: a click (no drag) makes it silent; a drag up / down splits its step.
@@ -162,7 +163,17 @@ namespace gl
         // Used by the views and rows.
         GuitarLabProcessor& proc;
         Polyrhythm& poly = proc.polyrhythm;
-        static juce::Colour layerColour (int layer);
+        static juce::Colour layerColour (int colour);        // one of the 16 layer colours
+        juce::Colour colourOf (int layer) const;              // a layer's own colour (it moves with the layer)
+
+        // Moving a layer by its chip: it follows the mouse, the others slide out of its way, and on release it eases
+        // into its place. A row's place is a "slot" (0 = the top row; between two numbers while sliding).
+        float rowSlot (int layer) const;
+        void  dragLayer (int layer, int screenY);   // the mouse moved while a chip is held
+        void  dropLayer();                          // the chip was let go
+        bool  layerDragging() const { return draggingLayer >= 0; }
+        int   draggedLayer() const { return draggingLayer; }
+        bool  sliding() const;                      // rows still easing to their places
         double position() const;          // beats since Play (smooth, between audio blocks); -1 = stopped
         double beatMs() const;            // how long a beat lasts now (ms)
         double windowStart() const;       // where the cycle shown in the lanes starts (the one playing; beats)
@@ -172,9 +183,6 @@ namespace gl
         void togglePlay();
         void removeLayer (int index);
         void moveLayer (int from, int to);            // to another place (the others move up or down to make room)
-        int  dropTarget (int screenY) const;          // the place a layer dragged to this height would go
-        void showDrop (int target);                   // the gold line while dragging (-1 = none)
-        void paintOverChildren (juce::Graphics&) override;
         void selectLayer (int index);                // its pattern shows in the Pattern box
         int  selectedLayer = 0;
         void checkpoint();   // the next change starts a new Undo step (a click, a preset...)
@@ -205,7 +213,14 @@ namespace gl
         RhythmTreeView tree { *this };
         juce::OwnedArray<LayerRow> rows;
         juce::Rectangle<int> headerArea;
-        int dropAt = -1;                              // where a dragged layer would go (-1 = not dragging)
+        // Sliding rows: each eases from `from` to `to` (slots) starting at `start` (ms).
+        struct Slide { float from = 0.0f, to = 0.0f; double start = 0.0; };
+        std::vector<Slide> slides;
+        int   draggingLayer = -1;
+        float dragSlot = 0.0f, grabOffset = 0.0f;   // the dragged row's slot; where on its row it was grabbed (px)
+        void  slideTo (int layer, float slot);
+        void  placeRows();                           // the rows' bounds from their slots
+        static constexpr double kSlideMs = 200.0;
         bool wasPlaying = false;
         juce::VBlankAttachment vblank;
         UiMemory memory { proc.uiState, "Polyrhythm" }; // last member: see UiMemory

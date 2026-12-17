@@ -48,6 +48,7 @@ namespace gl
         float     volume = 0.8f;         // 0..1
         bool      muted = false;
         bool      solo = false;
+        int       colour = 0;            // its colour (0..15), kept when the layer moves to another place
 
         // The steps, as text ("1 (2 3) 4"). Change it only with polySetPattern / polySetSteps / the hit functions below:
         // they also fill in the hits.

@@ -516,6 +516,23 @@ namespace
                        && panel->selectedLayer == 2, "a layer moves to another place");
                 panel->undo();
                 check (proc.polyrhythm.layers[0].length == 1.25, "Undo puts the moved layer back");
+                // The same by dragging its chip: the colour goes with the layer, the rows slide into place.
+                const int colour = proc.polyrhythm.layers[0].colour;
+                std::vector<LayerRow*> layerRows;
+                for (auto* c : panel->getChildren()) if (auto* r = dynamic_cast<LayerRow*> (c)) layerRows.push_back (r);
+                if (layerRows.size() == 3)
+                {
+                    panel->dragLayer (0, layerRows[0]->getScreenBounds().getCentreY());
+                    panel->dragLayer (0, layerRows[2]->getScreenBounds().getCentreY());
+                    check (panel->sliding(), "the other rows slide while a layer is dragged");
+                    panel->dropLayer();
+                    pump (400);
+                    check (proc.polyrhythm.layers[2].length == 1.25 && proc.polyrhythm.layers[2].colour == colour,
+                           "a dragged layer lands at the bottom with its colour");
+                    check (! panel->sliding(), "the rows come to rest");
+                    panel->undo();
+                }
+                else check (false, "three layer rows");
             }
 
             selectItem (comboWithItem (root, "2 to 8 (7 layers)"), "2 to 8 (7 layers)");

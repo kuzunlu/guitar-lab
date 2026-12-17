@@ -676,6 +676,7 @@ namespace gl
         PolyLayer l;
         polySetSteps (l, pulses);
         l.note = notes[std::clamp (index, 0, kMaxPolyLayers - 1)];
+        l.colour = std::clamp (index, 0, kMaxPolyLayers - 1);
         l.sound = PolySound::Wood;
         return l;
     }
@@ -699,7 +700,7 @@ namespace gl
         {
             const auto& l = p.layers[(size_t) i];
             s << "L " << l.pulses << ' ' << l.offset << ' ' << (int) l.sound << ' ' << l.note << ' ' << l.volume << ' '
-              << (l.muted ? 1 : 0) << ' ' << (l.solo ? 1 : 0) << " 0 " << l.length << '\n';
+              << (l.muted ? 1 : 0) << ' ' << (l.solo ? 1 : 0) << " 0 " << l.length << ' ' << l.colour << '\n';
             s << "P " << l.patternText() << '\n';
         }
         return s.str();
@@ -736,7 +737,8 @@ namespace gl
                 PolyLayer l = polyDefaultLayer (count, 3);
                 int sound = 0, muted = 0, solo = 0, steps = 3;
                 uint64_t rests = 0;   // older text: bit k = step k silent (now in the pattern)
-                ls >> steps >> l.offset >> sound >> l.note >> l.volume >> muted >> solo >> rests >> l.length;   // older: no length
+                ls >> steps >> l.offset >> sound >> l.note >> l.volume >> muted >> solo >> rests >> l.length >> l.colour;   // older: neither
+                l.colour = std::clamp (l.colour, 0, kMaxPolyLayers - 1);
                 l.length = std::clamp (l.length, 0.0, 64.0);
                 polySetSteps (l, steps);
                 for (int k = 0; k < l.pulses && k < 64; ++k)

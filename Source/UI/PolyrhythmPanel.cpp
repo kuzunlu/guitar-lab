@@ -57,6 +57,11 @@ namespace gl
     }
 
     // =========================================================================
+    juce::Colour PolyrhythmPanel::colourOf (int layer) const
+    {
+        return layerColour (poly.layers[(size_t) std::clamp (layer, 0, kMaxPolyLayers - 1)].colour);
+    }
+
     juce::Colour PolyrhythmPanel::layerColour (int layer)
     {
         static const juce::Colour colours[] {
@@ -84,8 +89,8 @@ namespace gl
 
     double PolyrhythmPanel::windowStart() const
     {
-        const double pos = position(), cycle = std::max (0.25, poly.cycleBeats);
-        return pos < 0.0 ? 0.0 : std::floor (pos / cycle + 1.0e-9) * cycle;
+        const double pos = position(), cycleLength = std::max (0.25, poly.cycleBeats);
+        return pos < 0.0 ? 0.0 : std::floor (pos / cycleLength + 1.0e-9) * cycleLength;
     }
 
     double PolyrhythmPanel::msSinceHit (int layer, int step, double pos) const
@@ -176,7 +181,7 @@ namespace gl
         for (int i = n - 1; i >= 0; --i)
         {
             const auto& l = p.layers[(size_t) i];
-            const auto col = PolyrhythmPanel::layerColour (i);
+            const auto col = owner.colourOf (i);
             float alpha = polyAudible (p, i) ? 1.0f : 0.25f;
             if (playing && ! polyCycleSounds (p, i, cycleNow)) alpha *= 0.45f;   // a Gaps cycle
             const float r = radius (i);
@@ -328,10 +333,18 @@ namespace gl
         return rows.empty() ? kRuler : rows.back().top + rows.back().height;
     }
 
+    std::vector<LanesView::Row> LanesView::shownRows() const
+    {
+        auto rows = layoutRows (owner.poly, getWidth());
+        for (int i = 0; i < (int) rows.size(); ++i)
+            rows[(size_t) i].top = kRuler + juce::roundToInt (owner.rowSlot (i) * (float) kRow);
+        return rows;
+    }
+
     std::pair<int, int> LanesView::hitAt (juce::Point<int> pt) const
     {
         const auto& p = owner.poly;
-        const auto rows = layoutRows (p, getWidth());
+        const auto rows = shownRows();
         int layer = -1;
         for (int i = 0; i < (int) rows.size(); ++i)
             if (pt.y >= rows[(size_t) i].top && pt.y < rows[(size_t) i].top + rows[(size_t) i].height) layer = i;
@@ -360,15 +373,29 @@ namespace gl
         const bool playing = pos >= 0.0;
         const float h = (float) getHeight();
 
-        const auto rows = layoutRows (p, getWidth());
+        const auto rows = shownRows();
         g.setColour (theme::background);
         g.fillRoundedRectangle (getLocalBounds().toFloat(), 8.0f);
-        for (int i = 0; i < (int) rows.size(); ++i)
-            if (i % 2 == 1)
+        // Each layer's row where it is now; a layer being dragged is drawn last, on top, lifted a little.
+        std::vector<int> order;
+        for (int i = 0; i < (int) rows.size(); ++i) if (i != owner.draggedLayer()) order.push_back (i);
+        if (owner.draggedLayer() >= 0 && owner.draggedLayer() < (int) rows.size()) order.push_back (owner.draggedLayer());
+        for (int i : order)
+        {
+            const auto r = juce::Rectangle<float> (0.0f, (float) rows[(size_t) i].top, (float) getWidth(), (float) rows[(size_t) i].height);
+            if (i == owner.draggedLayer())
+            {
+                g.setColour (theme::panelLight);
+                g.fillRoundedRectangle (r, 6.0f);
+                g.setColour (owner.colourOf (i).withAlpha (0.8f));
+                g.drawRoundedRectangle (r.reduced (0.5f), 6.0f, 1.5f);
+            }
+            else if (i % 2 == 1)
             {
                 g.setColour (theme::panelLight.withAlpha (0.25f));
-                g.fillRect (juce::Rectangle<float> (0.0f, (float) rows[(size_t) i].top, (float) getWidth(), (float) rows[(size_t) i].height));
+                g.fillRect (r);
             }
+        }
 
         // The counting grid, the beats and the cycle's ends.
         const double cycle = std::max (0.25, p.cycleBeats), from = owner.windowStart();
@@ -399,15 +426,15 @@ namespace gl
             const float flash = playing && pos >= u.beat ? (float) std::exp (-(pos - u.beat) * owner.beatMs() / 180.0) : 0.0f;
             const auto& first = rows[(size_t) std::max (0, *std::min_element (u.layers.begin(), u.layers.end()))];
             const auto& last = rows[(size_t) *std::max_element (u.layers.begin(), u.layers.end())];
-            const float from = (float) first.top + first.dotY - 10.0f, to = (float) last.top + last.dotY + 10.0f;
+            const float lineTop = (float) first.top + first.dotY - 10.0f, lineBottom = (float) last.top + last.dotY + 10.0f;
             g.setColour (theme::accent.withAlpha (0.28f + 0.6f * flash));
-            g.fillRect (juce::Rectangle<float> (xOf (u.phase) - 1.0f - flash, from, 2.0f + 2.0f * flash, to - from));
+            g.fillRect (juce::Rectangle<float> (xOf (u.phase) - 1.0f - flash, lineTop, 2.0f + 2.0f * flash, lineBottom - lineTop));
         }
 
         // The hits: a dot where each one sounds and a soft bar for how long it lasts.
         const auto mouse = getMouseXYRelative();
         const auto hovered = isMouseOver() ? hitAt (mouse) : std::pair<int, int> { -1, -1 };
-        for (int i = 0; i < p.numLayers; ++i)
+        for (int i : order)
         {
             const auto& l = p.layers[(size_t) i];
             const auto col = PolyrhythmPanel::layerColour (i);
@@ -505,7 +532,7 @@ namespace gl
             const auto box = juce::Rectangle<float> (at.x + 14.0f, at.y - 22.0f, 96.0f, 18.0f);
             g.setColour (theme::background.withAlpha (0.9f));
             g.fillRoundedRectangle (box, 4.0f);
-            g.setColour (PolyrhythmPanel::layerColour (dragLayer));
+            g.setColour (owner.colourOf (dragLayer));
             g.drawRoundedRectangle (box, 4.0f, 1.0f);
             g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
             g.drawText (dragParts == 1 && ! dragOwn ? juce::String ("one hit") : text, box, juce::Justification::centred);
@@ -521,7 +548,7 @@ namespace gl
     void LanesView::mouseDown (const juce::MouseEvent& e)
     {
         owner.grabKeyboardFocus();   // Ctrl + Z / Ctrl + Y work after a click here
-        const auto rows = layoutRows (owner.poly, getWidth());
+        const auto rows = shownRows();
         for (int i = 0; i < (int) rows.size(); ++i)
             if (e.y >= rows[(size_t) i].top && e.y < rows[(size_t) i].top + rows[(size_t) i].height) owner.selectLayer (i);
         const auto [layer, hit] = hitAt (e.getPosition());
@@ -750,7 +777,7 @@ namespace gl
         const auto& p = owner.poly;
         const int layer = std::clamp (owner.selectedLayer, 0, p.numLayers - 1);
         const auto& l = p.layers[(size_t) layer];
-        const auto col = PolyrhythmPanel::layerColour (layer);
+        const auto col = owner.colourOf (layer);
         const double pos = owner.position();
 
         // The path on top.
@@ -1040,8 +1067,8 @@ namespace gl
                 if (! polyAudible (p, i)) continue;
                 std::vector<bool> on ((size_t) grid, false);
                 for (int k : polyGridHits (p, i, grid)) on[(size_t) k] = together[(size_t) k] = true;
-                rowLabel ("Layer " + juce::String (i + 1), PolyrhythmPanel::layerColour (i));
-                cells (on, PolyrhythmPanel::layerColour (i));
+                rowLabel ("Layer " + juce::String (i + 1), owner.colourOf (i));
+                cells (on, owner.colourOf (i));
             }
             rowLabel ("Together", theme::text);
             cells (together, theme::text.withAlpha (0.85f));
@@ -1202,17 +1229,17 @@ namespace gl
 
     void LayerRow::mouseDrag (const juce::MouseEvent& e)
     {
-        if (movingLayer && std::abs (e.getDistanceFromDragStartY()) > 3)
-            owner.showDrop (owner.dropTarget (e.getScreenY()));
+        if (movingLayer && (owner.layerDragging() || std::abs (e.getDistanceFromDragStartY()) > 3))
+        {
+            toFront (false);   // above the rows it passes
+            owner.dragLayer (index, e.getScreenY());
+        }
     }
 
-    void LayerRow::mouseUp (const juce::MouseEvent& e)
+    void LayerRow::mouseUp (const juce::MouseEvent&)
     {
-        if (movingLayer && std::abs (e.getDistanceFromDragStartY()) > 3)
-        {
-            owner.showDrop (-1);
-            owner.moveLayer (index, owner.dropTarget (e.getScreenY()));   // rebuilds the rows after this click
-        }
+        if (movingLayer && owner.layerDragging())
+            owner.dropLayer();   // it eases into its place; the rows are rebuilt after this click
         movingLayer = false;
     }
 
@@ -1220,15 +1247,15 @@ namespace gl
     {
         if (chipArea().expanded (2.0f).contains (getMouseXYRelative().toFloat()))
             return "Layer " + juce::String (index + 1) + "\nClick: show its steps in the step editor and its pattern above.\n"
-                   "Drag up or down: move the layer to another place (a gold line shows where). The colours stay with "
-                   "the places: layer 1 is always gold. Layer 1 also keeps playing in Gaps.";
+                   "Drag up or down: move the layer to another place; the other layers slide out of its way. Its colour "
+                   "goes with it. The top layer is layer 1 (it keeps playing in Gaps).";
         return {};
     }
 
     void LayerRow::paint (juce::Graphics& g)
     {
         const auto chip = chipArea();
-        g.setColour (PolyrhythmPanel::layerColour (index));
+        g.setColour (owner.colourOf (index));
         g.fillRoundedRectangle (chip, 5.0f);
         if (owner.selectedLayer == index)   // its pattern is in the Pattern box
         {
@@ -1465,7 +1492,7 @@ namespace gl
     {
         selectedLayer = std::clamp (selectedLayer, 0, poly.numLayers - 1);
         patternLabel.setText ("Layer " + juce::String (selectedLayer + 1) + " pattern", juce::dontSendNotification);
-        patternLabel.setColour (juce::Label::textColourId, layerColour (selectedLayer));
+        patternLabel.setColour (juce::Label::textColourId, colourOf (selectedLayer));
         if (! patternBox.hasKeyboardFocus (true))
         {
             patternBox.setText (poly.layers[(size_t) selectedLayer].patternText(), juce::dontSendNotification);
@@ -1597,6 +1624,12 @@ namespace gl
         if (poly.numLayers >= kMaxPolyLayers) return;
         const int last = poly.layers[(size_t) poly.numLayers - 1].pulses;
         poly.layers[(size_t) poly.numLayers] = polyDefaultLayer (poly.numLayers, std::min (kMaxPolyPulses, last + 1));
+        for (int c = 0; c < kMaxPolyLayers; ++c)   // a colour no other layer has
+            if (std::none_of (poly.layers.begin(), poly.layers.begin() + poly.numLayers, [c] (const PolyLayer& l) { return l.colour == c; }))
+            {
+                poly.layers[(size_t) poly.numLayers].colour = c;
+                break;
+            }
         ++poly.numLayers;
         changed (true);
     }
@@ -1629,31 +1662,74 @@ namespace gl
                                          { if (safe != nullptr) safe->changed (true); });
     }
 
-    int PolyrhythmPanel::dropTarget (int screenY) const
+    float PolyrhythmPanel::rowSlot (int layer) const
     {
-        // The row whose middle is nearest: above the first row's middle = the top, below the last = the bottom.
-        const int y = getLocalPoint (nullptr, juce::Point<int> (0, screenY)).y;
-        int target = 0;
-        for (int i = 0; i < rows.size(); ++i)
-            if (y > rows[i]->getBounds().getCentreY()) target = i;
-        if (rows.size() > 0 && y < rows[0]->getBounds().getCentreY()) target = 0;
-        return target;
+        if (layer == draggingLayer) return dragSlot;
+        if (layer < 0 || layer >= (int) slides.size()) return (float) layer;
+        // Ease in and out (slow start, slow end) from where it was to its new place.
+        const auto& s = slides[(size_t) layer];
+        const double t = juce::jlimit (0.0, 1.0, (juce::Time::getMillisecondCounterHiRes() - s.start) / kSlideMs);
+        const double eased = t < 0.5 ? 4.0 * t * t * t : 1.0 - std::pow (-2.0 * t + 2.0, 3.0) / 2.0;
+        return s.from + (s.to - s.from) * (float) eased;
     }
 
-    void PolyrhythmPanel::showDrop (int target)
+    bool PolyrhythmPanel::sliding() const
     {
-        dropAt = target;
-        repaint();
+        const double now = juce::Time::getMillisecondCounterHiRes();
+        return draggingLayer >= 0 || std::any_of (slides.begin(), slides.end(), [now] (const Slide& s) { return now - s.start < kSlideMs; });
     }
 
-    void PolyrhythmPanel::paintOverChildren (juce::Graphics& g)
+    void PolyrhythmPanel::slideTo (int layer, float slot)
     {
-        if (dropAt < 0 || dropAt >= rows.size()) return;
-        // A gold line where the dragged layer will go: above the row it takes the place of, or below the last row.
-        const auto r = rows[dropAt]->getBounds();
-        const float y = (float) (dropAt > selectedLayer ? r.getBottom() : r.getY());   // the dragged layer is the selected one
-        g.setColour (theme::accent);
-        g.fillRoundedRectangle (juce::Rectangle<float> ((float) r.getX(), y - 1.5f, (float) (lanes.getRight() - r.getX()), 3.0f), 1.5f);
+        if ((int) slides.size() < poly.numLayers)
+            for (int i = (int) slides.size(); i < poly.numLayers; ++i) slides.push_back ({ (float) i, (float) i, 0.0 });
+        auto& s = slides[(size_t) layer];
+        if (std::abs (s.to - slot) < 1.0e-4f) return;
+        s = { rowSlot (layer), slot, juce::Time::getMillisecondCounterHiRes() };   // from where it is now
+    }
+
+    void PolyrhythmPanel::placeRows()
+    {
+        for (int i = 0; i < rows.size() && i < poly.numLayers; ++i)
+            rows[i]->setBounds (12, lanes.getY() + LanesView::kRuler + juce::roundToInt (rowSlot (i) * (float) LanesView::kRow),
+                                LayerRow::kWidth, LanesView::kRow);
+        lanes.repaint();
+    }
+
+    void PolyrhythmPanel::dragLayer (int layer, int screenY)
+    {
+        const float y = (float) getLocalPoint (nullptr, juce::Point<int> (0, screenY)).y - (float) (lanes.getY() + LanesView::kRuler);
+        if (draggingLayer != layer)
+        {
+            draggingLayer = layer;
+            grabOffset = y - rowSlot (layer) * (float) LanesView::kRow;   // keep the spot of the row that was grabbed
+        }
+        // The dragged row follows the mouse (a little past the ends at most); the others make room.
+        dragSlot = juce::jlimit (-0.4f, (float) poly.numLayers - 0.6f, (y - grabOffset) / (float) LanesView::kRow);
+        const int target = juce::jlimit (0, poly.numLayers - 1, juce::roundToInt (dragSlot));
+        for (int i = 0; i < poly.numLayers; ++i)
+            if (i != layer)
+                slideTo (i, (float) (i > layer && i <= target ? i - 1 : i < layer && i >= target ? i + 1 : i));
+        placeRows();
+    }
+
+    void PolyrhythmPanel::dropLayer()
+    {
+        if (draggingLayer < 0) return;
+        const int from = draggingLayer, to = juce::jlimit (0, poly.numLayers - 1, juce::roundToInt (dragSlot));
+        // Where every row is now, by layer, so the new order starts from there and eases into place.
+        std::vector<float> now;
+        for (int i = 0; i < poly.numLayers; ++i) now.push_back (rowSlot (i));
+        draggingLayer = -1;
+        std::vector<int> order;   // new place -> old layer
+        for (int i = 0; i < poly.numLayers; ++i) if (i != from) order.push_back (i);
+        order.insert (order.begin() + to, from);
+        slides.assign ((size_t) poly.numLayers, {});
+        const double start = juce::Time::getMillisecondCounterHiRes();
+        for (int j = 0; j < poly.numLayers; ++j)
+            slides[(size_t) j] = { now[(size_t) order[(size_t) j]], (float) j, start };
+        if (from != to) moveLayer (from, to);
+        else placeRows();
     }
 
     void PolyrhythmPanel::togglePlay()
@@ -1671,6 +1747,7 @@ namespace gl
             lanes.repaint();
             tree.repaint();   // its playhead and flashing hits move every frame too
         }
+        if (sliding()) placeRows();   // rows easing into their places after a layer was moved
         if (playing != wasPlaying)
             playButton.setButtonText (playing ? "Stop" : "Play");
         wasPlaying = playing;
@@ -1731,10 +1808,8 @@ namespace gl
         redoButton.setBounds (undoButton.getRight() + 4, header, 54, 26);
         patternLabel.setBounds (redoButton.getRight() + 8, header, 120, 26);
         patternBox.setBounds (patternLabel.getRight() + 6, header, std::max (120, midiBox.getX() - 16 - patternLabel.getRight() - 6), 26);
-        const auto laneRows = LanesView::layoutRows (poly, width - 12 - lanesX);
         lanes.setBounds (lanesX, header + 30, width - 12 - lanesX, LanesView::heightFor (poly, width - 12 - lanesX));
-        for (int i = 0; i < rows.size() && i < (int) laneRows.size(); ++i)
-            rows[i]->setBounds (12, lanes.getY() + laneRows[(size_t) i].top, LayerRow::kWidth, laneRows[(size_t) i].height);
+        placeRows();
         tree.setBounds (12, lanes.getBottom() + 12, width - 24, tree.heightFor());
     }
 
