@@ -24,6 +24,7 @@ namespace gl::theme
     inline const juce::Colour good        { 0xff3ecf6e };
     inline const juce::Colour bad         { 0xffff4d5e };
     inline const juce::Colour accent      { 0xffffc94a };
+    inline const juce::Colour timeSig     { 0xff36e2c8 }; // teal: time signatures in the tab view's ruler
     inline const juce::Colour onAccent    { 0xff1b1c20 }; // text on an accent-coloured button
     inline const juce::Colour outline     { 0xff3a3f4a }; // thin edge of buttons, boxes and text fields
 

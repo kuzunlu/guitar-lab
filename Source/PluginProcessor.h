@@ -1,8 +1,10 @@
 #pragma once
 
+#include "Audio/PercussionVoices.h"
 #include "Audio/PluckSynth.h"
 #include "Midi/MidiRenderer.h"
 #include "Midi/Phrase.h"
+#include "Midi/Polyrhythm.h"
 #include "Theory/Instrument.h"
 #include "Theory/Reharm.h"
 #include "Theory/Trainer.h"
@@ -159,6 +161,7 @@ public:
 
         // Play & Write
         std::vector<std::string> phraseUndo;
+        std::vector<std::string> phraseRedo;     // what Undo took back (Ctrl + Y); a new change clears it
         std::vector<gl::NoteEvent> clipboard;
         double phraseCursor = 0.0;
         int phraseSelected = -1;
@@ -169,6 +172,12 @@ public:
         std::vector<gl::TimedChord> phraseIdeas;  // "Recommend": ideas for the chord at the cursor
         unsigned phraseIdeaRound = 0;
         gl::Key phraseIdeaKey;
+
+        // Polyrhythm: Undo / Redo (the whole tab as polyToText). polyCurrent = the state after the last change; a change
+        // after a pause (or a checkpoint) starts a new step, so one slider drag is one step.
+        std::vector<std::string> polyUndo, polyRedo;
+        std::string polyCurrent;
+        double polyLastChange = 0.0;
     } work;
     int  reharmKeyTonic = 0;
     bool reharmKeyMinor = false;
@@ -196,9 +205,6 @@ public:
     void cancelCountIn() { countingIn = false; }
     bool isCountingIn() const { return countingIn.load(); }
     std::atomic<int> countInBeat { 0 };  // 1, 2 ... while counting in (for the display)
-    // The phrase's bar and click length in quarter notes (set by phraseChanged): 3/4 = 3 and 1, 6/8 = 3 and 1.5
-    // (a click per dotted quarter), 7/8 = 3.5 and 0.5 (a click per 8th).
-    std::atomic<double> barBeats { 4.0 }, clickBeats { 1.0 };
 
     // Short sounds for the calibration wizard, mixed into the audio output only (never MIDI). Message thread.
     enum class Cue { None, Start, Ok, Problem };
@@ -211,6 +217,21 @@ public:
     std::array<std::atomic<bool>, 128> externalNotes {};              // notes coming in from the host
 
     std::function<void()> onStateLoaded; // the editor refreshes itself when a project is loaded
+
+    // Tap rhythm (Play & Write): while set, Play plays this phrase instead (the rest of the phrase as backing, longer so
+    // Play does not loop back). Message thread; call phraseChanged() after setting or clearing it.
+    std::unique_ptr<gl::Phrase> playbackPhrase;
+    std::atomic<double> playheadMs { 0.0 };   // when playheadBeat was last set (Time::getMillisecondCounterHiRes)
+    std::atomic<bool> forceClicks { false };  // Tap rhythm: the metronome clicks even when its switch is off
+
+    // --- Polyrhythm tab: its own clock; every hit is a MIDI note and (built-in sound on) a hit in the audio ---
+    gl::Polyrhythm polyrhythm;           // message thread; saved with the project; call polyChanged() after editing it
+    void polyChanged();                  // hands a copy to the audio thread
+    void setPolyPlaying (bool play);     // Play starts at the start of a cycle
+    bool isPolyPlaying() const { return polyPlaying.load(); }
+    // Where it is: polyPosition beats since Play (-1 = stopped) at polyPositionMs (Time::getMillisecondCounterHiRes),
+    // moving polyBeatsPerMs; polyBpmNow = the tempo now (Speed up changes it).
+    std::atomic<double> polyPosition { -1.0 }, polyPositionMs { 0.0 }, polyBeatsPerMs { 0.0 }, polyBpmNow { 0.0 };
 
     // --- Guitar-to-MIDI tracking ---
     gl::Calibration calibration;         // message thread; copied into the tracker by rebuildTracker()
@@ -250,6 +271,7 @@ public:
 private:
     juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     void handleAsyncUpdate() override;  // host tempo or a setting changed: re-render / rebuild the tracker
+    void processPart (juce::AudioBuffer<float>&, juce::MidiBuffer&, int partOffset); // processBlock's work
     void parameterChanged (const juce::String& id, float) override;
     std::atomic<bool> trackerDirty { false };
     static const std::vector<const char*>& listenedParams();
@@ -260,7 +282,27 @@ private:
 
     // Metronome clicks (audio thread): short beeps, higher on the first beat of a bar.
     struct ClickPlan { int count = 0; std::array<int, 16> at {}; std::array<bool, 16> accent {}; };
-    void addClicks (ClickPlan& plan, double fromBeat, double toBeat, double samplesPerBeat, double beatOffset) const;
+    // The phrase's time signatures for the audio thread: from `start` (beats) on, bars of `bar` beats clicked at `clicks`
+    // (quarter notes from the bar start; the first is accented). phraseChanged / startCountIn fill them under meterLock
+    // and bump meterVersion; processBlock copies them with a try-lock when the version changed (no allocation).
+    struct MeterPart { double start = 0.0, bar = 4.0; std::array<double, 16> clicks {}; int numClicks = 0; };
+    static MeterPart meterPartOf (const gl::MeterChange& m, double start);
+    // The metronome clicks in [fromBeat, toBeat) (past the loop length the parts repeat, like the phrase's playback).
+    static void addPartClicks (ClickPlan& plan, const MeterPart* parts, int numParts, double loop,
+                               double fromBeat, double toBeat, double samplesPerBeat);
+    static constexpr int kMaxMeterParts = 64;
+    juce::SpinLock meterLock;
+    std::array<MeterPart, kMaxMeterParts> meterParts {}, audioMeterParts {};
+    int    numMeterParts = 1, audioNumMeterParts = 1;
+    double meterLoop = 0.0, audioMeterLoop = 0.0;   // the phrase length when it has more than one part, else 0
+    MeterPart countInPart, audioCountInPart;        // the count-in bar (the time signature where Play starts)
+    // The phrase's tempo changes for the audio thread (copied with the time signatures): from `start` beats on, `bpm`.
+    struct TempoPart { double start = 0.0, bpm = 120.0; };
+    std::array<TempoPart, kMaxMeterParts> tempoParts {}, audioTempoParts {};
+    int numTempoParts = 0, audioNumTempoParts = 0;
+    double tempoAt (double beat, double firstBpm) const;   // audio thread: Play's tempo there (looped like the phrase)
+    std::atomic<int> meterVersion { 0 };
+    int audioMeterVersion = -1;
     void renderClicks (juce::AudioBuffer<float>& audio, const ClickPlan& plan);
     int    clickLeft = 0, clickTotal = 1;
     double clickPhase = 0.0, clickFreq = 1000.0;
@@ -274,12 +316,30 @@ private:
     std::atomic<bool> countingIn { false }, countInReset { false }, countInRecord { false };
     std::atomic<double> countInStart { 0.0 };
     double countInClock = 0.0;
+    // Polyrhythm (audio thread): polyChanged() writes polyShared under polyLock; the audio thread copies it with a
+    // try-lock when polyVersion changed.
+    // Hits in this block: MIDI notes into out (note-offs half a step later, polyOffs), the built-in hits when `sound`.
+    // transport / ppqStart / bpm = the DAW's or Guitar Lab's own Play (Follow tempo uses them).
+    void renderPolyrhythm (juce::AudioBuffer<float>& audio, juce::MidiBuffer& out, bool transport, double ppqStart,
+                           double bpm, bool sound);
+    struct PolyOff { int channel = 0, note = 0, due = 0; };
+    std::array<PolyOff, 128> polyOffs {};
+    int numPolyOffs = 0;
+    juce::SpinLock polyLock;
+    gl::Polyrhythm polyShared, audioPoly;
+    std::atomic<int> polyVersion { 0 };
+    int audioPolyVersion = -1;
+    std::atomic<bool> polyPlaying { false }, polyRestart { false };
+    double polyClock = 0.0;               // beats since Play
+    gl::PercussionVoices percussion;
+    std::vector<float> polyMix;           // one block of the hits (mono), sized in prepareToPlay
     void allNotesOff (juce::MidiBuffer& out, int samplePos);
     void track (const juce::MidiMessage& m);
 
     gl::PluckSynth synth;
     juce::MidiMessageCollector liveCollector;
     juce::MidiBuffer midiOutput;
+    juce::MidiBuffer partMidi, wholeMidi; // only for a block bigger than prepareToPlay said (processBlock)
 
     juce::SpinLock eventsLock;
     std::shared_ptr<std::vector<gl::MidiEvent>> events = std::make_shared<std::vector<gl::MidiEvent>>();
@@ -326,5 +386,6 @@ private:
     bool   recordUsesTransport = false;
     double recordClock = 0.0;
 
+    JUCE_DECLARE_WEAK_REFERENCEABLE (GuitarLabProcessor)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GuitarLabProcessor)
 };

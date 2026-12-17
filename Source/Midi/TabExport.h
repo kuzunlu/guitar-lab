@@ -3,11 +3,18 @@
 #include "Midi/Phrase.h"
 
 #include <string>
+#include <vector>
 
 namespace gl
 {
-    // Short tab text for one note, as on screen: "h7", "PM5", "<12>", "7b2r", "5/9", "7~", "x".
+    // Short tab text for one note, as on screen: "h7", "<12>", "7b2r", "5/9", "7~", "x". Palm mute and let ring are not
+    // in it: they are sections above the tab (markSections).
     std::string noteTabText (const NoteEvent& n, bool slideTargetFollows = false); // true: "10/", the 12 is its own note
+
+    // Palm mute (or let ring) as sections over the tab, like a tab book ("P.M. - - -"), in beats: from the first marked
+    // note to the end of the last, while the marked notes follow within a beat and no unmarked note starts in between.
+    struct MarkSection { double start = 0.0, end = 0.0; };
+    std::vector<MarkSection> markSections (const Phrase& p, bool palmMute);   // false = let ring
 
     struct TabExportInfo
     {

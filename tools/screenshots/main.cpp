@@ -166,7 +166,13 @@ namespace
         auto slide = note (3, 7, 4.0, 1.0);         slide.slide = SlideType::SlideTo; slide.slideToFret = 9; ph.notes.push_back (slide);
         auto br = note (1, 8, 5.0, 1.5);            br.bend = makeBend (BendPreset::BendAndRelease, 2.0); br.vibrato = true; ph.notes.push_back (br);
         auto in = note (0, 5, 6.5, 1.5);            in.slide = SlideType::SlideInBelow; in.slideDistance = 3; ph.notes.push_back (in);
-        for (int i = 0; i < 4; ++i) ph.notes.push_back (note (5, 0, 8.0 + i * 0.5, 0.5, Technique::PalmMute));
+        for (int i = 0; i < 4; ++i)
+        {
+            auto pm = note (5, 0, 8.0 + i * 0.5, 0.5, i == 3 ? Technique::HammerOn : Technique::Normal);
+            if (i == 3) pm.fret = 3;   // a palm-muted hammer-on
+            pm.palmMute = true;
+            ph.notes.push_back (pm);
+        }
 
         Voicing a5 { { -1, -1, -1, 7, 7, 5 } };
         ph.addChord (a5, 10.0, 2.0, 110, true, 15.0, 120.0);
@@ -343,6 +349,29 @@ namespace
         setParam (proc, ParamIDs::trackMode, 1);
         tabs->setCurrentTabIndex (1);
         picture ("write");
+        {
+            // The writing settings flow into rows: at any width no control is squeezed or lies on another.
+            auto* write = tabs->getCurrentContentComponent();
+            for (int w : { 1100, 1500, 2000 })
+            {
+                ed->setSize (w, 900);
+                pump (40);
+                writePng (write->createComponentSnapshot (write->getLocalBounds()), "write-" + juce::String (w) + ".jpg");
+                std::vector<juce::Component*> shown;
+                for (auto* c : write->getChildren())
+                    if (c->isVisible() && ! c->getBounds().isEmpty()
+                        && (dynamic_cast<juce::Button*> (c) || dynamic_cast<juce::Slider*> (c) || dynamic_cast<juce::ComboBox*> (c)))
+                        shown.push_back (c);
+                for (size_t i = 0; i < shown.size(); ++i)
+                {
+                    check (write->getLocalBounds().contains (shown[i]->getBounds()), ("write control outside: " + shown[i]->getName()).toRawUTF8());
+                    for (size_t j = i + 1; j < shown.size(); ++j)
+                        check (! shown[i]->getBounds().intersects (shown[j]->getBounds()), "write controls overlap");
+                }
+            }
+            ed->setSize (1100, 560);
+            pump (40);
+        }
         tabs->setCurrentTabIndex (2);
         picture ("shapes");
         tabs->setCurrentTabIndex (3);
@@ -402,6 +431,150 @@ namespace
                 check (strip->chords.size() == 3, "undo removes both inserted chords");
             }
         }
+        tabs->setCurrentTabIndex (5);
+        picture ("polyrhythm");
+        {
+            // Seven layers, played for a moment: the hits sound (audio only) and the picture moves.
+            auto* polyPanel = tabs->getCurrentContentComponent();
+
+            // Split steps: 4:3 with the 4 as 1 (2 3) 4 (5 6 7 8), then the 3's first step dragged up into 3 parts.
+            selectItem (comboWithItem (root, "4:3"), "4:3");
+            gl::polySetPattern (proc.polyrhythm.layers[0], "1 (2 3) 4 (5 6 7 8)");
+            dynamic_cast<PolyrhythmPanel*> (polyPanel)->refresh();
+            if (auto* lanes = findComp<LanesView> (polyPanel, [] (auto&) { return true; }))
+            {
+                auto mouse = [lanes] (juce::Point<float> at, juce::Point<float> down, juce::ModifierKeys mods = {})
+                {
+                    const auto now = juce::Time::getCurrentTime();
+                    return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at, mods, 0, 0, 0, 0, 0,
+                                             lanes, lanes, now, down, now, 1, false);
+                };
+                const juce::Point<float> hit (12.0f, (float) (LanesView::kRuler + LanesView::kRow + 19));
+                lanes->mouseDown (mouse (hit, hit));
+                lanes->mouseDrag (mouse (hit.translated (0.0f, -34.0f), hit));
+                lanes->mouseUp (mouse (hit.translated (0.0f, -34.0f), hit));
+                check (proc.polyrhythm.layers[1].patternText() == "(1 2 3) 4 5", "dragging a hit up splits its step");
+                auto* panel = dynamic_cast<PolyrhythmPanel*> (polyPanel);
+                panel->keyPressed (juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0));
+                check (proc.polyrhythm.layers[1].patternText() == "1 2 3", "Ctrl + Z takes the split back (one step for the drag)");
+                panel->keyPressed (juce::KeyPress ('y', juce::ModifierKeys::commandModifier, 0));
+                check (proc.polyrhythm.layers[1].patternText() == "(1 2 3) 4 5", "Ctrl + Y brings it back");
+                lanes->mouseDown (mouse (hit, hit));
+                lanes->mouseUp (mouse (hit, hit));
+                check (proc.polyrhythm.layers[1].hitRest[0], "a click without a drag makes the hit silent");
+                lanes->mouseDown (mouse (hit, hit));
+                lanes->mouseUp (mouse (hit, hit));
+            }
+            juce::AudioBuffer<float> splitAudio (2, 512);
+            juce::MidiBuffer splitMidi;
+            proc.setPolyPlaying (true);
+            for (int i = 0; i < 70; ++i) { splitAudio.clear(); splitMidi.clear(); proc.processBlock (splitAudio, splitMidi); }
+            pump (40);
+            writePng (polyPanel->createComponentSnapshot (polyPanel->getLocalBounds()), "polyrhythm-split.jpg");
+            proc.setPolyPlaying (false);
+            // Many small and nested groups: the bracket numbers must not run into each other.
+            gl::polySetPattern (proc.polyrhythm.layers[0], "(1 (2 3 4) 5) (6 7 (8 9)) (10 (11 12 (13 14)) 15 16 17) 18 (19 20 21 22 23)");
+            dynamic_cast<PolyrhythmPanel*> (polyPanel)->refresh();
+            pump (40);
+            writePng (polyPanel->createComponentSnapshot (polyPanel->getLocalBounds()), "polyrhythm-nested.jpg");
+            // The step editor: zoom into the first step's group, split a part, remove it again, zoom out.
+            if (auto* tree = findComp<RhythmTreeView> (polyPanel, [] (auto&) { return true; }))
+            {
+                dynamic_cast<PolyrhythmPanel*> (polyPanel)->selectLayer (0);
+                tree->zoomTo ({ 0 });
+                pump (40);
+                writePng (polyPanel->createComponentSnapshot (polyPanel->getLocalBounds()), "polyrhythm-zoomed.jpg");
+                const auto before = proc.polyrhythm.layers[0].patternText();
+                tree->split ({ 0, 0 });
+                check (proc.polyrhythm.layers[0].patternText() == "((1 2) (3 4 5) 6) (7 8 (9 10)) (11 (12 13 (14 15)) 16 17 18) 19 (20 21 22 23 24)",
+                       ("step editor: + splits a part, got " + proc.polyrhythm.layers[0].patternText()).c_str());
+                tree->remove ({ 0, 0 });
+                check (proc.polyrhythm.layers[0].patternText() == "((1 2 3) 4) (5 6 (7 8)) (9 (10 11 (12 13)) 14 15 16) 17 (18 19 20 21 22)",
+                       ("step editor: - removes a part, got " + proc.polyrhythm.layers[0].patternText()).c_str());
+                juce::ignoreUnused (before);
+                tree->zoomTo ({});
+                check (tree->zoomed().empty(), "step editor: zoom out");
+            }
+            // A polymeter: 5 against 7 on 16ths over the beat, seen in its 2nd cycle (the groups have moved).
+            selectItem (comboWithItem (root, "5 vs 7 on 16ths (own lengths)"), "5 vs 7 on 16ths (own lengths)");
+            check (proc.polyrhythm.layers[0].length == 1.25, "polymeter preset sets own lengths");
+            {
+                juce::AudioBuffer<float> meterAudio (2, 512);
+                juce::MidiBuffer meterMidi;
+                proc.setPolyPlaying (true);
+                for (int i = 0; i < 300; ++i) { meterAudio.clear(); meterMidi.clear(); proc.processBlock (meterAudio, meterMidi); }
+                pump (40);
+                writePng (polyPanel->createComponentSnapshot (polyPanel->getLocalBounds()), "polymeter.jpg");
+                proc.setPolyPlaying (false);
+            }
+            // Moving a layer: the 5-sixteenth layer from the top to the bottom, then Undo puts it back.
+            {
+                auto* panel = dynamic_cast<PolyrhythmPanel*> (polyPanel);
+                panel->moveLayer (0, 2);
+                pump (60);
+                check (proc.polyrhythm.layers[2].length == 1.25 && proc.polyrhythm.layers[0].length == 1.75
+                       && panel->selectedLayer == 2, "a layer moves to another place");
+                panel->undo();
+                check (proc.polyrhythm.layers[0].length == 1.25, "Undo puts the moved layer back");
+            }
+
+            selectItem (comboWithItem (root, "2 to 8 (7 layers)"), "2 to 8 (7 layers)");
+            check (proc.polyrhythm.numLayers == 7, "polyrhythm preset gives 7 layers");
+            juce::AudioBuffer<float> audio (2, 512);
+            juce::MidiBuffer midi;
+            for (int i = 0; i < 20; ++i) { audio.clear(); midi.clear(); proc.processBlock (audio, midi); }   // earlier previews
+            proc.allLiveNotesOff();
+            for (int i = 0; i < 4; ++i) { audio.clear(); midi.clear(); proc.processBlock (audio, midi); }
+            proc.setPolyPlaying (true);
+            float loudest = 0.0f;
+            int ons = 0, offs = 0, otherChannel = 0;
+            auto run = [&] (int blocks)
+            {
+                for (int i = 0; i < blocks; ++i)
+                {
+                    audio.clear();
+                    midi.clear();
+                    proc.processBlock (audio, midi);
+                    loudest = std::max (loudest, audio.getMagnitude (0, 0, 512));
+                    for (const auto meta : midi)
+                    {
+                        const auto m = meta.getMessage();
+                        if (! m.isNoteOnOrOff()) continue;   // setup messages are fine
+                        (m.isNoteOn() ? ons : offs) += 1;
+                        otherChannel += m.getChannel() != 10 ? 1 : 0;
+                    }
+                }
+            };
+            run (60);
+            check (loudest > 0.05f, "polyrhythm hits are heard");
+            check (ons > 10 && otherChannel == 0, "polyrhythm hits are MIDI notes on channel 10");
+            check (offs >= ons - 7, "polyrhythm notes end");
+            setParam (proc, ParamIDs::synthOn, 0);
+            run (40);   // hits from before still fade out
+            loudest = 0.0f;
+            const int onsBefore = ons;
+            run (40);
+            check (loudest < 1.0e-4f && ons > onsBefore, "built-in sound off: MIDI only");
+            setParam (proc, ParamIDs::synthOn, 1);
+            // Follow tempo: the cycles follow Guitar Lab's own Play (4-beat cycle = one bar).
+            proc.polyrhythm.followTempo = true;
+            proc.polyChanged();
+            proc.setInternalPlaying (true, 6.0);
+            run (10);
+            check (std::abs (proc.polyPosition.load() - proc.playheadBeat.load()) < 1.0e-6, "follow tempo locks to Play");
+            proc.setInternalPlaying (false);
+            proc.polyrhythm.followTempo = false;
+            proc.polyChanged();
+            run (2);
+            pump (40);
+            writePng (polyPanel->createComponentSnapshot (polyPanel->getLocalBounds()), "polyrhythm-playing.jpg");
+            ed->setSize (1600, 900);
+            pump (40);
+            writePng (polyPanel->createComponentSnapshot (polyPanel->getLocalBounds()), "polyrhythm-wide.jpg");
+            ed->setSize (1100, 560);
+            tabs->setCurrentTabIndex (4);
+            check (! proc.isPolyPlaying(), "another tab stops the polyrhythm");
+        }
         tabs->setCurrentTabIndex (4);
         auto* quiz = comboWithItem (root, "Ear: interval");
         selectItem (quiz, "Ear: interval");
@@ -452,6 +625,99 @@ namespace
         ed->setVisible (true);
         tabs = findComp<juce::TabbedComponent> (ed.get(), [] (auto&) { return true; });
         tabs->setCurrentTabIndex (1);
+
+        // Ctrl + Z takes a change back, Ctrl + Y brings it back again.
+        if (auto* write = findComp<PhrasePanel> (ed.get(), [] (auto&) { return true; }))
+        {
+            const auto lick = proc.phrase.notes.size();
+            const juce::KeyPress ctrlZ ('z', juce::ModifierKeys::ctrlModifier, 0), ctrlY ('y', juce::ModifierKeys::ctrlModifier, 0);
+            click (button (write, "Clear"), "clear phrase");
+            write->keyPressed (ctrlZ);
+            check (lick > 0 && proc.phrase.notes.size() == lick, "Ctrl + Z brings the cleared notes back");
+            write->keyPressed (ctrlY);
+            check (proc.phrase.notes.empty(), "Ctrl + Y clears them again");
+            write->keyPressed (ctrlZ);
+            check (proc.phrase.notes.size() == lick, "Ctrl + Z after Ctrl + Y");
+
+            // 7/8 from bar 3 on: the bar lines and the ruler follow (a picture to check by eye).
+            const auto saved = proc.phrase;
+            proc.phrase.setMeterFrom (2, 7, 8, { 3, 2, 2 });
+            proc.phrase.setTempoFrom (3, 140.0, 100.0);
+            proc.phraseChanged();
+            write->refresh();
+            picture ("meters");
+            if (auto* view = findComp<juce::Viewport> (write, [] (juce::Viewport& v) { return dynamic_cast<TabView*> (v.getViewedComponent()) != nullptr; }))
+            {
+                pump (80);
+                writePng (view->createComponentSnapshot (view->getLocalBounds()), "meters-tab.jpg");
+                // The mouse wheel over the tab view never moves it sideways.
+                for (int i = 0; i < 4; ++i) click (button (write, "+"), "zoom in");   // the phrase is wider than the view
+                pump (40);
+                view->setViewPosition (0, 0);
+                auto* tabView = view->getViewedComponent();
+                const juce::MouseEvent wheelAt (juce::Desktop::getInstance().getMainMouseSource(), { 100.0f, 80.0f }, {}, 1.0f, 0.0f, 0.0f,
+                                                0.0f, 0.0f, tabView, tabView, juce::Time::getCurrentTime(), { 100.0f, 80.0f },
+                                                juce::Time::getCurrentTime(), 1, false);
+                juce::MouseWheelDetails down {};
+                down.deltaY = -0.5f;
+                tabView->mouseWheelMove (wheelAt, down);
+                check (tabView->getWidth() > view->getWidth() && view->getViewPositionX() == 0, "mouse wheel moves the tab view sideways");
+                click (button (write, "Fit"), "zoom to fit");
+            }
+            proc.phrase = saved;
+            proc.phraseChanged();
+            write->refresh();
+
+            // Tap rhythm: three notes written side by side get the tapped rhythm (snapped to 1/4); the note after them
+            // moves along; Esc changes nothing.
+            auto* tapTab = findComp<TabView> (write, [] (auto&) { return true; });
+            auto* snap = findComp<juce::ComboBox> (write, [] (juce::ComboBox& b) { return b.getTooltip().startsWith ("Snap"); });
+            if (tapTab != nullptr && snap != nullptr)
+            {
+                setParam (proc, ParamIDs::internalBpm, 120.0f);
+                snap->setSelectedId (5);   // 1/4
+                Phrase riff;
+                riff.lengthBeats = 8.0;
+                for (int i = 0; i < 3; ++i) { NoteEvent n; n.string = 1; n.fret = 3 + 2 * i; n.start = i * 0.25; n.length = 0.25; riff.notes.push_back (n); }
+                NoteEvent after; after.string = 2; after.fret = 5; after.start = 1.0; after.length = 0.5; riff.notes.push_back (after);
+                auto tapRun = [&] (bool escape)
+                {
+                    proc.phrase = riff;
+                    proc.phraseChanged();
+                    write->refresh();
+                    tapTab->selection = { 0, 1, 2 };
+                    tapTab->selected = 0;
+                    click (button (write, "Tap rhythm"), "tap rhythm");
+                    feed (proc, silence (2.05));   // the count-in bar (4/4 at 120 = 2 s), then Play
+                    const juce::KeyPress j ('j', 0, 0);
+                    if (escape) { write->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey)); pump (40); return; }
+                    write->keyPressed (j); pump (40);   // ~ beat 0
+                    feed (proc, silence (0.5));
+                    write->keyPressed (j); pump (40);   // ~ beat 1
+                    feed (proc, silence (0.5));
+                    write->keyPressed (j); pump (40);   // ~ beat 2: the last step, done
+                };
+                auto startOf = [&] (int string, int fret)
+                {
+                    for (const auto& n : proc.phrase.notes) if (n.string == string && n.fret == fret) return n.start;
+                    return -1.0;
+                };
+                tapRun (false);
+                check (std::abs (startOf (1, 3)) < 1e-9 && std::abs (startOf (1, 5) - 1.0) < 1e-9 && std::abs (startOf (1, 7) - 2.0) < 1e-9,
+                       "tap rhythm: the taps set the starts (0, 1, 2)");
+                check (std::abs (startOf (2, 5) - 2.5) < 1e-9, "tap rhythm: the note after the selection moves along");
+                check (! proc.isInternalPlaying() && proc.playbackPhrase == nullptr, "tap rhythm: Play stops and the backing goes when done");
+                tapRun (true);
+                check (std::abs (startOf (1, 5) - 0.25) < 1e-9 && std::abs (startOf (2, 5) - 1.0) < 1e-9 && ! proc.isInternalPlaying(),
+                       "tap rhythm: Esc puts everything back");
+                proc.phrase = saved;
+                proc.phraseChanged();
+                write->refresh();
+            }
+            else check (false, "tap rhythm controls not found");
+        }
+        else check (false, "Play & Write panel not found");
+
         auto* count = toggle (ed.get(), "Count-in");
         auto* rec = button (ed.get(), "Record guitar");
         if (count && rec)
@@ -466,6 +732,66 @@ namespace
             check (! proc.recordingGuitar.load() && proc.phrase.notes.size() > size, "editor close preserves recorded notes");
         }
         else check (false, "record controls unavailable after reopen");
+
+        // A host may send bigger blocks than prepareToPlay said: the notes must be the same as with normal blocks.
+        auto notesWithBlocks = [&] (int block)
+        {
+            GuitarLabProcessor p;
+            p.prepareToPlay (48000.0, 512);
+            auto sound = pluck (0.6, [] (double) { return 196.0; });
+            auto rest = silence (0.4);
+            sound.insert (sound.end(), rest.begin(), rest.end());
+            std::vector<std::array<int, 3>> notes; // sample, status, note
+            juce::AudioBuffer<float> buf (2, block);
+            for (size_t pos = 0; pos < sound.size(); pos += (size_t) block)
+            {
+                const int n = (int) std::min<size_t> ((size_t) block, sound.size() - pos);
+                buf.setSize (2, n, false, false, true);
+                buf.clear();
+                buf.copyFrom (0, 0, sound.data() + pos, n);
+                juce::MidiBuffer midi;
+                p.processBlock (buf, midi);
+                for (const auto meta : midi)
+                    if (meta.getMessage().isNoteOnOrOff())
+                        notes.push_back ({ (int) pos + meta.samplePosition, meta.data[0] & 0xF0, meta.getMessage().getNoteNumber() });
+            }
+            return notes;
+        };
+        const auto normal = notesWithBlocks (512), big = notesWithBlocks (1536);
+        check (! normal.empty(), "pluck is tracked");
+        check (normal == big, "bigger blocks than promised change the tracked notes");
+
+        // Built-in sound: a soft note (a palm mute, velocity 85) after a damped note on the same string is a new pluck.
+        {
+            PluckSynth synth;
+            synth.prepare (48000.0);
+            juce::AudioBuffer<float> sound (2, 16000);
+            sound.clear();
+            juce::MidiBuffer notes;
+            notes.addEvent (juce::MidiMessage::noteOn (2, 48, (juce::uint8) 100), 0);
+            notes.addEvent (juce::MidiMessage::noteOff (2, 48), 3000);
+            notes.addEvent (juce::MidiMessage::noteOn (2, 48, (juce::uint8) 85), 12000);
+            synth.render (sound, notes);
+            const float first = sound.getRMSLevel (0, 0, 2000), second = sound.getRMSLevel (0, 12000, 2000);
+            check (second > 0.4f * first, "a soft note after a damped one is not picked again (palm mute silent)");
+        }
+        {
+            // Every Polyrhythm sound fades out at its end: a sound cut off while still ringing clicks (crackles when dense).
+            for (int s = 0; s < (int) gl::PolySound::NumSounds; ++s)
+            {
+                gl::PercussionVoices hits;
+                hits.prepare (48000.0);
+                std::vector<float> wave (48000 * 2, 0.0f);
+                hits.trigger ((gl::PolySound) s, 36, 1.0f);
+                hits.render (wave.data(), (int) wave.size());
+                int last = (int) wave.size() - 1;
+                while (last > 0 && wave[(size_t) last] == 0.0f) --last;
+                float peak = 0.0f;
+                for (float v : wave) peak = std::max (peak, std::abs (v));
+                check (peak > 0.01f && std::abs (wave[(size_t) last]) < 0.002f * peak,
+                       ("polyrhythm sound ends without a click: " + gl::polySoundName ((gl::PolySound) s)).c_str());
+            }
+        }
         std::printf ("Editor checks: %d failures\n", failures);
         return failures == 0 ? 0 : 1;
     }
@@ -558,6 +884,36 @@ int main (int argc, char** argv)
         if (strip->onClick) strip->onClick (1);
     writePng (snap (*root), "05-reharm-lab.png");
     writePng (snap (*root), "m-reharm.png", { 0, 284, 1320, 508 });
+
+    // ---------------------------------------------------------------- 4b. Polyrhythm & Polymeter
+    tabs->setCurrentTabIndex (5);
+    pump (100);
+    if (auto* poly = dynamic_cast<PolyrhythmPanel*> (tabs->getCurrentContentComponent()))
+    {
+        auto play = [&proc] (int blocks)
+        {
+            juce::AudioBuffer<float> audio (2, 512);
+            juce::MidiBuffer midi;
+            proc->setPolyPlaying (true);
+            for (int i = 0; i < blocks; ++i) { audio.clear(); midi.clear(); proc->processBlock (audio, midi); }
+        };
+        // 4:3 with the 4's 2nd and 4th steps split (2 and 4 parts), playing.
+        selectItem (comboWithItem (root, "4:3"), "4:3");
+        gl::polySetPattern (proc->polyrhythm.layers[0], "1 (2 3) 4 (5 6 7 8)");
+        poly->refresh();
+        poly->selectLayer (0);
+        play (90);
+        pump (60);
+        writePng (poly->createComponentSnapshot (poly->getLocalBounds()), "m-polyrhythm.png");
+        // A polymeter: 5 against 7 on 16ths over the beat, in its 2nd cycle (the groups have moved).
+        proc->setPolyPlaying (false);
+        selectItem (comboWithItem (root, "5 vs 7 on 16ths (own lengths)"), "5 vs 7 on 16ths (own lengths)");
+        poly->selectLayer (1);
+        play (300);
+        pump (60);
+        writePng (poly->createComponentSnapshot (poly->getLocalBounds()), "m-polymeter.png");
+        proc->setPolyPlaying (false);
+    }
 
     // ---------------------------------------------------------------- 5. Trainer
     tabs->setCurrentTabIndex (4);

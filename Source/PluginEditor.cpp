@@ -11,7 +11,8 @@ GuitarLabEditor::GuitarLabEditor (GuitarLabProcessor& p)
       shapesPanel (p),
       reharmPanel (p, fretboard, piano),
       trainerPanel (p),
-      trackerPanel (p)
+      trackerPanel (p),
+      polyPanel (p)
 {
     proc.discardPendingUiEvents();
     setLookAndFeel (&lnf);
@@ -27,6 +28,7 @@ GuitarLabEditor::GuitarLabEditor (GuitarLabProcessor& p)
     tabs.addTab ("Chord Shapes",  theme::panel, &shapesPanel,  false);
     tabs.addTab ("Reharm Lab",    theme::panel, &reharmPanel,  false);
     tabs.addTab ("Trainer",       theme::panel, &trainerPanel, false);
+    tabs.addTab ("Polyrhythm & Polymeter", theme::panel, &polyPanel, false);
     tabs.getTabbedButtonBar().getTabButton (TrackerTab)->setTooltip (
         "Guitar -> MIDI\nPlay your real guitar and turn it into MIDI in real time: notes, bends, slides, vibrato and velocity. "
         "Use Mono for single notes, Poly for chords on a normal guitar, or Hex for one input per string. "
@@ -44,6 +46,11 @@ GuitarLabEditor::GuitarLabEditor (GuitarLabProcessor& p)
     tabs.getTabbedButtonBar().getTabButton (TrainerTab)->setTooltip (
         "Trainer\nQuizzes on note names, finding notes, arpeggios and intervals. Focus on any strings and frets "
         "(like only the 4th string, or past the 12th fret). It learns your weak spots.");
+    tabs.getTabbedButtonBar().getTabButton (PolyTab)->setTooltip (
+        "Polyrhythm & Polymeter\nStack any number of rhythms with their own offsets and sounds: polyrhythms (3 against 2, "
+        "5:4, 2 to 8... in the same time) and polymeters (groups that loop on their own, like 5 against 7 on 16ths). "
+        "Split steps into faster parts. See them as polygons and lanes, hear them, learn how to count them (slow to fast), "
+        "and write them into Play & Write.");
     tabs.setTabBarDepth (34);
     tabs.onChange = [this]
     {
@@ -127,6 +134,12 @@ GuitarLabEditor::GuitarLabEditor (GuitarLabProcessor& p)
     reharmPanel.onHeightChanged   = [this] { if (currentTab() == ReharmTab) layoutPage(); };
     shapesPanel.onHeightChanged   = [this] { if (currentTab() == ShapesTab) layoutPage(); };
     phrasePanel.onHeightChanged   = [this] { if (currentTab() == PlayTab) layoutPage(); };
+    polyPanel.onHeightChanged     = [this] { if (currentTab() == PolyTab) layoutPage(); };
+    polyPanel.onWrite             = [this] (int cycles)
+    {
+        phrasePanel.writePolyrhythm (proc.polyrhythm, cycles);
+        tabs.setCurrentTabIndex (PlayTab);
+    };
     reharmPanel.onWriteToPhrase   = [this] (const std::vector<std::pair<gl::Voicing, double>>& chords, bool replace)
     {
         phrasePanel.writeChords (chords, replace);
@@ -178,6 +191,7 @@ void GuitarLabEditor::reloadAll()
     trainerPanel.restoreUi();
     phrasePanel.restoreUi();
     trackerPanel.restoreUi();
+    polyPanel.restoreUi();
     tabs.setCurrentTabIndex (juce::jlimit (0, tabs.getNumTabs() - 1, (int) proc.uiState.getProperty ("tab", (int) TrackerTab)));
     instrumentBar.refresh();
     reharmPanel.refresh();
@@ -382,8 +396,9 @@ int GuitarLabEditor::panelHeight (int width)
         case ShapesTab:  return shapesPanel.heightFor (width);
         case ReharmTab:  return reharmPanel.heightFor (width);
         case TrackerTab: return 430;
-        case PlayTab:    return phrasePanel.heightFor();
+        case PlayTab:    return phrasePanel.heightFor (width);
         case TrainerTab: return 330;
+        case PolyTab:    return polyPanel.heightFor (width);
         default:         return 400;
     }
 }

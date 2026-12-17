@@ -116,9 +116,13 @@ void GuitarLabProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     maxBlock = std::max (1, samplesPerBlock);
     inputCopy.setSize (gl::kMaxStrings, maxBlock);
     synth.prepare (sampleRate);
+    percussion.prepare (sampleRate);
+    polyMix.assign ((size_t) maxBlock, 0.0f);
     liveCollector.reset (sampleRate);
     liveCollector.ensureStorageAllocated (4096);
     midiOutput.ensureSize (16384);
+    partMidi.ensureSize (16384);
+    wholeMidi.ensureSize (16384);
     needSetup = true;
     wasPlaying = false;
     for (auto& a : active) a.reset();
@@ -239,11 +243,29 @@ void GuitarLabProcessor::syncSettings()
 void GuitarLabProcessor::phraseChanged()
 {
     syncSettings();
-    barBeats = phrase.barBeats();
-    clickBeats = phrase.beatUnit != 8 ? 1.0 : phrase.beatsPerBar % 3 == 0 ? 1.5 : 0.5;
+    const gl::Phrase& played = playbackPhrase != nullptr ? *playbackPhrase : phrase;   // Tap rhythm plays its backing
+    {
+        // The metronome's time signatures (the audio thread copies them with a try-lock).
+        const juce::SpinLock::ScopedLockType lock (meterLock);
+        numMeterParts = 0;
+        for (int b = 0; numMeterParts < kMaxMeterParts; )
+        {
+            // A pickup: the first part's bars start where its full bar would (before 0), so the pickup clicks its last beats.
+            const double start = b == 0 && phrase.pickupBeats > 0.0 ? phrase.pickupBeats - phrase.meterAt (0).barBeats() : phrase.barStart (b);
+            meterParts[(size_t) numMeterParts++] = meterPartOf (phrase.meterAt (b), start);
+            const auto next = std::find_if (phrase.meters.begin(), phrase.meters.end(), [b] (const gl::MeterChange& c) { return c.bar > b; });
+            if (next == phrase.meters.end()) break;
+            b = next->bar;
+        }
+        meterLoop = numMeterParts > 1 || phrase.pickupBeats > 0.0 ? played.lengthBeats : 0.0;
+        numTempoParts = 0;   // the tempo changes (bar 1's tempo is the Tempo setting)
+        for (const auto& t : phrase.tempos)
+            if (numTempoParts < kMaxMeterParts) tempoParts[(size_t) numTempoParts++] = { phrase.barStart (t.bar), t.bpm };
+        ++meterVersion;
+    }
 
     renderedBpm = renderBpm();
-    auto newEvents = std::make_shared<std::vector<gl::MidiEvent>> (gl::renderPhrase (phrase, instrument, midiSettings, renderedBpm));
+    auto newEvents = std::make_shared<std::vector<gl::MidiEvent>> (gl::renderPhrase (played, instrument, midiSettings, renderedBpm));
     auto newSetup  = std::make_shared<std::vector<gl::MidiEvent>> (gl::setupMessages (midiSettings, instrument.numStrings()));
 
     for (int s = 0; s < gl::kMaxStrings; ++s)
@@ -256,7 +278,7 @@ void GuitarLabProcessor::phraseChanged()
         const juce::SpinLock::ScopedLockType lock (eventsLock);
         std::swap (events, newEvents);
         std::swap (setup, newSetup);
-        loopLength = std::max (1.0, phrase.lengthBeats);
+        loopLength = std::max (1.0, played.lengthBeats);
     }
     // Old vectors are freed here, on the message thread, not on the audio thread.
 
@@ -318,23 +340,74 @@ void GuitarLabProcessor::liveBend (int string, double semitones)
 
 void GuitarLabProcessor::startCountIn (double startBeat, bool thenRecord)
 {
+    // One bar of the time signature where Play starts.
+    {
+        const juce::SpinLock::ScopedLockType lock (meterLock);
+        countInPart = meterPartOf (phrase.meterAt (phrase.barAt (startBeat)), 0.0);
+        ++meterVersion;
+    }
     countInStart = startBeat;
     countInRecord = thenRecord;
     countInReset = true; // the audio thread restarts its count-in clock
     countingIn = true;
 }
 
-void GuitarLabProcessor::addClicks (ClickPlan& plan, double fromBeat, double toBeat, double samplesPerBeat, double beatOffset) const
+double GuitarLabProcessor::tempoAt (double beat, double firstBpm) const
 {
-    // One click on every beat of the time signature in [fromBeat, toBeat), the first of each bar accented.
-    // beatOffset: where a bar starts.
-    const double step = clickBeats.load(), bar = barBeats.load();
-    for (double b = std::ceil ((fromBeat - beatOffset) / step - 1e-9) * step + beatOffset; b < toBeat && plan.count < (int) plan.at.size(); b += step)
+    const double local = loopLength > 0.0 && beat >= 0.0 ? std::fmod (beat, loopLength) : beat;
+    double bpm = firstBpm;
+    for (int k = 0; k < audioNumTempoParts; ++k)
+        if (audioTempoParts[(size_t) k].start <= local + 1e-9) bpm = audioTempoParts[(size_t) k].bpm;
+    return bpm;
+}
+
+GuitarLabProcessor::MeterPart GuitarLabProcessor::meterPartOf (const gl::MeterChange& m, double start)
+{
+    // Where a bar of this time signature clicks (quarter notes from the bar start): x/4 and x/2 on every quarter,
+    // 5/8, 7/8 ... on every 8th; groups set by hand (7/8 = 3+2+2), x/16 and 6/8, 9/8, 12/8 on each group.
+    MeterPart p;
+    p.start = start;
+    p.bar = m.barBeats();
+    const double unit = 4.0 / m.beatUnit;
+    auto add = [&p] (double at) { if (p.numClicks < (int) p.clicks.size()) p.clicks[(size_t) p.numClicks++] = at; };
+    if (m.groups.empty() && m.beatUnit <= 4)
+        for (double at = 0.0; at < p.bar - 1e-9; at += 1.0) add (at);
+    else if (m.groups.empty() && m.beatUnit == 8 && m.beatsPerBar % 3 != 0)
+        for (int i = 0; i < m.beatsPerBar; ++i) add (i * unit);
+    else
     {
-        plan.at[(size_t) plan.count] = (int) ((b - fromBeat) * samplesPerBeat);
-        const double inBar = std::fmod (b - beatOffset, bar);
-        plan.accent[(size_t) plan.count] = inBar < 1e-6 || bar - inBar < 1e-6;
+        double at = 0.0;
+        for (int g : m.beatGroups()) { add (at); at += g * unit; }
+    }
+    return p;
+}
+
+void GuitarLabProcessor::addPartClicks (ClickPlan& plan, const MeterPart* parts, int numParts, double loop,
+                                        double fromBeat, double toBeat, double samplesPerBeat)
+{
+    // Every click in [fromBeat, toBeat): the part a beat is in, its bar there, the next click of its pattern.
+    numParts = std::max (1, numParts);
+    double b = fromBeat;
+    while (b < toBeat && plan.count < (int) plan.at.size())
+    {
+        const double base = loop > 0.0 ? std::floor (b / loop + 1e-9) * loop : 0.0;
+        const double local = b - base;
+        int p = 0;
+        while (p + 1 < numParts && parts[p + 1].start <= local + 1e-9) ++p;
+        const auto& part = parts[p];
+        const double partEnd = p + 1 < numParts ? parts[p + 1].start : (loop > 0.0 ? loop : 1.0e300);
+        double barStart = part.start + std::floor ((local - part.start) / part.bar + 1e-9) * part.bar;
+        int k = 0;
+        while (k < part.numClicks && barStart + part.clicks[(size_t) k] < local - 1e-9) ++k;
+        if (k >= part.numClicks) { barStart += part.bar; k = 0; }   // the next bar's first click
+        const double c = barStart + (part.numClicks > 0 ? part.clicks[(size_t) k] : 0.0);
+        if (c >= partEnd - 1e-9) { b = base + partEnd; continue; }   // the next part's first click
+        const double at = base + c;
+        if (at >= toBeat) break;
+        plan.at[(size_t) plan.count] = (int) ((at - fromBeat) * samplesPerBeat);
+        plan.accent[(size_t) plan.count] = k == 0;
         ++plan.count;
+        b = at + 1e-6;
     }
 }
 
@@ -393,6 +466,144 @@ void GuitarLabProcessor::renderCue (juce::AudioBuffer<float>& audio)
         for (int ch = 0; ch < audio.getNumChannels(); ++ch)
             audio.addSample (ch, i, v);
     }
+}
+
+void GuitarLabProcessor::polyChanged()
+{
+    {
+        const juce::SpinLock::ScopedLockType l (polyLock);
+        polyShared = polyrhythm;
+    }
+    ++polyVersion;
+}
+
+void GuitarLabProcessor::setPolyPlaying (bool play)
+{
+    if (play)
+    {
+        polyChanged();
+        polyRestart = true;
+    }
+    polyPlaying = play;
+    if (! play) polyPosition = -1.0;
+}
+
+void GuitarLabProcessor::renderPolyrhythm (juce::AudioBuffer<float>& audio, juce::MidiBuffer& out, bool transport,
+                                           double ppqStart, double bpm, bool sound)
+{
+    // The Polyrhythm tab's clock (in cycles): every hit lands on its exact sample, as a MIDI note and (with the
+    // built-in sound on) as a hit in the audio.
+    if (audioPolyVersion != polyVersion.load())
+    {
+        const juce::SpinLock::ScopedTryLockType polyTry (polyLock);
+        if (polyTry.isLocked())
+        {
+            audioPoly = polyShared;
+            audioPolyVersion = polyVersion.load();
+        }
+    }
+    if (polyRestart.exchange (false)) polyClock = 0.0;
+
+    const int numSamples = std::min (audio.getNumSamples(), (int) polyMix.size());
+    if (numSamples <= 0) return;
+    std::fill (polyMix.begin(), polyMix.begin() + numSamples, 0.0f);
+
+    // Note-offs still to send. `due` = samples from this block's start.
+    auto sendOffsUntil = [this, &out] (int limit, int channel, int note, int at)
+    {
+        for (int i = 0; i < numPolyOffs; )
+        {
+            auto& o = polyOffs[(size_t) i];
+            const bool same = o.channel == channel && o.note == note;
+            if (o.due < limit || same)
+            {
+                out.addEvent (juce::MidiMessage::noteOff (o.channel, o.note), std::clamp (o.due, 0, same ? at : limit - 1));
+                o = polyOffs[(size_t) --numPolyOffs];
+            }
+            else ++i;
+        }
+    };
+
+    if (polyPlaying.load())
+    {
+        const auto& p = audioPoly;
+        // Follow: the tempo of Play & Write / the DAW, and its beat position while it plays. Else the tab's own clock.
+        // The clock counts beats: each layer loops at its own length (the cycle, or its own), the cycle number is for
+        // Speed up and Gaps.
+        const double cycleBeats = std::max (0.25, p.cycleBeats);
+        const double tempo = p.followTempo ? bpm : gl::polyBpmAt (p, (long long) std::floor (polyClock / cycleBeats));
+        const double beatsPerSample = tempo / 60.0 / currentSampleRate;
+        const double c0 = p.followTempo && transport ? ppqStart : polyClock;
+        const double c1 = c0 + numSamples * beatsPerSample;
+
+        // Every hit in [c0, c1), in time order (a small fixed list: no allocation).
+        struct Hit { int sample; int layer; int hit; bool accent; };
+        std::array<Hit, 256> hits;
+        int count = 0;
+        for (int i = 0; i < p.numLayers; ++i)
+        {
+            if (! gl::polyAudible (p, i)) continue;
+            const auto& l = p.layers[(size_t) i];
+            const double loop = gl::polyLayerBeats (p, i);
+            for (int k = 0; k < l.numHits; ++k)
+            {
+                if (l.hitRest[(size_t) k]) continue;
+                const double in = gl::polyHitPhase (p, i, k) * loop;   // beats into its loop
+                for (double m = std::floor ((c0 - in) / loop); ; m += 1.0)
+                {
+                    const double t = m * loop + in;
+                    if (t >= c1) break;
+                    if (t < c0 || ! gl::polyCycleSounds (p, i, (long long) std::floor (t / cycleBeats + 1.0e-9))
+                        || count >= (int) hits.size()) continue;
+                    const int at = juce::jlimit (0, numSamples - 1, (int) ((t - c0) / beatsPerSample));
+                    int j = count++;
+                    for (; j > 0 && hits[(size_t) j - 1].sample > at; --j) hits[(size_t) j] = hits[(size_t) j - 1];
+                    hits[(size_t) j] = { at, i, k, p.accentFirst && k == 0 };
+                }
+            }
+        }
+
+        int done = 0;
+        for (int h = 0; h <= count; ++h)
+        {
+            const int until = h < count ? hits[(size_t) h].sample : numSamples;
+            if (until > done) percussion.render (polyMix.data() + done, until - done);
+            done = std::max (done, until);
+            if (h == count) break;
+            const auto& hit = hits[(size_t) h];
+            const auto& l = p.layers[(size_t) hit.layer];
+            const float gain = p.volume * l.volume * (hit.accent ? 1.0f : 0.62f);
+            if (sound)
+                percussion.trigger (l.sound, l.note, gain);
+            if (p.midiChannel >= 1 && p.midiChannel <= 16 && gain > 0.0f)
+            {
+                // The same note still sounding ends first; the new one lasts half its hit.
+                sendOffsUntil (-1, p.midiChannel, l.note, hit.sample);
+                out.addEvent (juce::MidiMessage::noteOn (p.midiChannel, l.note, (juce::uint8) juce::jlimit (1, 127, juce::roundToInt (127.0f * gain))),
+                              hit.sample);
+                if (numPolyOffs < (int) polyOffs.size())
+                    polyOffs[(size_t) numPolyOffs++] = { p.midiChannel, l.note,
+                                                         hit.sample + std::max (1, (int) (0.5 * l.hitLength[(size_t) hit.hit] * gl::polyLayerBeats (p, hit.layer) / beatsPerSample)) };
+            }
+        }
+
+        polyClock = c1;
+        polyPosition = c0;
+        polyPositionMs = juce::Time::getMillisecondCounterHiRes();
+        polyBeatsPerMs = beatsPerSample * currentSampleRate / 1000.0;
+        polyBpmNow = tempo;
+        sendOffsUntil (numSamples, -1, -1, 0);
+    }
+    else
+    {
+        percussion.render (polyMix.data(), numSamples);   // the last hits ring out
+        for (int i = 0; i < numPolyOffs; ++i) polyOffs[(size_t) i].due = 0;   // stopped: every note ends now
+        sendOffsUntil (1, -1, -1, 0);
+    }
+    for (int i = 0; i < numPolyOffs; ++i) polyOffs[(size_t) i].due -= numSamples;
+
+    for (int ch = 0; ch < audio.getNumChannels(); ++ch)
+        audio.addFrom (ch, 0, polyMix.data(), numSamples);
 }
 
 void GuitarLabProcessor::setInternalPlaying (bool shouldPlay, double fromBeat)
@@ -477,6 +688,31 @@ void GuitarLabProcessor::emitPhrase (juce::MidiBuffer& out, double ppqStart, dou
 
 void GuitarLabProcessor::processBlock (juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi)
 {
+    const int numSamples = audio.getNumSamples();
+    const int partSize = inputCopy.getNumSamples();
+    if (partSize <= 0 || numSamples <= partSize)
+    {
+        processPart (audio, midi, 0);
+        return;
+    }
+
+    // The host sent a bigger block than it said in prepareToPlay: work through it in parts that fit,
+    // so no guitar input is lost and the tracker never gets more than it was prepared for.
+    wholeMidi.clear();
+    for (int start = 0; start < numSamples; start += partSize)
+    {
+        const int n = std::min (partSize, numSamples - start);
+        juce::AudioBuffer<float> part (audio.getArrayOfWritePointers(), audio.getNumChannels(), start, n);
+        partMidi.clear();
+        partMidi.addEvents (midi, start, n, -start);
+        processPart (part, partMidi, start);
+        wholeMidi.addEvents (partMidi, 0, -1, start);
+    }
+    midi.swapWith (wholeMidi);
+}
+
+void GuitarLabProcessor::processPart (juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, int partOffset)
+{
     juce::ScopedNoDenormals noDenormals;
     const int numSamples = audio.getNumSamples();
 
@@ -526,7 +762,23 @@ void GuitarLabProcessor::processBlock (juce::AudioBuffer<float>& audio, juce::Mi
                 if (sync) bpm = *b;
             }
             hostPlaying = pos->getIsPlaying();
-            if (auto p = pos->getPpqPosition()) hostPpq = *p;
+            if (auto p = pos->getPpqPosition()) hostPpq = *p + partOffset * bpm / (60.0 * currentSampleRate);
+        }
+    }
+
+    // The time signatures for the metronome and count-in, when they changed (a try-lock: never waits).
+    if (audioMeterVersion != meterVersion.load())
+    {
+        const juce::SpinLock::ScopedTryLockType meterTry (meterLock);
+        if (meterTry.isLocked())
+        {
+            audioMeterParts = meterParts;
+            audioNumMeterParts = numMeterParts;
+            audioMeterLoop = meterLoop;
+            audioCountInPart = countInPart;
+            audioTempoParts = tempoParts;
+            audioNumTempoParts = numTempoParts;
+            audioMeterVersion = meterVersion.load();
         }
     }
 
@@ -535,12 +787,16 @@ void GuitarLabProcessor::processBlock (juce::AudioBuffer<float>& audio, juce::Mi
     if (countingIn.load())
     {
         if (countInReset.exchange (false)) countInClock = 0.0;
-        const double spb = currentSampleRate * 60.0 / std::max (1.0, bpm);
+        // The tempo where Play will start (the DAW's when it plays and Sync is on).
+        const double countBpm = sync && hostPlaying ? bpm : tempoAt (countInStart.load(), bpm);
+        const double spb = currentSampleRate * 60.0 / std::max (1.0, countBpm);
         const double from = countInClock, to = countInClock + numSamples / spb;
-        const double bar = barBeats.load();
-        addClicks (clicks, from, std::min (to, bar), spb, 0.0);
+        const double bar = audioCountInPart.bar;
+        addPartClicks (clicks, &audioCountInPart, 1, 0.0, from, std::min (to, bar), spb);
         countInClock = to;
-        countInBeat = std::clamp ((int) std::floor (from / clickBeats.load() + 1e-9) + 1, 1, 16);
+        int count = 0;   // the clicks heard so far (for the display)
+        for (int k = 0; k < audioCountInPart.numClicks; ++k) if (audioCountInPart.clicks[(size_t) k] <= from + 1e-9) ++count;
+        countInBeat = std::clamp (count, 1, 16);
         if (to >= bar)
         {
             countingIn = false;
@@ -563,12 +819,15 @@ void GuitarLabProcessor::processBlock (juce::AudioBuffer<float>& audio, juce::Mi
     double ppqStart = 0.0;
     if (sync && hostPlaying)       { playing = true; ppqStart = hostPpq; }
     else if (internalPlaying.load()) { playing = true; ppqStart = internalPpq; }
+    // Guitar Lab's own Play follows the phrase's tempo changes (the DAW's tempo rules when it plays with Sync on).
+    // One tempo per audio block: a change lands within a block (a few ms).
+    if (playing && ! (sync && hostPlaying)) bpm = tempoAt (ppqStart, bpm);
 
     const double samplesPerBeat = currentSampleRate * 60.0 / std::max (1.0, bpm);
     const double ppqEnd = ppqStart + numSamples / samplesPerBeat;
 
-    if (playing && params.getRawParameterValue (ParamIDs::metronome)->load() > 0.5f)
-        addClicks (clicks, ppqStart, ppqEnd, samplesPerBeat, 0.0);
+    if (playing && (params.getRawParameterValue (ParamIDs::metronome)->load() > 0.5f || forceClicks.load()))
+        addPartClicks (clicks, audioMeterParts.data(), audioNumMeterParts, audioMeterLoop, ppqStart, ppqEnd, samplesPerBeat);
 
     // Keep the buffer returned by the host for the next block.
     auto& out = midiOutput;
@@ -664,6 +923,7 @@ void GuitarLabProcessor::processBlock (juce::AudioBuffer<float>& audio, juce::Mi
     {
         emitPhrase (out, ppqStart, ppqEnd, samplesPerBeat, numSamples);
         playheadBeat = std::fmod (ppqStart, loopLength);
+        playheadMs = juce::Time::getMillisecondCounterHiRes();
     }
     else if (! playing)
     {
@@ -690,6 +950,7 @@ void GuitarLabProcessor::processBlock (juce::AudioBuffer<float>& audio, juce::Mi
     // --- Metronome / count-in clicks ---
     renderClicks (audio, clicks);
     renderCue (audio);
+    renderPolyrhythm (audio, out, playing, ppqStart, bpm, params.getRawParameterValue (ParamIDs::synthOn)->load() > 0.5f);
 
     // --- Hear the guitar itself (mixed to mono, sent to every output channel) ---
     if (numIn > 0 && params.getRawParameterValue (ParamIDs::trackMonitor)->load() > 0.5f)
@@ -718,6 +979,7 @@ void GuitarLabProcessor::getStateInformation (juce::MemoryBlock& destData)
     extra.setProperty ("reharmInput", reharmInput, nullptr);
     extra.setProperty ("reharmTonic", reharmKeyTonic, nullptr);
     extra.setProperty ("reharmMinor", reharmKeyMinor, nullptr);
+    extra.setProperty ("polyrhythm", juce::String (gl::polyToText (polyrhythm)), nullptr);
 
     juce::StringArray ks;
     for (int k : midiSettings.keyswitch) ks.add (juce::String (k));
@@ -775,6 +1037,8 @@ void GuitarLabProcessor::setStateInformation (const void* data, int sizeInBytes)
         reharmInput    = extra.getProperty ("reharmInput", reharmInput).toString();
         reharmKeyTonic = extra.getProperty ("reharmTonic", 0);
         reharmKeyMinor = extra.getProperty ("reharmMinor", false);
+        polyrhythm     = extra.hasProperty ("polyrhythm") ? gl::polyFromText (extra.getProperty ("polyrhythm").toString().toStdString())
+                                                          : gl::Polyrhythm();
 
         auto ks = juce::StringArray::fromTokens (extra.getProperty ("keyswitches").toString(), ",", "");
         for (int i = 0; i < ks.size() && i < (int) gl::Technique::NumTechniques; ++i)
@@ -795,10 +1059,13 @@ void GuitarLabProcessor::setStateInformation (const void* data, int sizeInBytes)
     }
 
     phraseChanged();
+    polyChanged();
     rebuildTracker();
 
     if (onStateLoaded)
-        juce::MessageManager::callAsync ([this] { if (onStateLoaded) onStateLoaded(); });
+        // Weak: the host may delete the plugin before this runs.
+        juce::MessageManager::callAsync ([self = juce::WeakReference<GuitarLabProcessor> (this)]
+                                         { if (self != nullptr && self->onStateLoaded) self->onStateLoaded(); });
 }
 
 juce::AudioProcessorEditor* GuitarLabProcessor::createEditor()

@@ -186,7 +186,15 @@ namespace gl
         std::ostringstream out;
         out.precision (10);   // 64ths far into a long phrase stay exact (2048.0625)
         out << "L " << p.lengthBeats << ' ' << p.nextGroup << '\n';
-        if (p.beatsPerBar != 4 || p.beatUnit != 4) out << "M " << p.beatsPerBar << ' ' << p.beatUnit << '\n';
+        if (p.pickupBeats > 0.0) out << "P " << p.pickupBeats << '\n';   // a pickup bar of that many quarter notes
+        // Time signatures, each with its groups at the end when they are not the usual ones ("T 4 7 8 3 2 2").
+        auto groupsText = [] (const std::vector<int>& g) { std::string s; for (int x : g) s += ' ' + std::to_string (x); return s; };
+        if (p.beatsPerBar != 4 || p.beatUnit != 4 || ! p.beatGroups.empty())
+            out << "M " << p.beatsPerBar << ' ' << p.beatUnit << groupsText (p.beatGroups) << '\n';
+        for (const auto& m : p.meters)
+            out << "T " << m.bar << ' ' << m.beatsPerBar << ' ' << m.beatUnit << groupsText (m.groups) << '\n';
+        for (const auto& t : p.tempos)
+            out << "B " << t.bar << ' ' << t.bpm << '\n';   // a tempo from that bar on
         for (const auto& k : p.keys)
             out << "K " << k.bar << ' ' << k.fifths << ' ' << (int) k.minor << ' ' << (int) k.automatic << '\n';
         for (const auto& n : p.notes)
@@ -199,9 +207,27 @@ namespace gl
                 out << ' ' << b.position << ' ' << b.semitones;
             out << ' ' << n.pick << ' ' << n.slideInLength << ' ' << (int) n.slidePicked
                 << ' ' << n.tuplet << ' ' << n.tupletSpan << ' ' << n.tupletFrom
-                << ' ' << n.vibratoShape << ' ' << n.vibratoPerBeat << ' ' << n.tremolo << ' ' << n.strumDelay << '\n';   // added later: older phrases end before them
+                << ' ' << n.vibratoShape << ' ' << n.vibratoPerBeat << ' ' << n.tremolo << ' ' << n.strumDelay
+                << ' ' << (int) n.palmMute << '\n';   // added later: older phrases end before them
         }
         return out.str();
+    }
+
+    namespace
+    {
+        bool validMeter (int beats, int unit)
+        {
+            return beats >= 1 && beats <= 16 && (unit == 2 || unit == 4 || unit == 8 || unit == 16);
+        }
+
+        // The groups at the end of an M / T line; kept only when they add up to the bar.
+        std::vector<int> readGroups (std::istringstream& ls, int beats)
+        {
+            std::vector<int> g;
+            int x = 0, sum = 0;
+            while (ls >> x && x >= 1 && x <= 16) { g.push_back (x); sum += x; }
+            return sum == beats ? g : std::vector<int> {};
+        }
     }
 
     Phrase phraseFromText (const std::string& text)
@@ -221,14 +247,34 @@ namespace gl
             {
                 ls >> p.lengthBeats >> p.nextGroup;
             }
+            else if (tag == "P")
+            {
+                double beats = 0.0;
+                if (ls >> beats && beats > 0.0 && beats < 64.0) p.pickupBeats = beats;
+            }
             else if (tag == "M")
             {
                 int beats = 4, unit = 4;
-                if (ls >> beats >> unit && beats >= 1 && beats <= 16 && (unit == 2 || unit == 4 || unit == 8))
+                if (ls >> beats >> unit && validMeter (beats, unit))
                 {
                     p.beatsPerBar = beats;
                     p.beatUnit = unit;
+                    p.beatGroups = readGroups (ls, beats);
                 }
+            }
+            else if (tag == "T")
+            {
+                MeterChange m;
+                if (ls >> m.bar >> m.beatsPerBar >> m.beatUnit && m.bar >= 1 && validMeter (m.beatsPerBar, m.beatUnit))
+                {
+                    m.groups = readGroups (ls, m.beatsPerBar);
+                    p.meters.push_back (m);
+                }
+            }
+            else if (tag == "B")
+            {
+                Phrase::TempoChange t;
+                if (ls >> t.bar >> t.bpm && t.bar >= 1 && t.bpm >= 20.0 && t.bpm <= 400.0) p.tempos.push_back (t);
             }
             else if (tag == "K")
             {
@@ -255,6 +301,7 @@ namespace gl
                     continue;
 
                 n.technique = (Technique) std::clamp (tech, 0, (int) Technique::NumTechniques - 1);
+                if (n.technique == Technique::PalmMute) { n.technique = Technique::Normal; n.palmMute = true; } // older phrases
                 n.slide     = (SlideType) std::clamp (slide, 0, (int) SlideType::SlideOutUp);
                 n.vibrato   = vib != 0;
                 n.letRing   = ring != 0;
@@ -287,6 +334,7 @@ namespace gl
                 }
                 if (double delay = 0.0; ls >> delay) n.strumDelay = std::clamp (delay, 0.0, 1.0);
                 else strummedApart.push_back (p.notes.size());
+                if (int pm = 0; ls >> pm) n.palmMute = n.palmMute || pm != 0;
                 p.notes.push_back (n);
             }
         }
@@ -305,7 +353,199 @@ namespace gl
                 }
         p.sort();
         std::sort (p.keys.begin(), p.keys.end(), [] (const KeyChange& a, const KeyChange& b) { return a.bar < b.bar; });
+        std::sort (p.meters.begin(), p.meters.end(), [] (const MeterChange& a, const MeterChange& b) { return a.bar < b.bar; });
+        std::sort (p.tempos.begin(), p.tempos.end(), [] (const Phrase::TempoChange& a, const Phrase::TempoChange& b) { return a.bar < b.bar; });
+        if (p.pickupBeats >= p.meterAt (0).barBeats() - 1.0e-9) p.pickupBeats = 0.0;   // a pickup is shorter than its bar
         return p;
+    }
+
+    std::vector<int> MeterChange::beatGroups() const
+    {
+        if (! groups.empty()) return groups;
+        const int n = std::max (1, beatsPerBar);
+        if (beatUnit <= 4) return std::vector<int> ((size_t) n, 1);
+        if (n % 3 == 0) return std::vector<int> ((size_t) (n / 3), 3);
+        if (n < 3) return { n };
+        std::vector<int> g ((size_t) (n / 2), 2);
+        if (n % 2 == 1) { g.pop_back(); g.push_back (3); }
+        return g;
+    }
+
+    std::string MeterChange::name() const
+    {
+        std::string s = std::to_string (beatsPerBar) + "/" + std::to_string (beatUnit);
+        if (groups.empty()) return s;
+        s += " (";
+        for (size_t i = 0; i < groups.size(); ++i) s += (i ? "+" : "") + std::to_string (groups[i]);
+        return s + ")";
+    }
+
+    MeterChange Phrase::meterAt (int bar) const
+    {
+        MeterChange m { 0, beatsPerBar, beatUnit, beatGroups };
+        for (const auto& c : meters)
+        {
+            if (c.bar > bar) break;
+            m = c;
+        }
+        return m;
+    }
+
+    double Phrase::barBeats (int bar) const
+    {
+        return bar == 0 && pickupBeats > 0.0 ? pickupBeats : meterAt (bar).barBeats();
+    }
+
+    double Phrase::barStart (int bar) const
+    {
+        double at = 0.0, len = MeterChange { 0, beatsPerBar, beatUnit }.barBeats();
+        int from = 0;
+        for (const auto& c : meters)
+        {
+            if (c.bar >= bar) break;
+            at += (c.bar - from) * len;
+            from = c.bar;
+            len = c.barBeats();
+        }
+        // A pickup: bar 0 is only its end, so every later bar starts that much earlier.
+        const double missing = pickupBeats > 0.0 && bar >= 1 ? MeterChange { 0, beatsPerBar, beatUnit }.barBeats() - pickupBeats : 0.0;
+        return at + (bar - from) * len - missing;
+    }
+
+    int Phrase::barAt (double beat) const
+    {
+        if (pickupBeats > 0.0)
+        {
+            if (beat >= -1.0e-9 && beat < pickupBeats - 1.0e-9) return 0;
+            beat += MeterChange { 0, beatsPerBar, beatUnit }.barBeats() - pickupBeats;   // as if bar 0 were full
+        }
+        double at = 0.0, len = MeterChange { 0, beatsPerBar, beatUnit }.barBeats();
+        int from = 0;
+        for (const auto& c : meters)
+        {
+            const double end = at + (c.bar - from) * len;
+            if (beat < end - 1.0e-9) break;
+            at = end;
+            from = c.bar;
+            len = c.barBeats();
+        }
+        return from + (int) std::floor ((beat - at) / len + 1.0e-9);
+    }
+
+    int Phrase::barCount() const
+    {
+        return std::max (1, barAt (lengthBeats - 1.0e-6) + 1);
+    }
+
+    void Phrase::setMeterFrom (int bar, int n, int d, std::vector<int> groups)
+    {
+        bar = std::max (0, bar);
+        const int total = std::max (barCount(), bar + 1);
+        int next = total;   // where the next part starts (or the end)
+        for (const auto& c : meters)
+            if (c.bar > bar) { next = c.bar; break; }
+
+        // Groups that do not add up to the bar, or are the usual ones anyway, are kept as "the usual".
+        int sum = 0;
+        for (int g : groups) sum += g;
+        if (sum != n || groups == MeterChange { 0, n, d, {} }.beatGroups()) groups.clear();
+
+        const MeterChange now { bar, n, d, groups };
+        const double from = barStart (bar), oldEnd = barStart (next), len = now.barBeats();
+        // A pickup stays a pickup (shorter than the new bar); the part's first bar is then only that long.
+        const double pickup = bar == 0 && pickupBeats > 0.0 ? std::min (pickupBeats, len - 4.0 / d) : 0.0;
+        auto partLength = [&] (int bars) { return pickup > 1.0e-9 ? pickup + (bars - 1) * len : bars * len; };
+        // The notes of this part keep their place in time; it gets more bars when they no longer fit.
+        int count = next - bar;
+        for (const auto& x : notes)
+            if (x.start >= from - 1.0e-9 && x.start < oldEnd - 1.0e-9)
+            {
+                const double in = x.start - from;
+                const int need = pickup > 1.0e-9 ? (in < pickup - 1.0e-9 ? 1 : (int) std::floor ((in - pickup) / len + 1.0e-9) + 2)
+                                                 : (int) std::floor (in / len + 1.0e-9) + 1;
+                count = std::max (count, need);
+            }
+        const int moreBars = count - (next - bar);
+        const double shift = from + partLength (count) - oldEnd;
+        if (bar == 0) pickupBeats = pickup > 1.0e-9 ? pickup : 0.0;
+
+        // The parts after it move along, so they keep their bars.
+        for (auto& x : notes)
+            if (x.start >= oldEnd - 1.0e-9)
+            {
+                x.start += shift;
+                x.tupletFrom += shift;
+            }
+        for (auto& c : meters) if (c.bar >= next) c.bar += moreBars;
+        for (auto& k : keys)   if (k.bar >= next) k.bar += moreBars;
+        for (auto& t : tempos) if (t.bar >= next) t.bar += moreBars;
+
+        if (bar == 0) { beatsPerBar = n; beatUnit = d; beatGroups = groups; }
+        else
+        {
+            meters.erase (std::remove_if (meters.begin(), meters.end(), [bar] (const MeterChange& c) { return c.bar == bar; }), meters.end());
+            meters.push_back (now);
+            std::sort (meters.begin(), meters.end(), [] (const MeterChange& a, const MeterChange& b) { return a.bar < b.bar; });
+        }
+        // A change to the time signature already in force is no change.
+        std::vector<MeterChange> kept;
+        MeterChange before { 0, beatsPerBar, beatUnit, beatGroups };
+        for (const auto& c : meters)
+        {
+            if (c.bar >= 1 && ! c.sameAs (before)) kept.push_back (c);
+            if (c.bar >= 1) before = c;
+        }
+        meters = kept;
+        lengthBeats = next >= total ? barStart (total + moreBars) : lengthBeats + shift;
+    }
+
+    double Phrase::bpmAt (int bar, double firstBpm) const
+    {
+        double bpm = firstBpm;
+        for (const auto& t : tempos)
+        {
+            if (t.bar > bar) break;
+            bpm = t.bpm;
+        }
+        return bpm;
+    }
+
+    void Phrase::setTempoFrom (int bar, double bpm, double firstBpm)
+    {
+        if (bar == 0) firstBpm = bpm;
+        else
+        {
+            tempos.erase (std::remove_if (tempos.begin(), tempos.end(), [bar] (const TempoChange& t) { return t.bar == bar; }), tempos.end());
+            tempos.push_back ({ bar, bpm });
+            std::sort (tempos.begin(), tempos.end(), [] (const TempoChange& a, const TempoChange& b) { return a.bar < b.bar; });
+        }
+        std::vector<TempoChange> kept;
+        double before = firstBpm;
+        for (const auto& t : tempos)
+        {
+            if (t.bar >= 1 && std::abs (t.bpm - before) > 1.0e-6) kept.push_back (t);
+            if (t.bar >= 1) before = t.bpm;
+        }
+        tempos = kept;
+    }
+
+    bool Phrase::setPickup (double beats)
+    {
+        const double full = MeterChange { 0, beatsPerBar, beatUnit }.barBeats();
+        beats = beats >= full - 1.0e-9 ? 0.0 : std::max (0.0, beats);
+        // Every note moves by how much bar 0 changes, so the music keeps its place from bar 1 on (a pickup is the
+        // END of a bar: its notes stay just before bar 1).
+        const double shift = (beats > 0.0 ? beats : full) - barBeats (0);
+        for (const auto& x : notes)
+            if (x.start + shift < -1.0e-9) return false;
+        for (auto& x : notes)
+        {
+            x.start += shift;
+            x.tupletFrom += shift;
+        }
+        lengthBeats = std::max (beats > 0.0 ? beats : full, lengthBeats + shift);
+        pickupBeats = beats;
+        return true;
     }
 
     KeyChange Phrase::keyAt (int bar) const

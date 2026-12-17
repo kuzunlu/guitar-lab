@@ -1,0 +1,849 @@
+#include "Midi/Polyrhythm.h"
+
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <numeric>
+#include <set>
+#include <sstream>
+
+namespace gl
+{
+    namespace
+    {
+        double frac (double x)
+        {
+            double f = x - std::floor (x);
+            if (f > 1.0 - 1.0e-9) f = 0.0; // 0.9999999 is the next cycle's start
+            return f;
+        }
+
+        bool isRest (const PolyLayer& l, int hit) { return hit >= 0 && hit < l.numHits && l.hitRest[(size_t) hit]; }
+
+        // Every hit of a pattern in time order: where it starts and how long it is (shares of the cycle), its step,
+        // how deep it sits in groups and the size of the group right around it.
+        struct Leaf { double at = 0.0, length = 0.0; int step = 0, depth = 0, group = 1; bool rest = false; };
+        void collect (const std::vector<PolyNode>& nodes, double from, double length, int step, int depth,
+                      std::vector<Leaf>& out)
+        {
+            const double part = length / (double) std::max<size_t> (1, nodes.size());
+            for (size_t i = 0; i < nodes.size(); ++i)
+            {
+                const int s = depth == 0 ? (int) i : step;
+                if (nodes[i].parts.empty())
+                    out.push_back ({ from + part * (double) i, part, s, depth, (int) nodes.size(), nodes[i].rest });
+                else
+                    collect (nodes[i].parts, from + part * (double) i, part, s, depth + 1, out);
+            }
+        }
+
+        std::vector<Leaf> leavesOf (const std::vector<PolyNode>& steps)
+        {
+            std::vector<Leaf> out;
+            collect (steps, 0.0, 1.0, 0, 0, out);
+            return out;
+        }
+
+        int depthOf (const std::vector<PolyNode>& nodes)
+        {
+            int d = 0;
+            for (const auto& n : nodes) if (! n.parts.empty()) d = std::max (d, 1 + depthOf (n.parts));
+            return d;
+        }
+
+        bool groupsFit (const std::vector<PolyNode>& nodes)
+        {
+            for (const auto& n : nodes)
+                if (! n.parts.empty() && ((int) n.parts.size() > kMaxPolyGroup || ! groupsFit (n.parts))) return false;
+            return true;
+        }
+
+        // The layer's steps, read back from its pattern text (always valid: it was checked when it was set).
+        std::vector<PolyNode> stepsOf (const PolyLayer& l)
+        {
+            std::vector<PolyNode> steps;
+            if (! parsePolyPattern (l.patternText(), steps)) steps.assign ((size_t) std::max (1, l.pulses), PolyNode {});
+            return steps;
+        }
+
+        // Fills the pattern text and the hits from the steps (they must be within the limits).
+        void store (PolyLayer& l, const std::vector<PolyNode>& steps)
+        {
+            const auto text = polyPatternText (steps);
+            l.pattern.fill (0);
+            std::copy_n (text.begin(), std::min (text.size(), l.pattern.size() - 1), l.pattern.begin());
+            l.pulses = (int) steps.size();
+            const auto leaves = leavesOf (steps);
+            l.numHits = std::min ((int) leaves.size(), kMaxPolyHits);
+            for (int k = 0; k < l.numHits; ++k)
+            {
+                l.hitAt[(size_t) k] = leaves[(size_t) k].at;
+                l.hitLength[(size_t) k] = leaves[(size_t) k].length;
+                l.hitStep[(size_t) k] = (uint8_t) leaves[(size_t) k].step;
+                l.hitRest[(size_t) k] = leaves[(size_t) k].rest;
+            }
+        }
+
+        // The hit-th leaf (counting hits and rests in time order), the list it is in, and the group node around it.
+        struct LeafRef { std::vector<PolyNode>* list = nullptr; size_t index = 0; PolyNode* parent = nullptr; };
+        bool findLeaf (std::vector<PolyNode>& list, PolyNode* parent, int& count, LeafRef& out)
+        {
+            for (size_t i = 0; i < list.size(); ++i)
+            {
+                if (list[i].parts.empty())
+                {
+                    if (count-- == 0) { out = { &list, i, parent }; return true; }
+                }
+                else if (findLeaf (list[i].parts, &list[i], count, out)) return true;
+            }
+            return false;
+        }
+
+        // Changes one leaf of a layer's pattern (when the result still fits the limits).
+        template <typename Change>
+        void changeLeaf (PolyLayer& l, int hit, Change change)
+        {
+            auto steps = stepsOf (l);
+            LeafRef ref;
+            int count = hit;
+            if (! findLeaf (steps, nullptr, count, ref)) return;
+            change (ref);
+            if ((int) leavesOf (steps).size() <= kMaxPolyHits && groupsFit (steps) && depthOf (steps) <= 4
+                && (int) polyPatternText (steps).size() < kMaxPolyPattern)
+                store (l, steps);
+        }
+
+        std::vector<int> audibleLayers (const Polyrhythm& p)
+        {
+            std::vector<int> out;
+            for (int i = 0; i < p.numLayers; ++i)
+                if (polyAudible (p, i)) out.push_back (i);
+            return out;
+        }
+
+        std::string num (double v)
+        {
+            std::ostringstream s;
+            s.precision (3);
+            s << v;
+            return s.str();
+        }
+
+        std::string times (int n) { return n == 1 ? "once" : n == 2 ? "twice" : std::to_string (n) + " times"; }
+
+        // "1, 3 and 5"
+        std::string listOf (const std::vector<int>& v)
+        {
+            std::string s;
+            for (size_t i = 0; i < v.size(); ++i)
+                s += (i == 0 ? "" : i + 1 == v.size() ? " and " : ", ") + std::to_string (v[i]);
+            return s;
+        }
+
+        std::string layerName (const Polyrhythm& p, int layer)
+        {
+            return "layer " + std::to_string (layer + 1) + " (" + std::to_string (p.layers[(size_t) layer].pulses) + ")";
+        }
+
+        std::string capital (std::string s)
+        {
+            if (! s.empty() && s[0] >= 'a' && s[0] <= 'z') s[0] = (char) (s[0] - 'a' + 'A');
+            return s;
+        }
+
+        // Where a layer hits (rests left out) over the whole picture (polyPeriod; the cycle when it has none), as shares
+        // of it: a layer with its own length hits in every one of its loops.
+        std::vector<double> hitPhases (const Polyrhythm& p, int layer)
+        {
+            std::vector<double> out;
+            const double period = polyPeriod (p) > 0.0 ? polyPeriod (p) : p.cycleBeats;
+            const double loop = polyLayerBeats (p, layer);
+            for (int r = 0; r * loop < period - 1.0e-9 && r < 4096; ++r)
+                for (int k = 0; k < p.layers[(size_t) layer].numHits; ++k)
+                    if (! isRest (p.layers[(size_t) layer], k))
+                        if (const double t = r * loop + polyHitPhase (p, layer, k) * loop; t < period - 1.0e-9)
+                            out.push_back (t / period);
+            return out;
+        }
+
+        long long units (double beats) { return std::llround (beats * 48.0); }   // 1/48 beat: 16ths, triplets, 32nds
+        bool onUnits (double beats) { return std::abs (beats * 48.0 - std::round (beats * 48.0)) < 1.0e-6; }
+    }
+
+    Polyrhythm::Polyrhythm()
+    {
+        for (int i = 0; i < kMaxPolyLayers; ++i)
+            layers[(size_t) i] = polyDefaultLayer (i, i == 0 ? 3 : 2);
+    }
+
+    std::string polySoundName (PolySound s)
+    {
+        switch (s)
+        {
+            case PolySound::Wood:  return "Wood block";
+            case PolySound::Clave: return "Clave";
+            case PolySound::Click: return "Click";
+            case PolySound::Bell:  return "Bell";
+            case PolySound::Beep:  return "Soft beep";
+            case PolySound::Kick:  return "Kick drum";
+            case PolySound::Snare: return "Snare";
+            case PolySound::HiHat: return "Hi-hat";
+            default:               return "?";
+        }
+    }
+
+    bool polySoundHasPitch (PolySound s) { return (int) s <= (int) PolySound::Beep; }
+
+    bool polyAudible (const Polyrhythm& p, int layer)
+    {
+        if (layer < 0 || layer >= p.numLayers) return false;
+        bool anySolo = false;
+        for (int i = 0; i < p.numLayers; ++i) anySolo = anySolo || p.layers[(size_t) i].solo;
+        const auto& l = p.layers[(size_t) layer];
+        return ! l.muted && (! anySolo || l.solo);
+    }
+
+    double polyLayerBeats (const Polyrhythm& p, int layer)
+    {
+        const double own = p.layers[(size_t) layer].length;
+        return std::max (0.125, own > 0.0 ? own : p.cycleBeats);
+    }
+
+    double polyHitPhase (const Polyrhythm& p, int layer, int hit)
+    {
+        const auto& l = p.layers[(size_t) layer];
+        const double at = hit >= 0 && hit < l.numHits ? l.hitAt[(size_t) hit] : 0.0;
+        return frac (at + l.offset / polyLayerBeats (p, layer));
+    }
+
+    double polyStepPhase (const Polyrhythm& p, int layer, int step)
+    {
+        const auto& l = p.layers[(size_t) layer];
+        return frac ((double) step / std::max (1, l.pulses) + l.offset / polyLayerBeats (p, layer));
+    }
+
+    double polyPeriod (const Polyrhythm& p, double maxBeats)
+    {
+        // The least common multiple of every loop (and the cycle), counted in 1/48 beats.
+        if (! onUnits (p.cycleBeats)) return 0.0;
+        long long all = units (p.cycleBeats);
+        for (int i = 0; i < p.numLayers; ++i)
+        {
+            const double loop = polyLayerBeats (p, i);
+            if (! onUnits (loop)) return 0.0;
+            all = std::lcm (all, units (loop));
+            if (all > (long long) (maxBeats * 48.0)) return 0.0;
+        }
+        return (double) all / 48.0;
+    }
+
+    // ---- Patterns ----
+    bool parsePolyPattern (const std::string& text, std::vector<PolyNode>& steps, std::string* error)
+    {
+        auto fail = [error] (const std::string& why) { if (error != nullptr) *error = why; return false; };
+        std::vector<std::vector<PolyNode>> open (1);   // the lists being filled: the steps, then each open group
+        const std::string separators (" ,\t;"), brackets ("()[]");
+        size_t i = 0;
+        while (i < text.size())
+        {
+            const char c = text[i];
+            if (separators.find (c) != std::string::npos) { ++i; continue; }
+            if (c == '(' || c == '[')
+            {
+                if (open.size() > 4) return fail ("Too many brackets inside each other (4 at most).");
+                open.emplace_back();
+                ++i;
+                continue;
+            }
+            if (c == ')' || c == ']')
+            {
+                if (open.size() < 2) return fail ("A ')' without its '('.");
+                auto group = std::move (open.back());
+                open.pop_back();
+                if (group.empty()) return fail ("An empty group: put hits inside the brackets.");
+                if ((int) group.size() > kMaxPolyGroup) return fail ("A group may have 16 parts at most.");
+                PolyNode node;
+                if (group.size() == 1) node = std::move (group.front());   // (5) is just a hit
+                else node.parts = std::move (group);
+                open.back().push_back (std::move (node));
+                ++i;
+                continue;
+            }
+            // A word: a hit (any number or name) or a rest.
+            size_t end = i;
+            while (end < text.size() && separators.find (text[end]) == std::string::npos && brackets.find (text[end]) == std::string::npos)
+                ++end;
+            const auto word = text.substr (i, end - i);
+            PolyNode node;
+            node.rest = word == "-" || word == "." || word == "_" || word == "r" || word == "R";
+            open.back().push_back (node);
+            i = end;
+        }
+        if (open.size() != 1) return fail ("A '(' without its ')'.");
+        if (open[0].empty()) return fail ("The pattern is empty.");
+        if ((int) open[0].size() > kMaxPolyPulses) return fail ("64 steps at most.");
+        if ((int) leavesOf (open[0]).size() > kMaxPolyHits) return fail ("128 hits at most in one layer.");
+        steps = std::move (open[0]);
+        return true;
+    }
+
+    std::string polyPatternText (const std::vector<PolyNode>& steps)
+    {
+        int number = 0;
+        std::function<std::string (const std::vector<PolyNode>&)> write = [&] (const std::vector<PolyNode>& nodes)
+        {
+            std::string s;
+            for (const auto& n : nodes)
+            {
+                if (! s.empty()) s += ' ';
+                if (! n.parts.empty()) s += "(" + write (n.parts) + ")";
+                else if (n.rest) { s += "-"; ++number; }
+                else s += std::to_string (++number);
+            }
+            return s;
+        };
+        return write (steps);
+    }
+
+    std::vector<PolyNode> polyStepsOf (const PolyLayer& l) { return stepsOf (l); }
+
+    bool polyStoreSteps (PolyLayer& l, const std::vector<PolyNode>& steps)
+    {
+        if (steps.empty() || (int) steps.size() > kMaxPolyPulses || (int) leavesOf (steps).size() > kMaxPolyHits
+            || ! groupsFit (steps) || depthOf (steps) > 4 || (int) polyPatternText (steps).size() >= kMaxPolyPattern)
+            return false;
+        store (l, steps);
+        return true;
+    }
+
+    bool polySetPattern (PolyLayer& l, const std::string& text, std::string* error)
+    {
+        std::vector<PolyNode> steps;
+        if (! parsePolyPattern (text, steps, error)) return false;
+        if ((int) polyPatternText (steps).size() >= kMaxPolyPattern)
+        {
+            if (error != nullptr) *error = "The pattern is too long.";
+            return false;
+        }
+        store (l, steps);
+        return true;
+    }
+
+    void polySetSteps (PolyLayer& l, int count)
+    {
+        auto steps = l.numHits > 0 ? stepsOf (l) : std::vector<PolyNode> {};
+        steps.resize ((size_t) std::clamp (count, 1, kMaxPolyPulses));
+        while ((int) leavesOf (steps).size() > kMaxPolyHits) steps.pop_back();
+        store (l, steps);
+    }
+
+    void polyToggleRest (PolyLayer& l, int hit)
+    {
+        changeLeaf (l, hit, [] (LeafRef& r) { auto& n = (*r.list)[r.index]; n.rest = ! n.rest; });
+    }
+
+    void polySetParts (PolyLayer& l, int hit, int parts, bool own)
+    {
+        parts = std::clamp (parts, 1, kMaxPolyGroup);
+        changeLeaf (l, hit, [parts, own] (LeafRef& r)
+        {
+            if (own || r.parent == nullptr)
+            {
+                if (parts > 1) (*r.list)[r.index] = PolyNode { false, std::vector<PolyNode> ((size_t) parts) };
+            }
+            else if (parts == 1)
+                *r.parent = PolyNode {};
+            else
+                r.parent->parts.resize ((size_t) parts);
+        });
+    }
+
+    int polyPartsOf (const PolyLayer& l, int hit)
+    {
+        auto steps = stepsOf (l);
+        LeafRef ref;
+        int count = hit;
+        if (! findLeaf (steps, nullptr, count, ref) || ref.parent == nullptr) return 1;
+        return (int) ref.parent->parts.size();
+    }
+
+    std::vector<PolyGroupSpan> polyGroups (const PolyLayer& l)
+    {
+        std::vector<PolyGroupSpan> out;
+        std::function<void (const std::vector<PolyNode>&, double, double, int)> walk =
+            [&] (const std::vector<PolyNode>& nodes, double from, double length, int depth)
+        {
+            const double part = length / (double) std::max<size_t> (1, nodes.size());
+            for (size_t i = 0; i < nodes.size(); ++i)
+                if (! nodes[i].parts.empty())
+                {
+                    out.push_back ({ from + part * (double) i, part, (int) nodes[i].parts.size(), depth });
+                    walk (nodes[i].parts, from + part * (double) i, part, depth + 1);
+                }
+        };
+        walk (stepsOf (l), 0.0, 1.0, 0);
+        return out;
+    }
+
+    bool polyCycleSounds (const Polyrhythm& p, int layer, long long cycle)
+    {
+        if (layer == 0 || p.gap == 0 || cycle < 0) return true;
+        if (p.gap == 1) return cycle % 2 == 0;
+        return (cycle / 2) % 2 == 0;
+    }
+
+    double polyBpmAt (const Polyrhythm& p, long long cycle)
+    {
+        if (! p.rampOn || cycle <= 0) return p.bpm;
+        const double steps = (double) (cycle / std::max (1, p.rampEvery));
+        const double step = std::abs (p.rampStep);
+        return p.rampTo >= p.bpm ? std::min (p.rampTo, p.bpm + steps * step)
+                                 : std::max (p.rampTo, p.bpm - steps * step);
+    }
+
+    std::string polyName (const Polyrhythm& p)
+    {
+        std::string s;
+        for (int i : audibleLayers (p))
+            s += (s.empty() ? "" : ":") + std::to_string (p.layers[(size_t) i].pulses);
+        return s;
+    }
+
+    std::vector<PolyLineUp> polyLineUps (const Polyrhythm& p, double fromBeat)
+    {
+        // Every hit in this cycle, of every layer (a layer with its own length: of each of its loops in it).
+        std::vector<PolyLineUp> out;
+        const double cycle = std::max (0.25, p.cycleBeats), to = fromBeat + cycle;
+        for (int i : audibleLayers (p))
+        {
+            const auto& l = p.layers[(size_t) i];
+            const double loop = polyLayerBeats (p, i);
+            for (int k = 0; k < l.numHits; ++k)
+            {
+                if (isRest (l, k)) continue;
+                const double in = polyHitPhase (p, i, k) * loop;
+                for (double t = std::ceil ((fromBeat - in) / loop - 1.0e-9) * loop + in; t < to - 1.0e-9; t += loop)
+                {
+                    auto same = std::find_if (out.begin(), out.end(), [t] (const PolyLineUp& u) { return std::abs (u.beat - t) < 1.0e-6; });
+                    if (same == out.end()) out.push_back ({ (t - fromBeat) / cycle, t, { i } });
+                    else if (same->layers.back() != i) same->layers.push_back (i);
+                }
+            }
+        }
+        out.erase (std::remove_if (out.begin(), out.end(), [] (const PolyLineUp& u) { return u.layers.size() < 2; }), out.end());
+        std::sort (out.begin(), out.end(), [] (const PolyLineUp& a, const PolyLineUp& b) { return a.phase < b.phase; });
+        return out;
+    }
+
+    int polyCountingGrid (const Polyrhythm& p, int maxSteps)
+    {
+        const auto layers = audibleLayers (p);
+        if (layers.empty()) return 0;
+        // The smallest grid that holds every hit (splits and offsets may need a finer one than the steps).
+        for (int grid = 1; grid <= maxSteps; ++grid)
+        {
+            bool fits = true;
+            for (int i : layers)
+                for (double ph : hitPhases (p, i))
+                    fits = fits && std::abs (ph * (double) grid - std::round (ph * (double) grid)) < 1.0e-6;
+            if (fits) return grid;
+        }
+        return 0;
+    }
+
+    std::vector<int> polyGridHits (const Polyrhythm& p, int layer, int grid)
+    {
+        std::vector<int> out;
+        if (grid <= 0 || layer < 0 || layer >= p.numLayers) return out;
+        for (double ph : hitPhases (p, layer))
+            out.push_back ((int) std::lround (ph * grid) % grid);
+        std::sort (out.begin(), out.end());
+        out.erase (std::unique (out.begin(), out.end()), out.end());
+        return out;
+    }
+
+    PolyLesson polyLesson (const Polyrhythm& p)
+    {
+        PolyLesson lesson;
+        const auto layers = audibleLayers (p);
+        const double seconds = p.cycleBeats * 60.0 / std::max (1.0, p.bpm);
+        bool anyOwn = false;
+        for (int i : layers) anyOwn = anyOwn || p.layers[(size_t) i].length > 0.0;
+        const double period = polyPeriod (p);
+        const std::string cycle = "One cycle = " + num (p.cycleBeats) + (p.cycleBeats == 1.0 ? " beat" : " beats")
+                                + " (" + num (seconds) + " s at " + num (p.bpm) + " BPM).";
+        if (layers.empty())
+        {
+            lesson.what = "Every layer is muted. Turn one on (M) to hear it.";
+            return lesson;
+        }
+        // Split steps, said in plain words.
+        auto splits = [&p] (int i)
+        {
+            const auto& l = p.layers[(size_t) i];
+            if (! l.hasSplits()) return std::string();
+            return " " + capital (layerName (p, i)) + " plays " + l.patternText() + ": " + std::to_string (l.pulses)
+                 + " steps and " + std::to_string (l.numHits) + " hits. The hits in brackets share one step's time, "
+                   "so they are faster; the layer still lasts one cycle.";
+        };
+        if (layers.size() == 1)
+        {
+            lesson.what = "One layer: " + std::to_string (p.layers[(size_t) layers[0]].pulses)
+                        + " even steps in each cycle. Add a second layer (or pick a preset) to make a polyrhythm. " + cycle
+                        + splits (layers[0]);
+            return lesson;
+        }
+
+        // What it is.
+        std::vector<int> pulses;
+        for (int i : layers) pulses.push_back (p.layers[(size_t) i].pulses);
+        const auto name = polyName (p);
+        bool anySplit = false;
+        for (int i : layers) anySplit = anySplit || p.layers[(size_t) i].hasSplits();
+        const std::string unit = anySplit ? " even steps" : " even hits";   // split steps hold more hits than steps
+        if (anyOwn)   // a polymeter: the layers do not share one length
+            lesson.what = "A polymeter: some layers have their own length, so they do not fit the cycle. They loop on "
+                          "their own, drift against the cycle and the other layers, and meet them again only after a while.";
+        else if (layers.size() == 2)
+            lesson.what = name + " means " + std::to_string (pulses[0]) + unit + " in the same time as "
+                        + std::to_string (pulses[1]) + unit + ". Both play at once.";
+        else
+            lesson.what = name + " means " + listOf (pulses) + unit + " in the same time, all at once.";
+        if (! anyOwn)
+            lesson.what += " " + cycle + " The layers start the cycle together and meet again at the start of the next one.";
+        else
+        {
+            lesson.what += " " + cycle;
+            for (int i : layers)
+                if (const double loop = p.layers[(size_t) i].length; loop > 0.0)
+                {
+                    const double back = onUnits (loop) && onUnits (p.cycleBeats)
+                                      ? (double) std::lcm (units (loop), units (p.cycleBeats)) / 48.0 : 0.0;
+                    lesson.what += " " + capital (layerName (p, i)) + " has its own length: " + num (loop) + " beats ("
+                                 + num (loop * 4.0) + " sixteenths). It loops on its own, so it lands somewhere else in every "
+                                   "cycle (watch it move in the lanes)"
+                                 + (back > 0.0 ? " and starts with the cycle again every " + num (back) + " beats." : ".");
+                }
+            lesson.what += period > 0.0 ? " Everything starts together again every " + num (period) + " beats ("
+                                           + num (period / p.cycleBeats) + " cycles)."
+                                         : " The layers take very long to start together again.";
+        }
+        for (int i : layers)
+        {
+            const auto& l = p.layers[(size_t) i];
+            lesson.what += splits (i);
+            if (std::abs (l.pulses - p.cycleBeats) < 1.0e-9 && ! l.hasSplits())
+                lesson.what += " " + capital (layerName (p, i)) + " is the beat: one hit every beat.";
+            if (std::abs (l.offset) > 1.0e-9)
+                lesson.what += " " + capital (layerName (p, i)) + " comes " + num (std::abs (l.offset)) + " beats "
+                             + (l.offset > 0.0 ? "late." : "early.");
+        }
+
+        // Where they meet: in one cycle, or (own lengths) over the whole time until everything starts together again.
+        const bool overPeriod = anyOwn && period > 0.0 && period <= 64.0 * p.cycleBeats;
+        std::vector<PolyLineUp> ups;
+        for (double from = 0.0; from < (overPeriod ? period : p.cycleBeats) - 1.0e-9; from += p.cycleBeats)
+            for (auto& u : polyLineUps (p, from)) ups.push_back (u);
+        const std::string per = overPeriod ? " in " + num (period) + " beats" : anyOwn ? " in the first cycle" : " a cycle";
+        int allTogether = 0;
+        for (const auto& u : ups) if (u.layers.size() == layers.size()) ++allTogether;
+        const std::string all = layers.size() == 2 ? "The two layers" : "All " + std::to_string (layers.size()) + " layers";
+        lesson.meet = allTogether > 0 ? all + " hit together " + times (allTogether) + per + "."
+                                      : layers.size() == 2 ? "The two layers never hit together." : "The layers never all hit together.";
+        bool anyOffset = false;
+        for (int i : layers) anyOffset = anyOffset || std::abs (p.layers[(size_t) i].offset) > 1.0e-9;
+        int pairs = 0;
+        for (size_t a = 0; a < layers.size(); ++a)
+            for (size_t b = a + 1; b < layers.size(); ++b)
+            {
+                if (layers.size() == 2 || ++pairs > 6) continue;   // two layers: said above
+                int met = 0;
+                for (const auto& u : ups)
+                    if (std::find (u.layers.begin(), u.layers.end(), layers[a]) != u.layers.end()
+                        && std::find (u.layers.begin(), u.layers.end(), layers[b]) != u.layers.end()) ++met;
+                lesson.meet += " " + std::to_string (pulses[a]) + " and " + std::to_string (pulses[b])
+                             + (met == 0 ? " never meet." : " meet " + times (met) + (anyOwn ? per : "") + ".");
+            }
+        if (pairs > 6) lesson.meet += " (and more pairs: the gold lines in the lanes show every place they meet).";
+        if (! anyOffset && ! anyOwn)
+            lesson.meet += " Rule: two layers meet as many times as the biggest number that divides both"
+                           " (3 and 2: once; 4 and 6: twice).";
+
+        // How to count.
+        const int grid = polyCountingGrid (p);
+        if (grid > 0)
+        {
+            const double span = period > 0.0 ? period : p.cycleBeats;
+            lesson.count = "Count 1 to " + std::to_string (grid) + " evenly over "
+                         + (anyOwn ? num (span) + " beats (until everything starts together again)" : std::string ("the cycle"));
+            const double perBeat = grid / span;
+            if (std::abs (perBeat - std::round (perBeat)) < 1.0e-9)
+                lesson.count += " (" + std::to_string ((int) std::round (perBeat)) + (perBeat == 1.0 ? " count" : " counts") + " per beat)";
+            lesson.count += ". Every layer falls on these counts:";
+            std::set<int> together;
+            for (int i : layers)
+            {
+                auto hits = polyGridHits (p, i, grid);
+                for (int& h : hits) { together.insert (h); ++h; }
+                lesson.count += " " + capital (layerName (p, i)) + " on " + listOf (hits) + ".";
+            }
+            std::vector<int> all (together.begin(), together.end());
+            for (int& h : all) ++h;
+            lesson.count += " Together you hear " + listOf (all) + ".";
+
+            bool plain = ! anyOffset;
+            for (int i : layers)
+            {
+                plain = plain && ! p.layers[(size_t) i].hasSplits();
+                for (int k = 0; k < p.layers[(size_t) i].numHits; ++k) plain = plain && ! isRest (p.layers[(size_t) i], k);
+            }
+            const std::set<int> set (pulses.begin(), pulses.end());
+            if (plain && layers.size() == 2 && set == std::set<int> { 2, 3 })
+                lesson.count += " Or say \"not dif-fi-cult\": one syllable per hit. The 2 is on \"not\" and \"fi\".";
+            if (plain && layers.size() == 2 && set == std::set<int> { 3, 4 })
+                lesson.count += " Or say \"pass the gol-den but-ter\": one syllable per hit. The 3 is on \"pass\", \"gol\" and \"but\".";
+        }
+        else if (anyOwn)
+            lesson.count = "Too long to count all the way through. Count the beat (the cycle's numbers) and, against it, "
+                           "each own-length layer in its own group: 1-2-3-4-5 on 16ths for 5 sixteenths, again and again. "
+                           "Its group starts on a different part of the beat each time; it comes back to the beat when its "
+                           "length and the cycle line up.";
+        else
+            lesson.count = "These layers share no grid that is small enough to count (more than 48 counts a cycle). "
+                           "Count the slowest layer and feel the others against it.";
+
+        // Exercises, slow to fast.
+        int slow = layers[0], fast = layers[0];
+        for (int i : layers)
+        {
+            if (p.layers[(size_t) i].pulses < p.layers[(size_t) slow].pulses) slow = i;
+            if (p.layers[(size_t) i].pulses > p.layers[(size_t) fast].pulses) fast = i;
+        }
+        lesson.exercises =
+            "1. Slow first: set the tempo to 60 BPM or less. Tap " + layerName (p, slow) + " with your foot and count out loud.\n"
+            "2. Solo (S) " + layerName (p, fast) + " and clap or pick it. Then hear both and keep your foot going.\n"
+            "3. Both together: foot on " + layerName (p, slow) + ", hand on " + layerName (p, fast)
+            + ". Four cycles in a row without a mistake.\n"
+            "4. Speed up: turn on \"Speed up\" (for example +5 BPM every 4 cycles) and stop when it falls apart.\n"
+            "5. Test yourself: set Gaps to \"every 2nd cycle\". Only layer 1 keeps playing. Keep the others going in your "
+            "head and check that you land together when they come back.\n"
+            "6. On the guitar: \"Write to Play & Write\" puts each layer on its own string.";
+        return lesson;
+    }
+
+    const std::vector<PolyPreset>& polyPresets()
+    {
+        static const std::vector<PolyPreset> presets {
+            { "3:2",                 { 3, 2 } },
+            { "4:3",                 { 4, 3 } },
+            { "5:4",                 { 5, 4 } },
+            { "5:3",                 { 5, 3 } },
+            { "7:4",                 { 7, 4 } },
+            { "7:5",                 { 7, 5 } },
+            { "9:8",                 { 9, 8 } },
+            { "3:4:5",               { 3, 4, 5 } },
+            { "2:3:4:5",             { 2, 3, 4, 5 } },
+            { "2 to 8 (7 layers)",   { 2, 3, 4, 5, 6, 7, 8 } },
+            { "1 to 12 (12 layers)", { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 } },
+            // Polymeters: groups on a shared pulse that loop on their own, over the beat (the last layer).
+            { "5 vs 7 on 16ths (own lengths)", { 5, 7, 4 }, { 1.25, 1.75, 0.0 }, { "1 - - - -", "1 - - - - - -", "" },
+              { PolySound::Kick, PolySound::Snare, PolySound::HiHat } },
+            { "Groups of 3 on 16ths over 4/4", { 3, 4 }, { 0.75, 0.0 }, { "1 - -", "" }, { PolySound::Wood, PolySound::HiHat } },
+            { "Groups of 5 on 16ths over 4/4", { 5, 4 }, { 1.25, 0.0 }, { "1 - - - -", "" }, { PolySound::Wood, PolySound::HiHat } },
+            { "Groups of 7 on 8ths over 4/4", { 7, 4 }, { 3.5, 0.0 }, { "1 - - - - - -", "" }, { PolySound::Wood, PolySound::HiHat } },
+            { "3 vs 4 on 8ths (own lengths)", { 3, 4, 4 }, { 1.5, 2.0, 0.0 }, { "1 - -", "1 - - -", "" },
+              { PolySound::Clave, PolySound::Wood, PolySound::HiHat } },
+        };
+        return presets;
+    }
+
+    void polyApplyPreset (Polyrhythm& p, const PolyPreset& preset)
+    {
+        polySetPulses (p, preset.pulses);
+        for (int i = 0; i < p.numLayers; ++i)
+        {
+            auto& l = p.layers[(size_t) i];
+            if (i < (int) preset.lengths.size()) l.length = preset.lengths[(size_t) i];
+            if (i < (int) preset.patterns.size() && ! preset.patterns[(size_t) i].empty()) polySetPattern (l, preset.patterns[(size_t) i]);
+            if (i < (int) preset.sounds.size()) l.sound = preset.sounds[(size_t) i];
+        }
+    }
+
+    PolyLayer polyDefaultLayer (int index, int pulses)
+    {
+        // A C major chord going down: the layers sound like one chord, each easy to pick out.
+        static const int notes[kMaxPolyLayers] { 84, 79, 76, 72, 67, 64, 60, 55, 52, 48, 43, 40, 36, 31, 28, 24 };
+        PolyLayer l;
+        polySetSteps (l, pulses);
+        l.note = notes[std::clamp (index, 0, kMaxPolyLayers - 1)];
+        l.sound = PolySound::Wood;
+        return l;
+    }
+
+    void polySetPulses (Polyrhythm& p, const std::vector<int>& pulses)
+    {
+        p.numLayers = std::clamp ((int) pulses.size(), 1, kMaxPolyLayers);
+        for (int i = 0; i < p.numLayers; ++i)
+            p.layers[(size_t) i] = polyDefaultLayer (i, pulses[(size_t) i]);
+    }
+
+    std::string polyToText (const Polyrhythm& p)
+    {
+        std::ostringstream s;
+        s.precision (10);
+        s << "POLY 1\n";
+        s << "C " << p.cycleBeats << ' ' << p.bpm << ' ' << (p.accentFirst ? 1 : 0) << ' ' << p.volume << ' ' << p.gap
+          << ' ' << (p.rampOn ? 1 : 0) << ' ' << p.rampTo << ' ' << p.rampStep << ' ' << p.rampEvery << '\n';
+        s << "M " << (p.followTempo ? 1 : 0) << ' ' << p.midiChannel << '\n';
+        for (int i = 0; i < p.numLayers; ++i)
+        {
+            const auto& l = p.layers[(size_t) i];
+            s << "L " << l.pulses << ' ' << l.offset << ' ' << (int) l.sound << ' ' << l.note << ' ' << l.volume << ' '
+              << (l.muted ? 1 : 0) << ' ' << (l.solo ? 1 : 0) << " 0 " << l.length << '\n';
+            s << "P " << l.patternText() << '\n';
+        }
+        return s.str();
+    }
+
+    Polyrhythm polyFromText (const std::string& text)
+    {
+        Polyrhythm p;
+        std::istringstream in (text);
+        std::string line;
+        if (! std::getline (in, line) || line.rfind ("POLY", 0) != 0)
+            return p;
+        int count = 0;
+        while (std::getline (in, line))
+        {
+            std::istringstream ls (line);
+            std::string tag;
+            ls >> tag;
+            if (tag == "C")
+            {
+                int accent = 1, ramp = 0;
+                ls >> p.cycleBeats >> p.bpm >> accent >> p.volume >> p.gap >> ramp >> p.rampTo >> p.rampStep >> p.rampEvery;
+                p.accentFirst = accent != 0;
+                p.rampOn = ramp != 0;
+            }
+            else if (tag == "M")
+            {
+                int follow = 0;
+                ls >> follow >> p.midiChannel;
+                p.followTempo = follow != 0;
+            }
+            else if (tag == "L" && count < kMaxPolyLayers)
+            {
+                PolyLayer l = polyDefaultLayer (count, 3);
+                int sound = 0, muted = 0, solo = 0, steps = 3;
+                uint64_t rests = 0;   // older text: bit k = step k silent (now in the pattern)
+                ls >> steps >> l.offset >> sound >> l.note >> l.volume >> muted >> solo >> rests >> l.length;   // older: no length
+                l.length = std::clamp (l.length, 0.0, 64.0);
+                polySetSteps (l, steps);
+                for (int k = 0; k < l.pulses && k < 64; ++k)
+                    if (((rests >> k) & 1u) != 0) polyToggleRest (l, k);
+                l.sound = (PolySound) std::clamp (sound, 0, (int) PolySound::NumSounds - 1);
+                l.note = std::clamp (l.note, 0, 127);
+                l.muted = muted != 0;
+                l.solo = solo != 0;
+                p.layers[(size_t) count++] = l;
+            }
+            else if (tag == "P" && count > 0)
+                polySetPattern (p.layers[(size_t) count - 1], line.size() > 2 ? line.substr (2) : std::string());
+        }
+        if (count > 0) p.numLayers = count;
+        p.cycleBeats = std::clamp (p.cycleBeats, 0.5, 64.0);
+        p.bpm = std::clamp (p.bpm, 20.0, 400.0);
+        p.gap = std::clamp (p.gap, 0, 2);
+        p.rampEvery = std::max (1, p.rampEvery);
+        p.midiChannel = std::clamp (p.midiChannel, 0, 16);
+        return p;
+    }
+
+    int writePolyrhythm (Phrase& phrase, const Instrument& inst, const Polyrhythm& p, double startBeat, int cycles,
+                         std::vector<int>* skipped)
+    {
+        // Strings: the highest note gets the highest free string where it fits (moved by octaves if it must).
+        auto layers = audibleLayers (p);
+        std::stable_sort (layers.begin(), layers.end(), [&] (int a, int b) { return p.layers[(size_t) a].note > p.layers[(size_t) b].note; });
+        std::vector<bool> taken ((size_t) inst.numStrings(), false);
+        std::vector<std::pair<int, FretPos>> spots;
+        for (int i : layers)
+        {
+            bool found = false;
+            for (int shift : { 0, -12, 12, -24, 24, -36, 36 })
+            {
+                for (int s = 0; s < inst.numStrings() && ! found; ++s)
+                {
+                    const int fret = p.layers[(size_t) i].note + shift - inst.tuning()[(size_t) s];
+                    if (! taken[(size_t) s] && fret >= 0 && fret <= 15)
+                    {
+                        taken[(size_t) s] = true;
+                        spots.push_back ({ i, { s, fret } });
+                        found = true;
+                    }
+                }
+                if (found) break;
+            }
+            if (! found && skipped != nullptr) skipped->push_back (i);
+        }
+
+        const double span = cycles * p.cycleBeats;   // the cycles written; own-length layers loop within them
+        int added = 0;
+        auto onGrid = [] (double beats) { return std::abs (beats * 16.0 - std::round (beats * 16.0)) < 1.0e-9; };
+        auto wholeBeats = [] (double beats)
+        {
+            return std::abs (beats - std::round (beats)) < 1.0e-9 && beats > 0.5 && beats < 8.5;
+        };
+        for (const auto& [i, pos] : spots)
+        {
+            const auto& l = p.layers[(size_t) i];
+            const auto leaves = leavesOf (stepsOf (l));
+            const double c = polyLayerBeats (p, i);   // one loop of this layer
+            const double step = c / l.pulses;
+            const bool onSteps = std::abs (l.offset / step - std::round (l.offset / step)) < 1.0e-9;   // whole steps late
+            // Tuplet marks (no tuplets inside tuplets): the steps, when they are off the 64th grid and the cycle splits
+            // into groups of whole beats; else a split step's group, when the step is a whole number of beats.
+            int stepTuplet = 0;
+            double stepSpan = 0.0;
+            if (! onGrid (step) && onSteps && std::abs (c - std::round (c)) < 1.0e-9)
+            {
+                const int k = std::gcd (l.pulses, (int) std::round (c));
+                stepSpan = c / k;
+                if (l.pulses / k >= 2 && wholeBeats (stepSpan)) stepTuplet = l.pulses / k;
+            }
+            for (int cyc = 0; cyc * c < span - 1.0e-9; ++cyc)
+                for (int k = 0; k < l.numHits && k < (int) leaves.size(); ++k)
+                {
+                    if (isRest (l, k)) continue;   // Gaps are for practice only: every cycle is written
+                    const auto& leaf = leaves[(size_t) k];
+                    const double cycleStart = startBeat + cyc * c;
+                    const double at = polyHitPhase (p, i, k) * c;
+                    if (cyc * c + at >= span - 1.0e-9) continue;   // a loop cut off by the end of what is written
+                    const bool whole = (cyc + 1) * c <= span + 1.0e-9;
+                    NoteEvent n;
+                    n.string = pos.string;
+                    n.fret = pos.fret;
+                    n.start = cycleStart + at;
+                    n.length = std::min (leaf.length * c, startBeat + span - n.start);
+                    n.velocity = p.accentFirst && k == 0 ? 112 : 88;
+                    if (! whole) {}   // no tuplet marks in a loop that is cut off
+                    else if (! l.hasSplits() && stepTuplet > 0)
+                    {
+                        n.tuplet = stepTuplet;
+                        n.tupletSpan = stepSpan;
+                        n.tupletFrom = cycleStart + std::floor (at / stepSpan + 1.0e-9) * stepSpan;
+                    }
+                    else if (leaf.depth == 1 && onGrid (step) && onSteps && wholeBeats (step) && ! onGrid (n.length))
+                    {
+                        n.tuplet = leaf.group;
+                        n.tupletSpan = step;
+                        n.tupletFrom = n.start - (leaf.at - (double) leaf.step / l.pulses) * c;
+                    }
+                    phrase.notes.push_back (n);
+                    ++added;
+                }
+        }
+        phrase.sort();
+        return added;
+    }
+}

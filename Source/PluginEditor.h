@@ -5,6 +5,7 @@
 #include "UI/InstrumentBar.h"
 #include "UI/PhrasePanel.h"
 #include "UI/PianoComponent.h"
+#include "UI/PolyrhythmPanel.h"
 #include "UI/ReharmPanel.h"
 #include "UI/ShapesPanel.h"
 #include "UI/Theme.h"
@@ -25,7 +26,7 @@ public:
     void resized() override;
 
 private:
-    enum Tab { TrackerTab = 0, PlayTab = 1, ShapesTab = 2, ReharmTab = 3, TrainerTab = 4 };
+    enum Tab { TrackerTab = 0, PlayTab = 1, ShapesTab = 2, ReharmTab = 3, TrainerTab = 4, PolyTab = 5 };
 
     // TabbedComponent only tells subclasses when the tab changes.
     struct Tabs : public juce::TabbedComponent
@@ -56,6 +57,7 @@ private:
     gl::ReharmPanel        reharmPanel;
     gl::TrainerPanel       trainerPanel;
     gl::TrackerPanel       trackerPanel;
+    gl::PolyrhythmPanel    polyPanel;
     Tabs tabs;
     juce::Label chordName;                // chord analyser, at the right of the tab row
     juce::Component content;              // everything above; the page scrolls it up and down

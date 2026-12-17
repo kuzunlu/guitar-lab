@@ -302,8 +302,9 @@ namespace gl
 
         // Move to the phrase: at the cursor, or (DAW was playing) keep the place inside the bar.
         const double bar = settings.barBeats;
-        const double base = settings.alignToBars ? std::floor (origin / bar) * bar : origin;
-        const double target = settings.alignToBars ? std::floor (settings.startAt / bar) * bar : settings.startAt;
+        auto barStart = [&] (double beat) { return settings.barStartOf ? settings.barStartOf (beat) : std::floor (beat / bar) * bar; };
+        const double base = settings.alignToBars ? barStart (origin) : origin;
+        const double target = settings.alignToBars ? barStart (settings.startAt) : settings.startAt;
 
         for (auto& n : out)
         {

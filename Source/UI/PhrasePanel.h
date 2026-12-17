@@ -29,7 +29,7 @@ namespace gl
         float  pxPerBeat = 52.0f;      // set by PhrasePanel (zoom)
         // The grid follows the zoom: the finest of 1/4 .. 1/64 whose lines are at least 24 px apart (zoomed far out:
         // beats, then bars). Clicks snap to it and to the places of written tuplets; Alt + click = no snapping.
-        double lineStep() const;
+        double lineStep (double atBeat = 0.0) const;   // zoomed far out: the bar at that beat
         double lineNext (double beat, int dir, double step = 0.0) const;   // the line after (+1) / before (-1) a beat (step 0 = the zoom's)
 
         bool isSelected (int i) const { return std::find (selection.begin(), selection.end(), i) != selection.end(); }
@@ -44,6 +44,7 @@ namespace gl
         std::function<void (double, bool)> onLengthDrag;     // a pressed note dragged: beats longer (+) / shorter (-), first change
         std::function<void (int, bool)> onPan;               // right-button drag: screen px moved since the press, press
         std::function<void (double, int, int)> onMoveDrag;   // a selected note dragged: beats, strings since the press; 0 press, 1 drag, 2 release
+        std::function<bool()> onTapClick;                    // Tap rhythm is on: a left click is a tap (true = taken)
 
         void paint (juce::Graphics&) override;
         void mouseDown (const juce::MouseEvent&) override;
@@ -116,10 +117,12 @@ namespace gl
         std::function<void (const juce::String&)> onSendChords; // "To Reharm Lab": the chords as a progression
         void timerTick();          // called by the editor ~30 times a second
         bool wantsOneAtATime() const; // Write mode: the tracker listens like Mono (the editor switches it)
-        int heightFor() const;     // the page height this tab needs (taller with the Tonnetz shown)
+        int heightFor (int width); // the page height this tab needs (more rows of settings when narrow, the Tonnetz)
         // Chords from the Reharm Lab (shape, beats): replace = the whole phrase, else at the cursor (the cursor moves on).
         // One Undo step.
         void writeChords (const std::vector<std::pair<Voicing, double>>& chords, bool replace);
+        // The Polyrhythm tab's layers, `cycles` cycles at the cursor (the cursor moves after them). One Undo step.
+        void writePolyrhythm (const Polyrhythm& poly, int cycles);
         std::function<void()> onHeightChanged;
 
         void resized() override;
@@ -130,6 +133,8 @@ namespace gl
     private:
         void pushUndo();
         void undo();
+        void redo();
+        Technique boxTechnique() const;   // the Technique box's choice (Normal when nothing is chosen)
         void commit();             // after any phrase change
         void writeNote (FretPos pos, double at = -1.0, bool stack = false); // at >= 0: write there and leave the cursor; stack: the cursor stays
         FretPos freeSpot (FretPos pos, double beat) const;
@@ -202,6 +207,9 @@ namespace gl
         void startRecording();
         void stopRecording();
         void drainRecording();
+        void startTapRhythm();
+        void tapRhythm();                     // one tap: the next step starts now
+        void endTapRhythm (bool keep);        // keep = all steps tapped; false = Esc / closed: put everything back
         juce::File writeTempMidi();
         juce::MidiFile buildMidiFile();
 
@@ -239,10 +247,15 @@ namespace gl
         struct GuitarWrite { int pitch = 0, trackerString = 0; FretPos spot; double start = 0.0, seconds = 0.0; };
         std::vector<GuitarWrite> recentGuitar;           // the last notes written from the guitar (to follow string moves)
         juce::ComboBox stepBox, barsBox, techniqueBox, pickBox, timeBox, keyBox;
+        juce::ComboBox groupsBox;                     // the grouping of the time signature at the cursor (7/8 = 3+2+2 ...)
+        juce::ComboBox pickupBox;                     // a pickup bar: id 1 = none, id k + 1 = k * pickupStep beats
+        double pickupStep = 0.5;
+        std::vector<std::vector<int>> groupChoices;   // its items from id 2 on (id 1 = the usual)
         juce::Label tupletLabel;
         juce::ComboBox tupletBox, tupletSpanBox;          // Tuplet: N notes (id = N, 1 = none) in x beats (id = x)
         juce::Slider   velocity, vibDepth, vibRate, strumMs;
         juce::ToggleButton vibratoToggle { "Vibrato" }, letRingToggle { "Let ring" }, strumDownToggle { "Down strum" };
+        juce::ToggleButton palmMuteToggle { "Palm mute" };
         juce::ComboBox vibShapeBox, vibSyncBox, tremoloBox;   // vibrato up / around / down; Hz or in time; tremolo picking speed
         juce::Label stepLabel, barsLabel, techniqueLabel, velLabel, tremoloLabel, strumLabel, statusLabel,
                     pickLabel, timeLabel, keyLabel;
@@ -300,10 +313,37 @@ namespace gl
         double lastRecordBeat = 0.0;
         std::vector<GuitarLabProcessor::RecordEvent> recordBuffer = std::vector<GuitarLabProcessor::RecordEvent> (4096);
 
+        // Tap rhythm: the selected notes keep their order and pitches; one count-in bar, then Play runs from the
+        // selection's start and each tap (a Tap key or a click in the tab view) is the start of the next step (a note, or
+        // a chord's notes). It ends when every step has its tap.
+        juce::TextButton tapRhythmButton { "Tap rhythm" };
+        juce::Label tapKeysLabel;
+        juce::TextEditor tapKeysBox;           // one or two keys (two: alternate fingers on fast passages)
+        juce::ToggleButton tapBackingToggle { "Backing" };
+        struct TapState
+        {
+            bool on = false;
+            std::vector<std::vector<int>> steps;   // note indices of each step, in time order
+            size_t next = 0;                       // the step the next tap starts
+            double lastBeat = -1.0e9;
+            double oldLastStart = 0.0;             // where the last step started before
+            Phrase before;                         // for Esc
+            double loopStart = 0.0, loopEnd = 0.0;
+            std::array<bool, 2> held {};           // a Tap key is down (its auto-repeat is not a tap)
+            int stoppedTicks = 0;                  // timer ticks with Play stopped
+        } tapping;
+        juce::String tapKeys() const;          // the keys from tapKeysBox (upper case, at most 2), "J" if empty
+
         std::vector<FretPos> chordBuilder;
         std::vector<std::string>& undoStack = proc.work.phraseUndo; // kept in the processor: survives closing the window
+        std::vector<std::string>& redoStack = proc.work.phraseRedo;
         int restoreViewX = -1;                 // scroll position to put back after the first layout
         juce::Rectangle<int> commandArea;      // the strip with play / record / edit / export (drawn in paint)
+        static constexpr int kTabViewHeight = 240; // the tab view at least (it gets the extra height of a tall window)
+        // The writing settings in groups that stay together (a label and its box...), in order: they flow left to right
+        // and a group that does not fit starts the next row (nothing is squeezed). Returns the rows used.
+        int layoutSettings (juce::Rectangle<int> area, bool apply);
+        int layoutCommands (juce::Rectangle<int> area, bool apply);   // the command strip flows the same way
         bool loadingControls = false;
         int  liveString = -1;
 

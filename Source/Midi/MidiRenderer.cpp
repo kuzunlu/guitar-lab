@@ -212,7 +212,7 @@ namespace gl
 
                 // --- Length ---
                 double length = last.length;
-                if (last.technique == Technique::PalmMute) length *= s.palmMuteLengthScale;
+                if (last.palmMute) length *= s.palmMuteLengthScale;
                 if (last.technique == Technique::DeadNote) length = std::min (length, s.deadNoteLengthBeats);
 
                 double end = last.start + length;
@@ -225,7 +225,9 @@ namespace gl
                     const bool nextLegato = isLegato (next->technique)
                                           || (last.slide == SlideType::SlideTo && ! last.slidePicked && next->fret == last.slideToFret);
                     // A legato note that follows straight on (no gap) overlaps a little, so the synth glides.
-                    if (nextLegato && s.legatoOverlap && end >= next->start - 1e-6)
+                    // A palm-muted note still rings into a hammer-on written right after it (its written end counts).
+                    const double heldTo = last.palmMute ? std::max (end, last.start + last.length) : end;
+                    if (nextLegato && s.legatoOverlap && heldTo >= next->start - 1e-6)
                         end = next->start + s.legatoOverlapBeats;
                     else
                         end = std::min (end, next->start);
@@ -237,13 +239,15 @@ namespace gl
                 // --- Velocity ---
                 double vel = n.velocity;
                 if (isLegato (n.technique) && n.technique != Technique::Tap) vel *= s.legatoVelocityScale;
-                if (n.technique == Technique::PalmMute) vel *= s.palmMuteVelocityScale;
+                if (n.palmMute) vel *= s.palmMuteVelocityScale;
                 if (n.technique == Technique::DeadNote) vel *= s.deadNoteVelocityScale;
 
                 const int pitch = std::clamp (soundingNote (n, inst), 0, 127);
 
                 // --- Keyswitch / CC ---
-                const int ks = s.keyswitch[(int) n.technique];
+                // Palm mute has its own keyswitch (it goes with any technique); it wins over the technique's.
+                const int pmKs = s.keyswitch[(int) Technique::PalmMute];
+                const int ks = n.palmMute && pmKs >= 0 ? pmKs : s.keyswitch[(int) n.technique];
                 if (ks >= 0)
                 {
                     const int ksCh = s.keyswitchChannel > 0 ? s.keyswitchChannel : ch;
@@ -251,7 +255,7 @@ namespace gl
                     out.push_back (msg (n.start + 0.01, OffOrder, 0x80 | (ksCh - 1), ks, 0));
                 }
 
-                if (s.palmMuteCC >= 0 && n.technique == Technique::PalmMute)
+                if (s.palmMuteCC >= 0 && n.palmMute)
                 {
                     out.push_back (cc (n.start, ch, s.palmMuteCC, 127));
                     out.push_back (cc (end, ch, s.palmMuteCC, 0));
@@ -265,7 +269,7 @@ namespace gl
                     const NoteEvent& m = *notes[k];
                     const double segment = k == j ? end - m.start : notes[k + 1]->start - m.start;
                     const double pos = (b - m.start) / std::max (0.001, m.length); // shape follows the written length
-                    return (m.fret - n.fret) + pitchOffset (m, std::min (pos, 1.0), 60.0 / bpm, segment);
+                    return (m.fret - n.fret) + pitchOffset (m, std::min (pos, 1.0), 60.0 / phrase.bpmAt (phrase.barAt (m.start), bpm), segment);
                 };
 
                 // --- Pitch bend at the start (reset, or pre-bend) ---

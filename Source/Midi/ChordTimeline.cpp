@@ -81,9 +81,8 @@ namespace gl
         };
 
         // Windows of 2 beats from each bar line (in 3/4 the last one is 1 beat), so a window never spans two bars.
-        const double bar = phrase.barBeats();
-        for (double b0 = 0.0; b0 < end - 1e-9; b0 += bar)
-            for (double w = b0; w < std::min (b0 + bar, end) - 1e-9; w += 2.0)
+        for (int barIndex = 0; phrase.barStart (barIndex) < end - 1e-9; ++barIndex)
+            for (double b0 = phrase.barStart (barIndex), bar = phrase.barBeats (barIndex), w = b0; w < std::min (b0 + bar, end) - 1e-9; w += 2.0)
             {
                 const double stop = std::min ({ w + 2.0, b0 + bar, end }), mid = std::min (w + 1.0, stop);
                 const auto whole = chordIn (notes, w, stop, flats);

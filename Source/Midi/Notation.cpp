@@ -9,6 +9,7 @@
 #include <cmath>
 #include <functional>
 #include <map>
+#include <tuple>
 #include <numeric>
 #include <set>
 
@@ -161,21 +162,19 @@ namespace gl::notation
             std::vector<int> beats;         // where the beats start
             std::vector<int> groups;        // stronger places inside the bar
 
-            Meter (int n, int d) : num (n), den (d), bar (n * 4 * kBeat / d)
+            // m: the phrase's time signature with its groups (MeterChange::beatGroups: the usual ones, or as set).
+            explicit Meter (const MeterChange& m) : num (m.beatsPerBar), den (m.beatUnit), bar (m.beatsPerBar * 4 * kBeat / m.beatUnit)
             {
-                std::vector<int> lengths;
-                const int dottedQuarter = 3 * kEighth;
-                if (d == 8 && n % 3 == 0) { compound = true; lengths.assign ((size_t) (n / 3), dottedQuarter); }
-                else if (d == 8)
-                {
-                    lengths.assign ((size_t) (n / 2), kBeat);
-                    if (n % 2 == 1) { if (! lengths.empty()) lengths.pop_back(); lengths.push_back (dottedQuarter); if (n == 3) lengths = { dottedQuarter }; }
-                }
-                else lengths.assign ((size_t) n, d == 2 ? kHalf : kBeat);
+                const int unit = 4 * kBeat / den;   // ticks of one beat unit (an 8th in x/8)
+                const auto g = m.beatGroups();
+                compound = den >= 8 && std::all_of (g.begin(), g.end(), [] (int x) { return x == 3; });
                 int at = 0;
-                for (int l : lengths) { beats.push_back (at); at += l; }
-                if (d == 4 && (n == 4 || n == 6 || n == 5)) groups.push_back (n == 4 ? kHalf : 3 * kBeat);
-                if (d == 8 && n == 12) groups.push_back (3 * kBeat);
+                for (int x : g) { beats.push_back (at); at += x * unit; }
+                if (m.groups.empty())
+                {
+                    if (den == 4 && (num == 4 || num == 6 || num == 5)) groups.push_back (num == 4 ? kHalf : 3 * kBeat);
+                    if (den == 8 && num == 12) groups.push_back (3 * kBeat);
+                }
             }
 
             int beatStart (int t) const
@@ -419,11 +418,10 @@ namespace gl::notation
         // ---- 0. Tuplets written with the Tuplet box are kept exactly (not quantised). A group is used when it lies in one
         // bar, every note of it sits on one of its places, no other note starts or ends inside it, and it does not
         // overlap another group; the tick unit becomes fine enough for it. Other groups are quantised like any note.
-        const int den = phrase.beatUnit == 2 || phrase.beatUnit == 8 ? phrase.beatUnit : 4;
+        auto unitOf = [] (const MeterChange& m) { return m.beatUnit == 2 || m.beatUnit == 8 || m.beatUnit == 16 ? m.beatUnit : 4; };
         std::vector<Block> blocks;
         std::map<const NoteEvent*, int> blockOf;
         {
-            const double barBeats = phrase.barBeats();
             for (auto* n : source)
             {
                 if (n->tuplet < 2 || n->tupletSpan <= 0.0) continue;
@@ -438,12 +436,13 @@ namespace gl::notation
                     b.from = n->tupletFrom;
                     b.span = n->tupletSpan;
                     b.n = n->tuplet;
-                    const double beatsOfMeter = b.span * den / 4.0;   // the span in beats of the time signature
+                    const int barOfBlock = phrase.barAt (b.from);
+                    const double beatsOfMeter = b.span * unitOf (phrase.meterAt (barOfBlock)) / 4.0;   // the span in beats of its bar's time signature
                     const int x = (int) std::lround (beatsOfMeter);
                     b.m = tupletNormal (b.n, x);
                     b.ok = x >= 1 && std::abs (beatsOfMeter - x) < 1.0e-6 && b.m != b.n && b.span / b.m >= 1.0 / 16.0 - 1.0e-9
                         && std::abs (b.from * 16.0 - std::round (b.from * 16.0)) < 1.0e-6
-                        && std::floor (b.from / barBeats + 1.0e-9) == std::floor ((b.from + b.span) / barBeats - 1.0e-9);
+                        && barOfBlock == phrase.barAt (b.from + b.span - 1.0e-6);
                     blocks.push_back (b);
                     found = (int) blocks.size() - 1;
                 }
@@ -493,13 +492,31 @@ namespace gl::notation
         }
         score.beatTicks = kBeat;
 
+        // The bars, each by its own time signature (Phrase::meterAt), in ticks.
+        std::map<std::tuple<int, int, std::vector<int>>, Meter> meterCache;
+        auto meterOf = [&] (int bar) -> const Meter&
+        {
+            auto m = phrase.meterAt (bar);
+            m.beatsPerBar = std::clamp (m.beatsPerBar, 1, 16);
+            m.beatUnit = unitOf (m);
+            const auto key = std::make_tuple (m.beatsPerBar, m.beatUnit, m.groups);
+            auto it = meterCache.find (key);
+            if (it == meterCache.end()) it = meterCache.emplace (key, Meter (m)).first;
+            return it->second;
+        };
+        auto barTick = [&] (int bar) { return (int) std::llround (phrase.barStart (bar) * kBeat); };
+
         // ---- 1. Quantise onto each beat's grid
-        const Meter meter (std::clamp (phrase.beatsPerBar, 1, 16), den);
-        score.beatsPerBar = meter.num;
-        score.beatUnit = meter.den;
-        score.barTicks = meter.bar;
+        const Meter& firstMeter = meterOf (0);
+        score.beatsPerBar = firstMeter.num;
+        score.beatUnit = firstMeter.den;
+        score.barTicks = firstMeter.bar;
         Quantiser q;
-        q.triplets = meter.quarterBeats();
+        // Triplets only in bars of quarter-note beats that start on a quarter note (6/8, 7/8 ...: 8ths are the beat's parts).
+        for (int b = 0, last = phrase.barAt (std::max (phrase.lengthBeats, phrase.endBeat())) + 1; b <= last; ++b)
+            if (! meterOf (b).quarterBeats() || barTick (b) % kBeat != 0)
+                for (int beat = floorDiv (barTick (b), kBeat); beat * kBeat < barTick (b + 1); ++beat)
+                    q.straightOnly.insert (beat);
         for (const auto& b : blocks)
             if (b.ok)
             {
@@ -723,8 +740,15 @@ namespace gl::notation
 
         int maxEnd = 0;
         for (const auto& x : w) maxEnd = std::max (maxEnd, x.end);
-        const int bars = std::max ({ 1, (int) std::ceil (phrase.lengthBeats * kBeat / meter.bar - 1e-9), (maxEnd + meter.bar - 1) / meter.bar });
-        const int total = bars * meter.bar;
+        const int bars = std::max ({ 1, phrase.barCount(), phrase.barAt ((maxEnd - 1) / (double) kBeat) + 1 });
+        std::vector<int> barStarts ((size_t) bars + 1);
+        for (int b = 0; b <= bars; ++b) barStarts[(size_t) b] = barTick (b);
+        const int total = barStarts[(size_t) bars];
+        auto barOf = [&] (int tick)
+        {
+            const auto it = std::upper_bound (barStarts.begin(), barStarts.end(), tick);
+            return (size_t) std::clamp ((int) (it - barStarts.begin()) - 1, 0, bars - 1);
+        };
 
         // ---- 3. Voices: a note that rings on under the next notes, all of them higher (a held bass under a melody),
         // goes to a second voice with its stems down. Everything else is one voice.
@@ -861,13 +885,12 @@ namespace gl::notation
             {
                 const int from = parts[i].bar, to = i + 1 < parts.size() ? parts[i + 1].bar : bars;
                 if (! parts[i].automatic) { fifths = parts[i].fifths; minor = parts[i].minor; }
-                else guessKey (from * meter.bar, to * meter.bar, fifths, minor);   // no notes: the key before goes on
+                else guessKey (barStarts[(size_t) from], barStarts[(size_t) to], fifths, minor);   // no notes: the key before goes on
                 for (int b = from; b < to; ++b) { barFifths[(size_t) b] = fifths; barMinor[(size_t) b] = minor; }
             }
         }
         score.fifths = barFifths[0];
         score.minor = barMinor[0];
-        auto barOf = [&] (int tick) { return (size_t) std::clamp (tick / meter.bar, 0, bars - 1); };
         auto diatonic = [&] (int pos, size_t bar)
         {
             const int k = barFifths[bar];
@@ -934,10 +957,16 @@ namespace gl::notation
             bar.fifths = barFifths[b];
             bar.minor = barMinor[b];
             bar.keyChange = b > 0 && (barFifths[b] != barFifths[b - 1] || barMinor[b] != barMinor[b - 1]);
+            const Meter& m = meterOf ((int) b);
+            bar.beatsPerBar = m.num;
+            bar.beatUnit = m.den;
+            bar.ticks = m.bar;
+            bar.meterChange = b > 0 && ! phrase.meterAt ((int) b).sameAs (phrase.meterAt ((int) b - 1));
+            bar.beatGroups = phrase.meterAt ((int) b).groups;
         }
         std::vector<bool> twoVoices ((size_t) bars, false);
         for (const auto& c : chords[1])
-            for (int b = c.start / meter.bar; b <= (c.end - 1) / meter.bar && b < bars; ++b) twoVoices[(size_t) b] = true;
+            for (size_t b = barOf (c.start); b <= barOf (c.end - 1); ++b) twoVoices[b] = true;
 
         std::vector<std::pair<Ref, Ref>> pieces (w.size());   // first and last piece of each written note
 
@@ -980,7 +1009,10 @@ namespace gl::notation
             for (int b = 0; b < bars; ++b)
             {
                 if (v == 1 && ! twoVoices[(size_t) b]) continue;
-                const int b0 = b * meter.bar, b1 = b0 + meter.bar;
+                const Meter& meter = meterOf (b);
+                // A pickup bar is the end of a bar: its times count from where the full bar would start (normalised at the end).
+                const int lead = b == 0 ? std::max (0, meter.bar - (barStarts[1] - barStarts[0])) : 0;
+                const int b0 = barStarts[(size_t) b] - lead, b1 = barStarts[(size_t) b + 1];
                 auto& bar = score.bars[(size_t) b];
                 if ((int) bar.voices.size() <= v) bar.voices.resize ((size_t) v + 1);
                 auto& events = bar.voices[(size_t) v].events;
@@ -1037,7 +1069,7 @@ namespace gl::notation
                 for (int beat = 0; beat < beatsInBar; ++beat)
                 {
                     if (inWritten (beat * kBeat, (beat + 1) * kBeat)) continue;
-                    const Grid g = q.gridAt ((b0 / kBeat) + beat);
+                    const Grid g = q.gridAt (floorDiv (b0, kBeat) + beat);
                     if (g != Triplet8 && g != Triplet16) continue;
                     for (int t : inner)
                         if (t > beat * kBeat && t < (beat + 1) * kBeat && t % k32nd != 0) tripletBeat[(size_t) beat] = true;
@@ -1201,7 +1233,7 @@ namespace gl::notation
                     const auto& ev = bar.voices[0].events[(size_t) e];
                     if (ev.rest)
                     {
-                        if (ev.ticks >= meter.bar) close();
+                        if (ev.ticks >= bar.ticks) close();
                         else if (! run.empty()) run.push_back ({ b, 0, e, -1 });
                         continue;
                     }
@@ -1270,9 +1302,10 @@ namespace gl::notation
 
         // ---- 8. Beams by the beat (6/8: the dotted quarter): plain 8ths go four to a half bar in 4/4, and across the
         // whole bar in 2/4 and 3/4. Then stems.
-        for (auto& bar : score.bars)
-            for (auto& voice : bar.voices)
+        for (size_t barIndex = 0; barIndex < score.bars.size(); ++barIndex)
+            for (auto& voice : score.bars[barIndex].voices)
             {
+                const Meter& meter = meterOf ((int) barIndex);
                 auto& ev = voice.events;
                 const int span = meter.num == 4 && meter.den == 4 ? kHalf : meter.den == 4 && meter.bar <= 3 * kBeat ? meter.bar : 0;
                 std::map<int, int> count;
@@ -1390,10 +1423,11 @@ namespace gl::notation
                                              t == Technique::Tap ? "T" : t == Technique::HammerOn ? "H" : "P" });
             }
 
-            // Runs: palm mute, let ring and harmonics over notes less than a beat apart.
+            // Runs: palm mute, let ring and harmonics over notes less than a beat apart. A note without the mark
+            // that starts later ends the run (a palm-muted chug, an open chord, the next chug = two "P.M.").
             auto runs = [&] (Span::Kind kind, const char* label, const std::function<bool (const Written&)>& has)
             {
-                int from = -1, to = -1, end = INT_MIN;
+                int from = -1, to = -1, end = INT_MIN, lastStart = INT_MIN;
                 auto flush = [&]
                 {
                     if (from >= 0)
@@ -1403,14 +1437,20 @@ namespace gl::notation
                 };
                 for (size_t i = 0; i < w.size(); ++i)
                 {
-                    if (! has (w[i]) || ! pieces[i].first.valid() || ! pieces[i].second.valid()) continue;
+                    if (! has (w[i]))
+                    {
+                        if (from >= 0 && w[i].start > lastStart) flush();
+                        continue;
+                    }
+                    if (! pieces[i].first.valid() || ! pieces[i].second.valid()) continue;
                     if (from >= 0 && w[i].start - end > kBeat) flush();
                     if (from < 0) from = (int) i;
+                    lastStart = w[i].start;
                     if (w[i].end >= end) { to = (int) i; end = w[i].end; }
                 }
                 flush();
             };
-            runs (Span::PalmMute, "P.M.", [] (const Written& x) { return x.src->technique == Technique::PalmMute; });
+            runs (Span::PalmMute, "P.M.", [] (const Written& x) { return x.src->palmMute; });
             runs (Span::LetRing, "let ring", [] (const Written& x) { return x.src->letRing; });
             runs (Span::Harmonic, "N.H.", [] (const Written& x) { return x.src->technique == Technique::NaturalHarmonic; });
             runs (Span::PinchHarmonic, "P.H.", [] (const Written& x) { return x.src->technique == Technique::PinchHarmonic; });
@@ -1460,7 +1500,18 @@ namespace gl::notation
                 }
                 name = noteName (root, c.name.substr (0, i)) + rest + bass;
             }
-            score.bars[(size_t) (tick / meter.bar)].chords.push_back ({ tick % meter.bar, name });
+            const size_t bar = barOf (tick);
+            score.bars[bar].chords.push_back ({ tick - barStarts[bar], name });
+        }
+
+        // A pickup bar: its events from its own start (they were counted from where the full bar would start).
+        if (const int lead = meterOf (0).bar - (barStarts[1] - barStarts[0]); lead > 0 && ! score.bars.empty())
+        {
+            auto& first = score.bars[0];
+            for (auto& v : first.voices)
+                for (auto& e : v.events) e.start -= lead;
+            first.ticks -= lead;
+            first.pickup = true;
         }
         return score;
     }

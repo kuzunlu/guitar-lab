@@ -23,7 +23,6 @@ namespace gl
             case Technique::HammerOn:      s += "h"; break;
             case Technique::PullOff:       s += "p"; break;
             case Technique::Tap:           s += "t"; break;
-            case Technique::PalmMute:      s += "PM"; break;
             case Technique::PinchHarmonic: s += "PH"; break;
             default: break;
         }
@@ -90,10 +89,53 @@ namespace gl
         return s;
     }
 
+    std::vector<MarkSection> markSections (const Phrase& p, bool palmMute)
+    {
+        std::vector<const NoteEvent*> notes;
+        for (const auto& n : p.notes) notes.push_back (&n);
+        std::stable_sort (notes.begin(), notes.end(), [] (auto* a, auto* b) { return a->start < b->start; });
+
+        std::vector<MarkSection> out;
+        bool open = false;
+        double lastStart = 0.0;
+        for (const auto* n : notes)
+        {
+            if (! (palmMute ? n->palmMute : n->letRing))
+            {
+                if (open && n->start > lastStart + 1e-6) open = false;   // an unmarked note in between
+                continue;
+            }
+            if (open && n->start - out.back().end > 1.0 + 1e-6) open = false;
+            if (! open) out.push_back ({ n->start, n->start + n->length });
+            open = true;
+            out.back().end = std::max (out.back().end, n->start + n->length);
+            lastStart = n->start;
+        }
+        return out;
+    }
+
     namespace
     {
-        const char* kLegend = "h = hammer-on, p = pull-off, t = tap, PM = palm mute, x = dead note, <12> = natural harmonic, "
-                              "PH = pinch harmonic, b2 = bend 2 half steps, pb = pre-bend, r = release, / \\ = slides, ~ = vibrato";
+        const char* kLegend = "h = hammer-on, p = pull-off, t = tap, PM --- = palm mute, let ring --- = let ring, x = dead note, "
+                              "<12> = natural harmonic, PH = pinch harmonic, b2 = bend 2 half steps, pb = pre-bend, r = release, "
+                              "/ \\ = slides, ~ = vibrato";
+
+        // A bar's number, with its time signature where one starts ("5 (7/8)"; bar 1 only when it is not 4/4).
+        std::string barLabel (const Phrase& p, int b)
+        {
+            const auto m = p.meterAt (b), before = p.meterAt (b - 1);
+            const bool show = b == 0 ? ! m.sameAs (MeterChange {}) : ! m.sameAs (before);
+            const std::string number = b == 0 && p.pickupBeats > 0.0 ? "pickup" : std::to_string (p.barNumber (b));
+            return number + (show ? " (" + m.name() + ")" : "");
+        }
+
+        // The section (index in secs) a beat is in, or -1.
+        int sectionAt (const std::vector<MarkSection>& secs, double beat)
+        {
+            for (size_t i = 0; i < secs.size(); ++i)
+                if (beat >= secs[i].start - 1e-6 && beat < secs[i].end - 1e-6) return (int) i;
+            return -1;
+        }
 
         // Where a note is written: notes of one strummed chord share the chord's first start (a column in tab).
         double writtenStart (const Phrase& p, const NoteEvent& n)
@@ -149,7 +191,7 @@ namespace gl
         // the exact places of tuplets written with the Tuplet box (7 in 2 beats ...).
         struct Grid
         {
-            int perBeat = 4, gridPerBar = 16, bars = 1, strings = 6;
+            int perBeat = 4, gridPerBar = 16, bars = 1, strings = 6;   // gridPerBar: of the longest bar
             std::vector<std::vector<double>> times;   // [bar][column] beats from the bar start
             std::vector<std::vector<std::vector<std::string>>> cells;
             int columns (int bar) const { return (int) times[(size_t) bar].size(); }
@@ -158,23 +200,26 @@ namespace gl
         Grid buildGrid (const Phrase& p, const Instrument& inst)
         {
             Grid g;
-            const double barBeats = p.barBeats();
             g.perBeat = slotsPerBeat (p);
-            g.gridPerBar = (int) std::lround (g.perBeat * barBeats);
             g.strings = inst.numStrings();
-            g.bars = std::max (1, (int) std::ceil (std::max (p.lengthBeats, p.endBeat()) / barBeats - 1e-9));
+            g.bars = std::max (1, p.barAt (std::max (p.lengthBeats, p.endBeat()) - 1.0e-6) + 1);
             g.times.assign ((size_t) g.bars, {});
-            for (auto& t : g.times)
-                for (int k = 0; k < g.gridPerBar; ++k) t.push_back ((double) k / g.perBeat);
+            g.gridPerBar = 0;
+            for (int b = 0; b < g.bars; ++b)   // each bar by its own time signature
+            {
+                const int slots = (int) std::lround (g.perBeat * p.barBeats (b));
+                g.gridPerBar = std::max (g.gridPerBar, slots);
+                for (int k = 0; k < slots; ++k) g.times[(size_t) b].push_back ((double) k / g.perBeat);
+            }
 
             // Where a note goes: a bar and a time in it (written tuplets exactly, everything else on the grid).
             auto placeOf = [&] (const NoteEvent& n)
             {
                 const double s = writtenStart (p, n);
-                int bar = (int) std::floor (s / barBeats + 1e-9);
-                double rel = s - bar * barBeats;
+                int bar = p.barAt (s);
+                double rel = s - p.barStart (bar);
                 if (n.tuplet < 2) rel = std::round (rel * g.perBeat) / g.perBeat;
-                if (rel >= barBeats - 1e-9) { ++bar; rel = 0.0; }
+                if (rel >= p.barBeats (bar) - 1e-9) { ++bar; rel = 0.0; }
                 return std::pair { bar, rel };
             };
             for (const auto& n : p.notes)
@@ -218,6 +263,7 @@ namespace gl
     {
         const auto g = buildGrid (phrase, inst);
         const auto names = stringNames (inst, info.flats);
+        const auto pmSections = markSections (phrase, true), ringSections = markSections (phrase, false);
         size_t nameW = 1;
         for (auto& n : names) nameW = std::max (nameW, n.size());
 
@@ -248,7 +294,7 @@ namespace gl
             {
                 size_t barLen = 0;
                 for (auto w : widths[(size_t) (b - first)]) barLen += w;
-                std::string label = std::to_string (b + 1);
+                std::string label = barLabel (phrase, b);
                 label.resize (barLen + 1, ' ');
                 numbers += label;
             }
@@ -262,7 +308,7 @@ namespace gl
             {
                 for (int k = 0; k < g.columns (b); ++k)
                 {
-                    const double beat = b * phrase.barBeats() + g.times[(size_t) b][(size_t) k];
+                    const double beat = phrase.barStart (b) + g.times[(size_t) b][(size_t) k];
                     for (const auto& c : chords)
                         if (std::abs (c.start - beat) < 1e-6)
                         {
@@ -278,6 +324,36 @@ namespace gl
             {
                 chordLine.erase (chordLine.find_last_not_of (' ') + 1);
                 out << chordLine << "\n";
+            }
+
+            // Let ring and palm mute: "let ring-----" / "PM------" over their sections, like a tab book.
+            for (const bool palm : { false, true })
+            {
+                const auto secs = palm ? pmSections : ringSections;
+                const std::string label = palm ? "PM" : "let ring";
+                std::string markLine (nameW + 1, ' ');
+                std::vector<size_t> labels;
+                int shown = -1;
+                for (int b = first; b < last; ++b)
+                {
+                    for (int k = 0; k < g.columns (b); ++k)
+                    {
+                        const int s = sectionAt (secs, phrase.barStart (b) + g.times[(size_t) b][(size_t) k]);
+                        if (s >= 0 && s != shown) labels.push_back (markLine.size());
+                        if (s >= 0) shown = s;
+                        markLine.append (widths[(size_t) (b - first)][(size_t) k], s >= 0 ? '-' : ' ');
+                    }
+                    const int across = sectionAt (secs, phrase.barStart (b + 1));   // one section on both sides
+                    markLine += across >= 0 && across == sectionAt (secs, phrase.barStart (b + 1) - 1e-3) ? '-' : ' ';
+                }
+                if (labels.empty()) continue;
+                for (auto at : labels)
+                {
+                    if (markLine.size() < at + label.size()) markLine.resize (at + label.size(), ' ');
+                    markLine.replace (at, label.size(), label);
+                }
+                markLine.erase (markLine.find_last_not_of (' ') + 1);
+                out << markLine << "\n";
             }
 
             for (int s = 0; s < g.strings; ++s)
@@ -321,14 +397,9 @@ namespace gl
         const double fontSize = 7.5;
         const double minSlot = g.gridPerBar > 32 ? 1.8 : g.gridPerBar > 16 ? 3.6 : 5.5;   // an empty step (64ths: narrow)
 
-        // Text in the PDF: palm mute is written above the staff ("P.M. - - -"), so not in the note itself.
-        auto cellText = [&] (int b, int k, int s)
-        {
-            std::string t = g.cells[(size_t) b][(size_t) k][(size_t) s];
-            if (t.rfind ("PM", 0) == 0) t = t.substr (2);
-            return t;
-        };
-        auto isPalmMuted = [&] (int b, int k, int s) { return g.cells[(size_t) b][(size_t) k][(size_t) s].rfind ("PM", 0) == 0; };
+        auto cellText = [&] (int b, int k, int s) { return g.cells[(size_t) b][(size_t) k][(size_t) s]; };
+        // Palm mute and let ring are written above the staff ("P.M. - - -", "let ring - - -"), not in the notes.
+        const auto pmSections = markSections (phrase, true), ringSections = markSections (phrase, false);
 
         // Every step of a bar is as wide as its widest note (busy bars get more room), like a printed tab book.
         std::vector<std::vector<double>> colW ((size_t) g.bars);
@@ -391,25 +462,30 @@ namespace gl
             }
             pdf.line (tabX, top, tabX, bottomLine, 0.8);
 
-            struct Mark { double x, endX; double beat; };
-            std::vector<Mark> palmMutes;
+            struct Mark { int section; double x0, x1; };
+            std::vector<Mark> palmMutes, rings;
+            auto extend = [] (std::vector<Mark>& marks, int section, double x0, double x1)
+            {
+                if (section < 0) return;
+                if (! marks.empty() && marks.back().section == section) marks.back().x1 = x1;
+                else marks.push_back ({ section, x0, x1 });
+            };
 
             double bx = tabX;
             for (int b = first; b < last; ++b)
             {
                 const double bw = barNatural[(size_t) b] * scale;
                 pdf.line (bx + bw, top, bx + bw, bottomLine, b == g.bars - 1 ? 2.0 : 0.8);
-                pdf.text (bx + 2.0, top + 4.0, 6.5, false, std::to_string (b + 1));
+                pdf.text (bx + 2.0, top + 4.0, 6.5, false, barLabel (phrase, b));
 
                 double x = bx + 3.0 * scale;
                 for (int k = 0; k < g.columns (b); ++k)
                 {
-                    const double beat = b * phrase.barBeats() + g.times[(size_t) b][(size_t) k];
+                    const double beat = phrase.barStart (b) + g.times[(size_t) b][(size_t) k];
                     for (const auto& c : chords)
                         if (std::abs (c.start - beat) < 1e-6)
                             pdf.text (x, top + 22.0, 9.0, true, c.name);   // chord name, above the bar numbers
 
-                    bool pm = false;
                     double widest = 0.0;
                     for (int s = 0; s < g.strings; ++s)
                     {
@@ -419,26 +495,29 @@ namespace gl
                         const double w = PdfWriter::textWidth (t, fontSize) + 1.5;
                         pdf.whiteBox (x - 0.75, ly - fontSize * 0.45, w, fontSize * 0.9);
                         pdf.text (x, ly - fontSize * 0.35, fontSize, true, t);
-                        pm = pm || isPalmMuted (b, k, s);
                         widest = std::max (widest, w);
                     }
-                    if (pm) palmMutes.push_back ({ x, x + widest, b * phrase.barBeats() + g.times[(size_t) b][(size_t) k] });
-                    x += colW[(size_t) b][(size_t) k] * scale;
+                    const double cw = colW[(size_t) b][(size_t) k] * scale;
+                    extend (palmMutes, sectionAt (pmSections, beat), x, x + std::max (widest, cw * 0.8));
+                    extend (rings, sectionAt (ringSections, beat), x, x + std::max (widest, cw * 0.8));
+                    x += cw;
                 }
                 bx += bw;
             }
 
-            // "P.M. - - -" above the staff over each run of palm-muted notes (gaps of a beat or less).
-            for (size_t i = 0; i < palmMutes.size();)
+            // "P.M. - - -" / "let ring - - -" above the staff over each section (markSections).
+            const double my = top + 12.0;
+            for (const auto& m : palmMutes)
             {
-                size_t j = i + 1;
-                while (j < palmMutes.size() && palmMutes[j].beat - palmMutes[j - 1].beat <= 1.0 + 1e-6) ++j;
-                const double x0 = palmMutes[i].x, x1 = palmMutes[j - 1].endX;
-                const double my = top + 12.0;
-                pdf.text (x0, my, 6.5, true, "P.M.");
-                for (double dx = x0 + PdfWriter::textWidth ("P.M.", 6.5) + 3.0; dx + 2.0 <= x1; dx += 5.0)
+                pdf.text (m.x0, my, 6.5, true, "P.M.");
+                for (double dx = m.x0 + PdfWriter::textWidth ("P.M.", 6.5) + 3.0; dx + 2.0 <= m.x1; dx += 5.0)
                     pdf.line (dx, my + 2.0, dx + 2.5, my + 2.0, 0.6);
-                i = j;
+            }
+            for (const auto& m : rings)
+            {
+                pdf.text (m.x0, my, 6.5, false, "let ring");
+                for (double dx = m.x0 + PdfWriter::textWidth ("let ring", 6.5) + 3.0; dx + 2.0 <= m.x1; dx += 5.0)
+                    pdf.line (dx, my + 2.0, dx + 2.5, my + 2.0, 0.6);
             }
 
             y -= systemH;
@@ -582,8 +661,7 @@ namespace gl
         std::vector<std::vector<XmlNote>> layoutBars (const Phrase& phrase, const Instrument& inst, int& barsOut)
         {
             const int strings = inst.numStrings();
-            const int measureTicks = (int) std::lround (phrase.barBeats() * kDivisions);
-            const int bars = std::max (1, (int) std::ceil (std::max (phrase.lengthBeats, phrase.endBeat()) / phrase.barBeats() - 1e-9));
+            const int bars = std::max (1, phrase.barAt (std::max (phrase.lengthBeats, phrase.endBeat()) - 1.0e-6) + 1);
             barsOut = bars;
 
             const int perBeat = slotsPerBeat (phrase);
@@ -591,6 +669,9 @@ namespace gl
 
             for (int m = 0; m < bars; ++m)
             {
+                // Each bar by its own time signature.
+                const int measureTicks = (int) std::lround (phrase.barBeats (m) * kDivisions);
+                const int barTick = (int) std::lround (phrase.barStart (m) * kDivisions);
                 std::vector<std::pair<int, const NoteEvent*>> starts;
                 for (const auto& n : phrase.notes)
                 {
@@ -599,8 +680,8 @@ namespace gl
                     // Guitar Pro 3 cannot store most tuplets (5:3, 7:4 in 2 beats ...): written tuplets go to the nearest 64th.
                     const int grid = n.tuplet >= 2 ? 16 : perBeat;
                     const int tick = (int) std::lround (writtenStart (phrase, n) * grid) * (kDivisions / grid);
-                    if (tick >= m * measureTicks && tick < (m + 1) * measureTicks)
-                        starts.push_back ({ tick - m * measureTicks, &n });
+                    if (tick >= barTick && tick < barTick + measureTicks)
+                        starts.push_back ({ tick - barTick, &n });
                 }
                 std::sort (starts.begin(), starts.end(), [] (auto& a, auto& b) { return a.first < b.first || (a.first == b.first && a.second->string > b.second->string); });
 
@@ -669,6 +750,18 @@ namespace gl
         }
     }
 
+    namespace
+    {
+        // The top number of a time signature: "7", or its groups "3+2+2" when they were set by hand.
+        std::string xmlBeats (const notation::Bar& bar)
+        {
+            if (bar.beatGroups.empty()) return std::to_string (bar.beatsPerBar);
+            std::string s;
+            for (size_t i = 0; i < bar.beatGroups.size(); ++i) s += (i ? "+" : "") + std::to_string (bar.beatGroups[i]);
+            return s;
+        }
+    }
+
     std::string phraseToMusicXml (const Phrase& phrase, const Instrument& inst, const TabExportInfo& info)
     {
         // One part with two staves, like a guitar book: notation (treble clef, an octave above the sound) and tab.
@@ -702,11 +795,12 @@ namespace gl
         for (int m = 0; m < bars; ++m)
         {
             const auto& bar = score.bars[(size_t) m];
-            o << "    <measure number=\"" << (m + 1) << "\">\n";
+            const bool pickup = score.bars.front().pickup;   // a pickup is measure 0 ("implicit": not counted)
+            o << "    <measure number=\"" << (pickup ? m : m + 1) << "\"" << (pickup && m == 0 ? " implicit=\"yes\"" : "") << ">\n";
             if (m == 0)
             {
                 o << "      <attributes><divisions>" << score.beatTicks << "</divisions><key><fifths>" << score.fifths << "</fifths><mode>"
-                  << (score.minor ? "minor" : "major") << "</mode></key><time><beats>" << score.beatsPerBar << "</beats><beat-type>" << score.beatUnit << "</beat-type></time>"
+                  << (score.minor ? "minor" : "major") << "</mode></key><time><beats>" << xmlBeats (score.bars.front()) << "</beats><beat-type>" << score.beatUnit << "</beat-type></time>"
                      "<staves>2</staves>"
                      "<clef number=\"1\"><sign>G</sign><line>2</line><clef-octave-change>-1</clef-octave-change></clef>"
                      "<clef number=\"2\"><sign>TAB</sign><line>5</line></clef>"
@@ -726,10 +820,21 @@ namespace gl
                   << (int) std::lround (info.bpm) << "</per-minute></metronome></direction-type><staff>1</staff><sound tempo=\""
                   << (int) std::lround (info.bpm) << "\"/></direction>\n";
             }
+            for (const auto& t : phrase.tempos)   // a tempo change from this bar on
+                if (t.bar == m)
+                    o << "      <direction placement=\"above\"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>"
+                      << (int) std::lround (t.bpm) << "</per-minute></metronome></direction-type><staff>1</staff><sound tempo=\""
+                      << (int) std::lround (t.bpm) << "\"/></direction>\n";
 
-            if (bar.keyChange)
-                o << "      <attributes><key><fifths>" << bar.fifths << "</fifths><mode>" << (bar.minor ? "minor" : "major")
-                  << "</mode></key></attributes>\n";
+            if (bar.keyChange || bar.meterChange)
+            {
+                o << "      <attributes>";
+                if (bar.keyChange)
+                    o << "<key><fifths>" << bar.fifths << "</fifths><mode>" << (bar.minor ? "minor" : "major") << "</mode></key>";
+                if (bar.meterChange)
+                    o << "<time><beats>" << xmlBeats (bar) << "</beats><beat-type>" << bar.beatUnit << "</beat-type></time>";
+                o << "</attributes>\n";
+            }
             if (info.chordNames)
                 for (const auto& c : bar.chords)
                     o << "      " << harmonyXml (c.name, c.tick) << "\n";
@@ -737,7 +842,7 @@ namespace gl
             for (int staff = 1; staff <= 2; ++staff)
                 for (int v = 0; v < (int) bar.voices.size(); ++v)
                 {
-                    if (staff > 1 || v > 0) o << "      <backup><duration>" << score.barTicks << "</duration></backup>\n";
+                    if (staff > 1 || v > 0) o << "      <backup><duration>" << bar.ticks << "</duration></backup>\n";
                     const auto& events = bar.voices[(size_t) v].events;
                     const int voice = (staff == 1 ? 1 : 5) + v;
                     for (int e = 0; e < (int) events.size(); ++e)
@@ -786,7 +891,7 @@ namespace gl
                                     for (const auto& r : score.event (next).notes)
                                         if (r.release && r.string == n->string) bendReleased = true;
                             if (n == nullptr)
-                                o << (ev.ticks == score.barTicks ? "<rest measure=\"yes\"/>" : "<rest/>");
+                                o << (ev.ticks == bar.ticks ? "<rest measure=\"yes\"/>" : "<rest/>");
                             else if (staff == 1)
                                 o << spelled (*n, ev.octaveShift);
                             else
@@ -847,7 +952,7 @@ namespace gl
                                     if (t == Technique::Tap) tech += "<tap/>";
                                     if (n->source != nullptr && n->source->pick == 1) tech = "<down-bow/>" + tech;
                                     if (n->source != nullptr && n->source->pick == 2) tech = "<up-bow/>" + tech;
-                                    if (t == Technique::PalmMute && staff == 2) tech += "<other-technical>P.M.</other-technical>";
+                                    if (n->source != nullptr && n->source->palmMute && staff == 2) tech += "<other-technical>P.M.</other-technical>";
                                     if (staff == 2 && n->bend > 0.0)
                                         tech += "<bend><bend-alter>" + number (n->bend, 1) + "</bend-alter>" + (n->preBend ? "<pre-bend/>" : "")
                                               + (n->releaseLater || bendReleased ? "<release/>" : "") + "</bend>";
@@ -971,11 +1076,26 @@ namespace gl
         w.i32 (bars);                               // measures
         w.i32 (1);                                  // tracks
 
-        // Measure headers: 4/4 on the first bar, nothing changes after.
+        // Measure headers: the time signature on the first bar and where it changes.
         for (int m = 0; m < bars; ++m)
         {
-            if (m == 0) { w.u8 (0x01 | 0x02); w.i8 (phrase.beatsPerBar); w.i8 (phrase.beatUnit); }
-            else          w.u8 (0);
+            const auto now = phrase.meterAt (m), before = phrase.meterAt (m - 1);
+            int num = now.beatsPerBar, den = now.beatUnit;
+            if (m == 0 && phrase.pickupBeats > 0.0)   // a pickup: a short bar of its own (1/4, 3/8 ...)
+                for (int d : { now.beatUnit, 8, 16, 32 })
+                    if (const double units = phrase.pickupBeats * d / 4.0; std::abs (units - std::round (units)) < 1e-9)
+                    {
+                        num = (int) std::lround (units);
+                        den = d;
+                        break;
+                    }
+            if (m <= 1 || now.beatsPerBar != before.beatsPerBar || now.beatUnit != before.beatUnit)
+            {
+                w.u8 (0x01 | 0x02);
+                w.i8 (num);
+                w.i8 (den);
+            }
+            else w.u8 (0);
         }
 
         // The track

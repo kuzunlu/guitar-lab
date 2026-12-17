@@ -352,11 +352,19 @@ namespace gl
         const double timeSize = 2.95 * kSp;
         const double timeWidth = std::max (PdfWriter::textWidth (PdfWriter::TimesBold, timeTop, timeSize),
                                            PdfWriter::textWidth (PdfWriter::TimesBold, timeBottom, timeSize));
+        // A new time signature at the start of a bar (after a key change there): its width, with room around it.
+        auto meterWidth = [&] (int b)
+        {
+            if (b <= 0 || b >= bars || ! score.bars[(size_t) b].meterChange) return 0.0;
+            const auto& bar = score.bars[(size_t) b];
+            return std::max (PdfWriter::textWidth (PdfWriter::TimesBold, std::to_string (bar.beatsPerBar), timeSize),
+                             PdfWriter::textWidth (PdfWriter::TimesBold, std::to_string (bar.beatUnit), timeSize)) + 0.8 * kSp;
+        };
         // lineStart: the bar starts a line (a key change is then in the line's own key signature)
         auto barWidth = [&] (int b, double stretch, bool place, double x0, bool lineStart)
         {
             auto& cols = columns[(size_t) b];
-            double x = x0 + 1.1 * kSp - cols.front().left + (lineStart ? 0.0 : changeWidth (b));
+            double x = x0 + 1.1 * kSp - cols.front().left + (lineStart ? 0.0 : changeWidth (b)) + meterWidth (b);
             double lastChordX = -1e9, lastChordW = 0.0;
             for (size_t i = 0; i < cols.size(); ++i)
             {
@@ -368,7 +376,7 @@ namespace gl
                     lastChordW = cw;
                 }
                 if (place) cols[i].x = x;
-                const int next = i + 1 < cols.size() ? cols[i + 1].tick : score.barTicks;
+                const int next = i + 1 < cols.size() ? cols[i + 1].tick : score.bars[(size_t) b].ticks;
                 const double minGap = i + 1 < cols.size() ? cols[i].right - cols[i + 1].left + 0.45 * kSp : cols[i].right + 0.9 * kSp;
                 x += std::max (minGap, stretch * spaceFor (next - cols[i].tick));
             }
@@ -435,7 +443,7 @@ namespace gl
         auto columnX = [&] (int b, int tick)
         {
             const auto& cols = columns[(size_t) b];
-            if (tick >= score.barTicks) return barEnd (b);
+            if (tick >= score.bars[(size_t) b].ticks) return barEnd (b);
             for (size_t i = 0; i < cols.size(); ++i)
             {
                 if (cols[i].tick == tick) return cols[i].x;
@@ -447,7 +455,7 @@ namespace gl
                 }
             }
             const auto& last = cols.back();
-            const double f = (tick - last.tick) / (double) (score.barTicks - last.tick);
+            const double f = (tick - last.tick) / (double) (score.bars[(size_t) b].ticks - last.tick);
             return last.x + f * (barEnd (b) - 1.0 * kSp - last.x);
         };
 
@@ -617,7 +625,7 @@ namespace gl
                     c.textCentred (PdfWriter::TimesBold, x + timeWidth / 2, yOf (0) + 0.02 * kSp, timeSize, timeBottom);
                 }
                 else
-                    c.text (PdfWriter::TimesItalic, kLeft + 0.2 * kSp, 6.0 * kSp, 7.5, std::to_string (sys.first + 1));
+                    c.text (PdfWriter::TimesItalic, kLeft + 0.2 * kSp, 6.0 * kSp, 7.5, std::to_string (score.bars.front().pickup ? sys.first : sys.first + 1));
             }
 
             // Bar lines (a double line before a key change), and the key changes themselves
@@ -640,6 +648,15 @@ namespace gl
             for (int b = sys.first; b <= sys.last && b < bars; ++b)
                 if (score.bars[(size_t) b].keyChange && (b > sys.first || b == sys.last))
                     drawKey ((b == sys.last ? lastBar : barStart (b)) + 0.4 * kSp, score.bars[(size_t) b - 1].fifths, score.bars[(size_t) b].fifths, true);
+            // New time signatures, at the start of their bar (after a key change in that bar)
+            for (int b = sys.first; b < sys.last; ++b)
+                if (const double mw = meterWidth (b); mw > 0.0)
+                {
+                    const auto& bar = score.bars[(size_t) b];
+                    const double x = barStart (b) + (b > sys.first ? changeWidth (b) : 0.0) + 0.4 * kSp + (mw - 0.8 * kSp) / 2;
+                    c.textCentred (PdfWriter::TimesBold, x, yOf (4) + 0.02 * kSp, timeSize, std::to_string (bar.beatsPerBar));
+                    c.textCentred (PdfWriter::TimesBold, x, yOf (0) + 0.02 * kSp, timeSize, std::to_string (bar.beatUnit));
+                }
 
             // Notes, rests, stems, beams
             for (int b = sys.first; b < sys.last; ++b)
@@ -658,7 +675,7 @@ namespace gl
                         std::string p;
                         if (ev.rest)
                         {
-                            const bool wholeBar = ev.ticks == score.barTicks;
+                            const bool wholeBar = ev.ticks == bar.ticks;
                             const double rw = gx::restWidth (ev.value) * kSp;
                             const double x = wholeBar ? (barStart (b) + barEnd (b)) / 2 - rw / 2 : g.x + (kHead - rw) / 2;
                             double y = yOf (4);
@@ -1177,6 +1194,19 @@ namespace gl
                     c.rect (x + gx::kHeadWidth * s - gx::kStemWidth * s, y + 0.6 * s, gx::kStemWidth * s, 3.0 * s);
                     c.text (PdfWriter::TimesBold, x + gx::kHeadWidth * s + 2.5, y, 9.5, "= " + std::to_string ((int) std::lround (info.bpm)));
                 }
+                // Tempo changes: the same mark over the start of their bar.
+                for (const auto& t : phrase.tempos)
+                    if (t.bar >= sys.first && t.bar < sys.last)
+                    {
+                        const double y = std::max (top + 2.0, 6.0 * kSp);
+                        const double x = barStart (t.bar) + 0.6 * kSp;
+                        std::string q;
+                        const double s = kSp * 0.8;
+                        gx::blackHead (q, x, y + 0.5 * s, s);
+                        c.path (q, y, y + 4 * s);
+                        c.rect (x + gx::kHeadWidth * s - gx::kStemWidth * s, y + 0.6 * s, gx::kStemWidth * s, 3.0 * s);
+                        c.text (PdfWriter::TimesBold, x + gx::kHeadWidth * s + 2.5, y, 9.5, "= " + std::to_string ((int) std::lround (t.bpm)));
+                    }
             };
             chordsAbove();
 

@@ -9,8 +9,10 @@ namespace gl
     {
         constexpr float kPxPerBeat = 52.0f;
         constexpr float kTabLeft   = 6.0f;
-        constexpr float kRulerH    = 16.0f;   // bar numbers (drag here to loop a section)
-        constexpr float kTabTop    = 34.0f;   // ruler + the chord names row
+        constexpr float kRulerH    = 22.0f;   // bar numbers and time signatures (drag here to loop a section)
+        constexpr float kChordsBottom = 40.0f;   // ruler + the chord names row
+        constexpr float kTabTop    = 54.0f;   // + the row for palm mute / let ring sections ("P.M. - - -")
+        constexpr float kTabBottom = 12.0f;   // room under the lowest string (above the scroll bar)
 
         const double kStepBeats[] = { 0.25, 0.5, 1.0 / 3.0, 1.0, 2.0, 4.0, 0.125, 0.0625, 1.0 / 6.0, 2.0 / 3.0 };   // by Step box id (7 = 1/32, 8 = 1/64, 9 = 1/16T, 10 = 1/4T)
 
@@ -24,8 +26,39 @@ namespace gl
         juce::String bendAmountText (double semitones);   // "1/4", "1/2", "full", "1 1/2" (below)
 
         // Time signatures of the Time box (id = index + 1).
-        const int kTimes[][2] = { { 4, 4 }, { 3, 4 }, { 2, 4 }, { 5, 4 }, { 6, 4 }, { 2, 2 },
-                                  { 3, 8 }, { 6, 8 }, { 9, 8 }, { 12, 8 }, { 5, 8 }, { 7, 8 } };
+        struct TimeChoice { int beats, unit; };
+        const std::vector<TimeChoice>& timeChoices()
+        {
+            static const std::vector<TimeChoice> list = []
+            {
+                std::vector<TimeChoice> t;
+                for (int n = 1; n <= 9; ++n) t.push_back ({ n, 4 });
+                for (int n : { 2, 3, 4 }) t.push_back ({ n, 2 });
+                for (int n = 2; n <= 15; ++n) t.push_back ({ n, 8 });
+                for (int n = 3; n <= 15; ++n) t.push_back ({ n, 16 });
+                return t;
+            }();
+            return list;
+        }
+
+        // Every way to group n beat units in twos and threes (7 = 2+2+3, 2+3+2, 3+2+2), in order.
+        void groupings (int n, std::vector<int>& now, std::vector<std::vector<int>>& out)
+        {
+            if (n == 0) { out.push_back (now); return; }
+            for (int g : { 2, 3 })
+                if (g <= n && out.size() < 64)
+                {
+                    now.push_back (g);
+                    groupings (n - g, now, out);
+                    now.pop_back();
+                }
+        }
+        juce::String groupsText (const std::vector<int>& g)
+        {
+            juce::String s;
+            for (size_t i = 0; i < g.size(); ++i) s << (i ? "+" : "") << g[i];
+            return s;
+        }
 
         // Keys of the Key box: id 1 = auto (guessed), 2..14 = major with 6 flats .. 6 sharps, 15..27 = minor.
         const char* kMajorNames[13] = { "Gb", "Db", "Ab", "Eb", "Bb", "F", "C", "G", "D", "A", "E", "B", "F#" };
@@ -47,6 +80,39 @@ namespace gl
         {
             return a.automatic == b.automatic && (a.automatic || (a.fifths == b.fifths && a.minor == b.minor));
         }
+
+        // Snap box (Record guitar, Tap rhythm): beats of the grid by item id (0 = off). Ids 1..5 are the ones saved
+        // before the finer grids came: Off, 1/16, 1/8, 1/8T, 1/4; then 1/2, 1/4T, 1/16T, 1/32, 1/32T, 1/64, 1/64T.
+        double snapBeatsOf (int id)
+        {
+            static const double beats[] = { 0.0, 0.25, 0.5, 1.0 / 3.0, 1.0, 2.0, 2.0 / 3.0, 1.0 / 6.0, 0.125, 1.0 / 12.0, 0.0625, 1.0 / 24.0 };
+            return beats[(size_t) juce::jlimit (1, (int) std::size (beats), id) - 1];
+        }
+
+        // Bars have their own time signatures (Phrase::meterAt): never a fixed bar length.
+        double barStartAt (const Phrase& p, double beat)  { return p.barStart (p.barAt (beat)); }   // the bar a beat is in
+        double barLengthAt (const Phrase& p, double beat) { return p.barBeats (p.barAt (beat)); }
+        constexpr int kMaxBars = 512;
+        // The phrase grows to whole bars that hold everything up to `beat` (up to 512 bars); it never gets shorter.
+        void growToHold (Phrase& p, double beat)
+        {
+            p.lengthBeats = std::max (p.lengthBeats, std::min (p.barStart (kMaxBars), p.barStart (p.barAt (beat - 1.0e-6) + 1)));
+        }
+        // One more bar at the end (up to 512).
+        void addBar (Phrase& p)
+        {
+            if (p.barCount() < kMaxBars) p.lengthBeats = p.barStart (p.barCount() + 1);
+        }
+        // Long enough for `end`: 1, 2, 4 ... 512 bars, as in the Length box (never shorter).
+        void growInPowersOfTwo (Phrase& p, double end)
+        {
+            for (int bars : { 1, 2, 4, 8, 16, 32, 64, 128, 256, kMaxBars })
+                if (p.barStart (bars) >= end - 1.0e-9 || bars == kMaxBars)
+                {
+                    p.lengthBeats = std::max (p.lengthBeats, p.barStart (bars));
+                    break;
+                }
+        }
     }
 
     // =======================================================================
@@ -54,30 +120,39 @@ namespace gl
     // =======================================================================
     float TabView::beatToX (double beat) const { return kTabLeft + (float) beat * pxPerBeat; }
 
-    double TabView::lineStep() const
+    double TabView::lineStep (double atBeat) const
     {
         for (double s : { 0.0625, 0.125, 0.25, 0.5, 1.0 })   // 1/64 .. 1/4
             if (s * pxPerBeat >= 24.0f) return s;   // finer lines only once they are well apart
-        return pxPerBeat >= 5.0f ? 1.0 : proc.phrase.barBeats();
+        return pxPerBeat >= 5.0f ? 1.0 : proc.phrase.barBeats (proc.phrase.barAt (std::max (0.0, atBeat)));
     }
 
     double TabView::lineNext (double beat, int dir, double lineGap) const
     {
-        // The grid line after (dir +1) or before (-1) this beat; lines count from each bar start (7/8: 0, 1, 2, 3, 3.5).
-        const double bar = proc.phrase.barBeats(), step = lineGap > 0.0 ? lineGap : lineStep();
-        double start = std::floor (beat / bar + 1.0e-9) * bar, rel = beat - start;
+        // The grid line after (dir +1) or before (-1) this beat; lines count from each bar start (7/8: 0, 1, 2, 3, 3.5),
+        // and every bar has its own time signature.
+        const auto& p = proc.phrase;
+        int barIndex = p.barAt (beat);
+        double start = p.barStart (barIndex), bar = p.barBeats (barIndex), rel = beat - start;
+        const double step = std::min (bar, lineGap > 0.0 ? lineGap : lineStep (beat));
         if (dir > 0)
             return std::min (start + (std::floor (rel / step + 1.0e-6) + 1.0) * step, start + bar);
-        if (rel < 1.0e-6) { start -= bar; rel = bar; }
-        return start + std::max (0.0, std::ceil (rel / step - 1.0e-6) - 1.0) * step;
+        if (rel < 1.0e-6)
+        {
+            --barIndex;
+            start = p.barStart (barIndex);
+            bar = rel = p.barBeats (barIndex);
+        }
+        return start + std::max (0.0, std::ceil (rel / std::min (bar, step) - 1.0e-6) - 1.0) * std::min (bar, step);
     }
 
     double TabView::snap (double beat) const
     {
         // The nearest grid line, counted from the bar start (bars of 7/8 are 3.5 beats), or a place of a written tuplet
         // (when its places are as far apart as the lines).
-        const double bar = proc.phrase.barBeats(), step = lineStep();
-        const double start = std::floor (beat / bar + 1.0e-9) * bar;
+        const int barIndex = proc.phrase.barAt (beat);
+        const double bar = proc.phrase.barBeats (barIndex), step = std::min (bar, lineStep (beat));
+        const double start = proc.phrase.barStart (barIndex);
         double best = start + std::min (bar, std::round ((beat - start) / step) * step);
         for (const auto& n : proc.phrase.notes)
             if (n.tuplet >= 2 && n.tupletSpan / n.tuplet * pxPerBeat >= 24.0f
@@ -92,7 +167,7 @@ namespace gl
     int TabView::noteAt (juce::Point<float> p) const
     {
         const auto& notes = proc.phrase.notes;
-        const float rowH = (getHeight() - kTabTop) / (float) proc.instrument.numStrings();
+        const float rowH = (getHeight() - kTabTop - kTabBottom) / (float) proc.instrument.numStrings();
 
         for (int i = (int) notes.size() - 1; i >= 0; --i)
         {
@@ -111,7 +186,7 @@ namespace gl
         g.fillAll (theme::panel);
 
         const int strings = proc.instrument.numStrings();
-        const float rowH = (getHeight() - kTabTop) / (float) strings;
+        const float rowH = (getHeight() - kTabTop - kTabBottom) / (float) strings;
         const double length = proc.phrase.lengthBeats;
         const auto clip = g.getClipBounds();
         const double fromBeat = std::max (0.0, xToBeat ((float) clip.getX()) - 4.0);
@@ -127,36 +202,81 @@ namespace gl
             g.fillRect (beatToX (ls), 0.0f, beatToX (le) - beatToX (ls), kRulerH);
         }
 
-        // Grid: by the zoom (finer lines as you zoom in); bar lines by the time signature
-        const double barLen = proc.phrase.barBeats();
-        const double step = lineStep();
-        const int labelEvery = std::max (1, (int) std::ceil (44.0 / (barLen * pxPerBeat)));
+        // Grid: by the zoom (finer lines as you zoom in), counted from each bar start; every bar by its time signature
+        const auto& phrase = proc.phrase;
+        const int labelEvery = std::max (1, (int) std::ceil (44.0 / (phrase.barBeats (phrase.barAt (fromBeat)) * pxPerBeat)));
         auto onGrid = [] (double b, double unit) { return std::abs (b / unit - std::round (b / unit)) < 1e-6; };
-        for (double b = std::floor (fromBeat / step) * step; b <= toBeat + 1e-9; b += step)
+        // "7/8" in the ruler where a time signature starts (always on bar 1), big and in its own colour.
+        auto meterText = [&] (int bar) -> juce::String
         {
-            const bool bar = onGrid (b, barLen);
-            const bool beat = onGrid (b, 1.0);
-            g.setColour (bar ? theme::textDim.withAlpha (0.7f) : theme::textDim.withAlpha (beat ? 0.25f : 0.1f));
-            g.drawVerticalLine ((int) beatToX (b), kTabTop, (float) getHeight());
-
-            const int barNo = (int) std::lround (b / barLen);
-            if (bar && b < length && barNo % labelEvery == 0)
+            const auto m = phrase.meterAt (bar), before = phrase.meterAt (bar - 1);
+            if (bar > 0 && m.sameAs (before)) return {};
+            return juce::String (m.name());
+        };
+        const juce::FontOptions barFont (11.0f), meterFont (16.0f, juce::Font::bold);
+        auto barText = [&] (int bar) -> juce::String
+        {
+            if (bar == 0 && phrase.pickupBeats > 0.0) return "Pickup";
+            return (labelEvery == 1 ? "Bar " : "") + juce::String (phrase.barNumber (bar));
+        };
+        // "Tempo 140" where a tempo change starts (in orange, after the time signature).
+        const juce::FontOptions tempoFont (12.0f, juce::Font::bold);
+        auto tempoText = [&] (int bar) -> juce::String
+        {
+            for (const auto& t : phrase.tempos)
+                if (t.bar == bar) return "Tempo " + juce::String ((int) std::lround (t.bpm));
+            return {};
+        };
+        // Where the next label goes: after the bar number and the time signature (withTempo: and the tempo).
+        auto afterLabels = [&] (int bar, bool withTempo)
+        {
+            const auto meter = meterText (bar), tempo = tempoText (bar);
+            return 3.0f + juce::GlyphArrangement::getStringWidth (barFont, barText (bar)) + 6.0f
+                 + (meter.isNotEmpty() ? juce::GlyphArrangement::getStringWidth (meterFont, meter) + 10.0f : 0.0f)
+                 + (withTempo && tempo.isNotEmpty() ? juce::GlyphArrangement::getStringWidth (tempoFont, tempo) + 10.0f : 0.0f);
+        };
+        for (int bar = std::max (0, phrase.barAt (fromBeat)); phrase.barStart (bar) <= toBeat + 1e-9; ++bar)
+        {
+            const double s = phrase.barStart (bar), len = phrase.barBeats (bar), step = std::min (len, lineStep (s));
+            for (double b = s; b < s + len - 1e-9 && b <= toBeat + 1e-9; b += step)
+            {
+                const bool barLine = b == s, beat = onGrid (b - s, 1.0);
+                g.setColour (barLine ? theme::textDim.withAlpha (0.7f) : theme::textDim.withAlpha (beat ? 0.25f : 0.1f));
+                g.drawVerticalLine ((int) beatToX (b), kTabTop, (float) getHeight());
+            }
+            const auto meter = meterText (bar), tempo = tempoText (bar);
+            if (s < length && tempo.isNotEmpty())
+            {
+                g.setColour (theme::root);
+                g.setFont (tempoFont);
+                g.drawText (tempo, juce::Rectangle<float> (beatToX (s) + afterLabels (bar, false), 0,
+                                                           juce::GlyphArrangement::getStringWidth (tempoFont, tempo) + 4.0f, kRulerH),
+                            juce::Justification::centredLeft);
+            }
+            if (s < length && (bar % labelEvery == 0 || meter.isNotEmpty() || tempo.isNotEmpty()))
             {
                 g.setColour (theme::textDim);
-                g.setFont (juce::FontOptions (11.0f));
-                g.drawText ((labelEvery == 1 ? "Bar " : "") + juce::String (barNo + 1),
-                            juce::Rectangle<float> (beatToX (b) + 3, 0, 60, kRulerH), juce::Justification::centredLeft);
+                g.setFont (barFont);
+                const float textW = juce::GlyphArrangement::getStringWidth (barFont, barText (bar));
+                g.drawText (barText (bar), juce::Rectangle<float> (beatToX (s) + 3, 0, textW + 2.0f, kRulerH), juce::Justification::centredLeft);
+                if (meter.isNotEmpty())
+                {
+                    g.setColour (theme::timeSig);
+                    g.setFont (meterFont);
+                    g.drawText (meter, juce::Rectangle<float> (beatToX (s) + 3 + textW + 6.0f, 0, juce::GlyphArrangement::getStringWidth (meterFont, meter) + 4.0f, kRulerH),
+                                juce::Justification::centredLeft);
+                }
             }
         }
-
         // Keys set for the sheet music: "Key: G" (or "Key: auto") at the bar where each part starts
         g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
         g.setColour (theme::accent);
-        for (const auto& k : proc.phrase.keys)
+        for (const auto& k : phrase.keys)
         {
-            const double b = k.bar * barLen;
-            if (b < fromBeat - barLen || b > toBeat) continue;
-            g.drawText ("Key: " + juce::String (keyChoiceName (k)), juce::Rectangle<float> (beatToX (b) + 48, 0, 110, kRulerH),
+            const double b = phrase.barStart (k.bar);
+            if (b < fromBeat - phrase.barBeats (k.bar) || b > toBeat) continue;
+            const float shift = std::max (48.0f, afterLabels (k.bar, true));
+            g.drawText ("Key: " + juce::String (keyChoiceName (k)), juce::Rectangle<float> (beatToX (b) + shift, 0, 110, kRulerH),
                         juce::Justification::centredLeft);
         }
 
@@ -167,11 +287,28 @@ namespace gl
             if (c.end < fromBeat || c.start > toBeat) continue;
             const float x0 = beatToX (c.start), x1 = beatToX (c.end);
             g.setColour (theme::accent.withAlpha (0.18f));
-            g.fillRoundedRectangle (x0 + 1.0f, kRulerH + 1.0f, std::max (2.0f, x1 - x0 - 2.0f), kTabTop - kRulerH - 3.0f, 3.0f);
+            g.fillRoundedRectangle (x0 + 1.0f, kRulerH + 1.0f, std::max (2.0f, x1 - x0 - 2.0f), kChordsBottom - kRulerH - 3.0f, 3.0f);
             g.setColour (theme::accent);
-            g.drawText (juce::String (c.name), juce::Rectangle<float> (x0 + 4.0f, kRulerH, std::max (20.0f, x1 - x0 - 4.0f), kTabTop - kRulerH - 1.0f),
+            g.drawText (juce::String (c.name), juce::Rectangle<float> (x0 + 4.0f, kRulerH, std::max (20.0f, x1 - x0 - 4.0f), kChordsBottom - kRulerH - 1.0f),
                         juce::Justification::centredLeft, true);
         }
+
+        // Palm mute and let ring: sections above the strings, like a tab book.
+        for (const bool palm : { false, true })
+            for (const auto& s : markSections (proc.phrase, palm))
+            {
+                if (s.end < fromBeat || s.start > toBeat) continue;
+                const juce::String word = palm ? "P.M." : "let ring";
+                const juce::FontOptions font (11.0f, palm ? juce::Font::bold : juce::Font::italic);
+                const float x0 = beatToX (s.start), x1 = beatToX (s.end) - 2.0f, my = kChordsBottom + (kTabTop - kChordsBottom) * 0.5f;
+                const float tw = juce::GlyphArrangement::getStringWidth (font, word);
+                g.setColour (theme::text.withAlpha (0.85f));
+                g.setFont (font);
+                g.drawText (word, juce::Rectangle<float> (x0, kChordsBottom, tw + 2.0f, kTabTop - kChordsBottom), juce::Justification::centredLeft, false);
+                for (float dx = x0 + tw + 5.0f; dx + 3.0f <= x1; dx += 7.0f)
+                    g.drawLine (dx, my, dx + 3.5f, my, 1.0f);
+                if (x1 > x0 + tw + 8.0f) g.drawLine (x1, my - 3.0f, x1, my + 3.0f, 1.0f);   // where it ends
+            }
 
         // String lines
         for (int s = 0; s < strings; ++s)
@@ -268,6 +405,7 @@ namespace gl
     {
         grabKeyboardFocus();
         dragged = false;
+        if (! e.mods.isPopupMenu() && onTapClick && onTapClick()) return;   // Tap rhythm: the click is a tap
 
         // The ruler (bar numbers): drag to mark a section to loop.
         if (e.position.y < kRulerH && ! e.mods.isPopupMenu())
@@ -391,7 +529,7 @@ namespace gl
         else if (moveDragging && dragged && onMoveDrag)
         {
             // Across = grid steps in time (by the zoom), up / down = to other strings (same frets).
-            const float rowH = (getHeight() - kTabTop) / (float) proc.instrument.numStrings();
+            const float rowH = (getHeight() - kTabTop - kTabBottom) / (float) proc.instrument.numStrings();
             const double beats = snap (moveFirst + (e.position.x - pressPoint.x) / pxPerBeat) - moveFirst;
             onMoveDrag (beats, (int) std::lround ((e.position.y - pressPoint.y) / rowH), 1);
         }
@@ -450,7 +588,7 @@ namespace gl
             const double at = xToBeat (e.position.x);
             cursor = juce::jlimit (0.0, std::max (0.0, proc.phrase.lengthBeats - 1.0 / 64.0), e.mods.isAltDown() ? at : snap (at));
             // The string row clicked: a fret number typed now is written there.
-            const float rowH = (getHeight() - kTabTop) / (float) proc.instrument.numStrings();
+            const float rowH = (getHeight() - kTabTop - kTabBottom) / (float) proc.instrument.numStrings();
             cursorString = e.position.y >= kTabTop ? juce::jlimit (0, proc.instrument.numStrings() - 1, (int) ((e.position.y - kTabTop) / rowH)) : -1;
             if (onCursorMoved) onCursorMoved();
             repaint();
@@ -459,7 +597,7 @@ namespace gl
 
         // Every note touched by the box
         const auto box = juce::Rectangle<float> (boxStart, boxEnd);
-        const float rowH = (getHeight() - kTabTop) / (float) proc.instrument.numStrings();
+        const float rowH = (getHeight() - kTabTop - kTabBottom) / (float) proc.instrument.numStrings();
         if (! (e.mods.isCommandDown() || e.mods.isCtrlDown())) selection.clear();
         for (int i = 0; i < (int) proc.phrase.notes.size(); ++i)
         {
@@ -475,17 +613,21 @@ namespace gl
 
     void TabView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
     {
-        // Ctrl + wheel = zoom; otherwise let the viewport scroll.
+        // Ctrl + wheel = zoom. The wheel never moves the tab view sideways (the scroll bar and right-button drag do):
+        // it goes past the tab view's own viewport to the page, which scrolls up and down.
         if ((e.mods.isCommandDown() || e.mods.isCtrlDown()) && onZoom)
             onZoom (w.deltaY > 0 ? 1.25f : 0.8f, std::max (0.0, xToBeat (e.position.x)), e.position.x);
-        else
-            Component::mouseWheelMove (e, w);
+        else if (auto* panel = findParentComponentOfClass<PhrasePanel>())
+            panel->mouseWheelMove (e.getEventRelativeTo (panel), w);
     }
 
     juce::String TabView::getTooltip()
     {
         const auto mouse = getMouseXYRelative().toFloat();
-        if (mouse.y >= kRulerH && mouse.y < kTabTop)
+        if (mouse.y >= kChordsBottom && mouse.y < kTabTop)
+            return "Palm mute / let ring\n'P.M. - - -' and 'let ring - - -' show the sections of palm-muted and let-ring notes, "
+                   "like in a tab book. To change them, select notes and switch Palm mute or Let ring on or off.";
+        if (mouse.y >= kRulerH && mouse.y < kChordsBottom)
         {
             const double beat = xToBeat (mouse.x);
             for (const auto& c : chords)
@@ -506,7 +648,8 @@ namespace gl
             return "Note: string " + juce::String (n.string + 1) + ", fret " + juce::String (n.fret)
                  + " (" + juce::String (midiNoteName (soundingNote (n, proc.instrument))) + ")\n"
                  + "Starts at beat " + juce::String (n.start + 1.0, 2) + ", length " + juce::String (n.length, 2) + " beats\n"
-                 + "Technique: " + juce::String (techniqueName (n.technique)) + "   Velocity: " + juce::String (n.velocity)
+                 + "Technique: " + juce::String (techniqueName (n.technique)) + (n.palmMute ? "   Palm mute" : "")
+                 + (n.letRing ? "   Let ring" : "") + "   Velocity: " + juce::String (n.velocity)
                  + (n.pick == 1 ? "   Pick: down stroke" : n.pick == 2 ? "   Pick: up stroke" : "")
                  + (n.tremolo > 0 ? "   Tremolo picking: " + juce::String (n.tremolo) + " picks a beat" : juce::String()) + "\n"
                  + "Click to select just this note: the controls above show its settings, so you can change them, and the "
@@ -643,7 +786,7 @@ namespace gl
         stepBox.onChange = [this]
         {
             // With notes selected by hand (a box, Ctrl + click, Ctrl + A): they play new Step / old Step as long.
-            auto beatsOf = [this] (int id) { id = juce::jlimit (1, 10, id); return id == 6 ? proc.phrase.barBeats() : kStepBeats[id - 1]; };
+            auto beatsOf = [this] (int id) { id = juce::jlimit (1, 10, id); return id == 6 ? barLengthAt (proc.phrase, tab.cursor) : kStepBeats[id - 1]; };
             const int before = stepIdBefore;
             stepIdBefore = stepBox.getSelectedId();
             if (before > 0 && before != stepIdBefore && selectionByHand && tab.selection.size() >= 2)
@@ -702,31 +845,87 @@ namespace gl
         {
             if (loadingControls) return;
             pushUndo();
-            proc.phrase.lengthBeats = barsBox.getSelectedId() * proc.phrase.barBeats();
+            proc.phrase.lengthBeats = proc.phrase.barStart (barsBox.getSelectedId() + (proc.phrase.pickupBeats > 0.0 ? 1 : 0));   // full bars (+ the pickup)
             commit();
         };
         addAndMakeVisible (barsBox);
 
-        // --- Time signature (the phrase) ---
-        label (timeLabel, "Time", "Time signature\nThe phrase's beats per bar: 4/4, 3/4 (waltz), 6/8 (two groups of three 8ths), "
-                                  "7/8 (2 + 2 + 3) ...\nIt sets the bar lines here, the metronome and count-in, 'Chord: next bar', "
-                                  "and every export (sheet music, tab, MusicXML, Guitar Pro, MIDI).\n"
-                                  "Notes keep their place in time; the number of bars stays the same.");
-        for (int i = 0; i < (int) std::size (kTimes); ++i)
-            timeBox.addItem (juce::String (kTimes[i][0]) + "/" + juce::String (kTimes[i][1]), i + 1);
-        timeBox.setTooltip (timeLabel.getTooltip());
-        timeBox.onChange = [this]
+        pickupBox.setTooltip ("Pickup (upbeat)\nA short first bar: the music starts before the first strong beat, like "
+            "'Hap-py | BIRTH-day'. Pick how long it is (the end of a bar of the first time signature).\n"
+            "It is shown as 'Pickup' in the ruler and numbered 0 in the sheet music, so the first full bar is bar 1. The "
+            "metronome counts it as the last beats of a bar; Length counts the full bars after it.\n"
+            "Changing it moves every note along, so the music keeps its place in its bars (the pickup's notes stay just "
+            "before bar 1). It cannot be shorter than the notes already in the first bar.");
+        pickupBox.onChange = [this]
         {
             if (loadingControls) return;
-            const int id = juce::jlimit (1, (int) std::size (kTimes), timeBox.getSelectedId());
-            const int bars = (int) std::ceil (proc.phrase.lengthBeats / proc.phrase.barBeats() - 1.0e-9);
+            const double beats = (pickupBox.getSelectedId() - 1) * pickupStep;
             pushUndo();
-            proc.phrase.beatsPerBar = kTimes[id - 1][0];
-            proc.phrase.beatUnit = kTimes[id - 1][1];
-            proc.phrase.lengthBeats = juce::jlimit (1, 512, bars) * proc.phrase.barBeats();
+            if (! proc.phrase.setPickup (beats))
+            {
+                undoStack.pop_back();
+                refresh();
+                statusLabel.setText ("Pickup: the first bar has notes before where that pickup would start. Move or delete them first.",
+                                     juce::dontSendNotification);
+                return;
+            }
             commit();
+            statusLabel.setText (beats > 0.0 ? "Pickup set: the first full bar is bar 1." : "No pickup: bar 1 is a full bar again.",
+                                 juce::dontSendNotification);
+        };
+        addAndMakeVisible (pickupBox);
+
+        // --- Time signature (the phrase) ---
+        label (timeLabel, "Time", "Time signature (from the cursor's bar on)\nBeats per bar: 4/4, 3/4 (waltz), 6/8 (two groups of "
+                                  "three 8ths), 7/8 (2 + 2 + 3) ...\nIt is set from the bar the cursor is in, until the next change, "
+                                  "so a song can go 4/4 - 7/8 - 4/4. Every part has its own.\nIt sets the bar lines here, the metronome and count-in, 'Chord: next bar', "
+                                  "and every export (sheet music, tab, MusicXML, Guitar Pro, MIDI). The ruler shows '7/8' where "
+                                  "a time signature starts.\nThe notes of that part keep their place in time (it gets more bars "
+                                  "when they no longer fit); the parts after it move along, so they keep their bars.");
+        {
+            const auto& times = timeChoices();
+            for (int i = 0; i < (int) times.size(); ++i)
+            {
+                if (i == 0 || times[(size_t) i].unit != times[(size_t) i - 1].unit)
+                    timeBox.addSectionHeading (times[(size_t) i].unit == 4 ? "Quarter-note beats" : times[(size_t) i].unit == 2 ? "Half-note beats"
+                                               : times[(size_t) i].unit == 8 ? "8th-note beats" : "16th-note beats");
+                timeBox.addItem (juce::String (times[(size_t) i].beats) + "/" + juce::String (times[(size_t) i].unit), i + 1);
+            }
+        }
+        timeBox.setTooltip (timeLabel.getTooltip());
+        // A new time signature (or grouping) from the cursor's bar on.
+        auto setMeter = [this] (int beats, int unit, std::vector<int> groups)
+        {
+            const int bar = proc.phrase.barAt (tab.cursor);
+            pushUndo();
+            const double inBar = tab.cursor - proc.phrase.barStart (bar);
+            proc.phrase.setMeterFrom (bar, beats, unit, std::move (groups));
+            tab.cursor = proc.phrase.barStart (bar) + std::min (inBar, proc.phrase.barBeats (bar) - 1.0e-6);
+            commit();
+            statusLabel.setText ("Time " + juce::String (proc.phrase.meterAt (bar).name()) + " from bar " + juce::String (proc.phrase.barNumber (bar))
+                                 + (proc.phrase.meters.empty() ? "." : " until the next change."), juce::dontSendNotification);
+        };
+        timeBox.onChange = [this, setMeter]
+        {
+            if (loadingControls) return;
+            const auto& times = timeChoices();
+            const auto& t = times[(size_t) juce::jlimit (1, (int) times.size(), timeBox.getSelectedId()) - 1];
+            setMeter (t.beats, t.unit, {});
         };
         addAndMakeVisible (timeBox);
+
+        groupsBox.setTooltip ("Groups (how the bar is counted)\nHow the beats of the time signature at the cursor are grouped: "
+            "7/8 can be 2+2+3 (the usual), 2+3+2 or 3+2+2; 9/8 can be 3+3+3 or 2+2+2+3 ...\n"
+            "It sets the beaming and the rhythm in the sheet music, where the metronome clicks (on each group, the first "
+            "accented) and MusicXML's time signature (3+2+2 / 8). Like Time, it is from the cursor's bar on.");
+        groupsBox.onChange = [this, setMeter]
+        {
+            if (loadingControls) return;
+            const auto m = proc.phrase.meterAt (proc.phrase.barAt (tab.cursor));
+            const int id = groupsBox.getSelectedId();
+            setMeter (m.beatsPerBar, m.beatUnit, id >= 2 && id - 2 < (int) groupChoices.size() ? groupChoices[(size_t) id - 2] : std::vector<int> {});
+        };
+        addAndMakeVisible (groupsBox);
 
         // --- Key (for the sheet music, from the cursor's bar on) ---
         label (keyLabel, "Key", "Key for the sheet music\nThe key signature from the bar at the cursor on.\n"
@@ -749,13 +948,14 @@ namespace gl
         label (techniqueLabel, "Technique", "Technique\nHow the note is played. This changes the MIDI:\n"
             "Hammer-on / Pull-off: softer note that overlaps the one before (legato).\n"
             "Tap: legato, but full strength.\n"
-            "Palm mute: shorter and a bit softer (plus a keyswitch/CC if set in MIDI settings).\n"
             "Dead note: very short and quiet 'chk'.\n"
             "Natural harmonic: the bell-like note of the harmonic at frets 12, 7, 19, 5, 24, 4, 9, 16, 3.\n"
             "Pinch harmonic: the fretted note plus an octave and a fifth (the 'squeal').\n"
-            "Shortcut in Write mode: hold A while clicking the neck = hammer-on, hold D = pull-off (just for those notes).");
+            "Shortcut in Write mode: hold A while clicking the neck = hammer-on, hold D = pull-off, hold S = tap (just for those notes).\n"
+            "Palm mute is its own switch (next to Let ring), so it goes with any of these.");
         for (int t = 0; t < (int) Technique::NumTechniques; ++t)
-            techniqueBox.addItem (juce::String (techniqueName ((Technique) t)), t + 1);
+            if ((Technique) t != Technique::PalmMute)   // the Palm mute switch instead
+                techniqueBox.addItem (juce::String (techniqueName ((Technique) t)), t + 1);
         techniqueBox.setSelectedId (1, juce::dontSendNotification);
         techniqueBox.setTooltip (techniqueLabel.getTooltip());
         techniqueBox.onChange = [this] { applyControlsToSelected(); };
@@ -917,6 +1117,14 @@ namespace gl
         letRingToggle.onClick = [this] { applyControlsToSelected(); };
         addAndMakeVisible (letRingToggle);
 
+        palmMuteToggle.setTooltip ("Palm mute\nThe side of the picking hand rests on the strings: the note is shorter and a bit "
+                                   "softer (plus a keyswitch / CC if set in MIDI settings).\n"
+                                   "It goes with any technique: a palm-muted hammer-on or pull-off is fine.\n"
+                                   "On = the notes you write are palm-muted. With notes selected, it turns palm mute on or off "
+                                   "for all of them. The tab shows it as 'P.M. - - -' above the strings, like a tab book.");
+        palmMuteToggle.onClick = [this] { applyControlsToSelected(); };
+        addAndMakeVisible (palmMuteToggle);
+
         // --- Chord / strum ---
         strumDownToggle.setToggleState (true, juce::dontSendNotification);
         strumDownToggle.setTooltip ("Strum direction\nOn = down strum (low string first). Off = up strum (high string first).");
@@ -940,7 +1148,8 @@ namespace gl
         deleteButton.onClick = [this] { deleteSelection(); };
         addAndMakeVisible (deleteButton);
 
-        undoButton.setTooltip ("Undo\nGoes back one change in the phrase (up to 100 steps).");
+        undoButton.setTooltip ("Undo (Ctrl + Z)\nGoes back one change in the phrase (up to 100 steps).\n"
+                               "Ctrl + Y = Redo: brings back what Undo took away (until you make a new change).");
         undoButton.onClick = [this] { undo(); };
         addAndMakeVisible (undoButton);
 
@@ -962,8 +1171,11 @@ namespace gl
                               "strums when the DAW does not set the tempo.");
         tapButton.onClick = [this] { tapTempo(); };
         addAndMakeVisible (tapButton);
-        tempoBox.setTooltip ("Tempo (BPM)\nClick and type the tempo, then Enter: a whole number from 40 to 300. Or tap it with Tap.\n"
-                             "The same internal tempo as in MIDI / Sound settings.");
+        tempoBox.setTooltip ("Tempo (BPM) at the cursor\nClick and type the tempo, then Enter: a whole number from 40 to 300. Or tap it with Tap.\n"
+                             "It is set from the cursor's bar on, until the next change (the ruler shows 'Tempo 140' where one starts): "
+                             "in bar 1 it is the internal tempo (as in MIDI / Sound settings), in a later bar a tempo change.\n"
+                             "Play, the metronome and count-in follow the changes; when the DAW plays with Sync on, its tempo rules. "
+                             "The MIDI file, MusicXML and the sheet music get them too.");
         tempoBox.setEditable (true);
         tempoBox.setJustificationType (juce::Justification::centred);
         tempoBox.setColour (juce::Label::outlineColourId, theme::outline);
@@ -1118,14 +1330,45 @@ namespace gl
         };
         addAndMakeVisible (recordButton);
 
+        tapRhythmButton.setTooltip ("Tap rhythm (select the notes first)\n"
+            "Write the notes and chords in order without caring about their timing, select them (drag a box, or Ctrl + click), "
+            "then press this. One bar of count-in plays at the tempo and time signature, then Play runs from the start of the "
+            "selection: tap the rhythm with the Tap key (J, or the two keys you set, to alternate fingers on fast parts) or by "
+            "clicking the tab view. Each tap is where the next note starts; a chord is one tap.\n"
+            "It is done when every note or chord has its tap. Taps snap to the Snap box's grid. The notes keep their lengths "
+            "(a note is only cut where the next one starts on its string), and the notes after the selection move along.\n"
+            "Esc (or this button again) stops and changes nothing. One Undo takes a finished rhythm back.");
+        tapRhythmButton.onClick = [this] { if (tapping.on) endTapRhythm (false); else startTapRhythm(); };
+        addAndMakeVisible (tapRhythmButton);
+
+        tapKeysLabel.setText ("Tap keys", juce::dontSendNotification);
+        tapKeysLabel.setJustificationType (juce::Justification::centredRight);
+        tapKeysLabel.setTooltip ("Tap keys (for Tap rhythm)\nThe key (or two keys) that tap the rhythm. Default J.\n"
+            "Type two letters (e.g. JK) to alternate two fingers on fast passages: either key is a tap. Holding a key down "
+            "is one tap. A click on the tab view is a tap too.");
+        addAndMakeVisible (tapKeysLabel);
+        tapKeysBox.setText ("J", juce::dontSendNotification);
+        tapKeysBox.setInputRestrictions (2, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
+        tapKeysBox.setJustification (juce::Justification::centred);
+        tapKeysBox.setTooltip (tapKeysLabel.getTooltip());
+        addAndMakeVisible (tapKeysBox);
+        tapBackingToggle.setToggleState (true, juce::dontSendNotification);
+        tapBackingToggle.setTooltip ("Backing (for Tap rhythm)\nOn = while you tap, the rest of the phrase plays along "
+            "(everything but the notes you are tapping). Off = only the metronome / count-in and the notes you tap.");
+        addAndMakeVisible (tapBackingToggle);
+
         snapLabel.setText ("Snap", juce::dontSendNotification);
         snapLabel.setJustificationType (juce::Justification::centredRight);
-        snapLabel.setTooltip ("Snap recorded notes\n"
-            "Moves the start and end of each recorded note to the nearest grid line.\n"
-            "Off = keep your exact timing (good for feel). 1/16 or 1/8 = tidy tab that lines up with the beat.\n"
+        snapLabel.setTooltip ("Snap (Record guitar and Tap rhythm)\n"
+            "Moves recorded notes (start and end) and tapped notes (start) to the nearest grid line, counted from the "
+            "bar start.\n"
+            "Off = keep your exact timing (good for feel). 1/2 .. 1/64 = straight grids; T = triplets of that value "
+            "(1/8T = three in a beat, 1/16T = six). A finer grid keeps more of your timing; a coarser one tidies more.\n"
             "Bends, slides and vibrato are not changed by snapping.");
         addAndMakeVisible (snapLabel);
-        for (auto [name, id] : { std::pair { "Off", 1 }, { "1/16", 2 }, { "1/8", 3 }, { "1/8T", 4 }, { "1/4", 5 } })
+        // Ids stay as they were saved (1..5 first); the list is in musical order.
+        for (auto [name, id] : { std::pair { "Off", 1 }, { "1/2", 6 }, { "1/4", 5 }, { "1/4T", 7 }, { "1/8", 3 }, { "1/8T", 4 },
+                                 { "1/16", 2 }, { "1/16T", 8 }, { "1/32", 9 }, { "1/32T", 10 }, { "1/64", 11 }, { "1/64T", 12 } })
             snapBox.addItem (name, id);
         snapBox.setSelectedId (2, juce::dontSendNotification);
         snapBox.setTooltip (snapLabel.getTooltip());
@@ -1142,9 +1385,9 @@ namespace gl
             {
                 if (proc.loopEnd.load() <= proc.loopStart.load())
                 {
-                    const double bar = std::floor (tab.cursor / proc.phrase.barBeats()) * proc.phrase.barBeats();
+                    const double bar = barStartAt (proc.phrase, tab.cursor);
                     proc.loopStart = bar;
-                    proc.loopEnd = std::min (proc.phrase.lengthBeats, bar + proc.phrase.barBeats());
+                    proc.loopEnd = std::min (proc.phrase.lengthBeats, bar + barLengthAt (proc.phrase, tab.cursor));
                 }
             }
             else
@@ -1261,6 +1504,7 @@ namespace gl
             deleteSelection();
         };
         tab.onCursorMoved = [this] { insertMode = false; refresh(); };
+        tab.onTapClick = [this] { if (! tapping.on) return false; tapRhythm(); return true; };
         tabViewport.setViewedComponent (&tab, false);
         tabViewport.setScrollBarsShown (false, true);
         addAndMakeVisible (tabViewport);
@@ -1272,6 +1516,8 @@ namespace gl
         memory.remember (tupletBox, "tuplet");
         memory.remember (tupletSpanBox, "tupletSpan");
         memory.remember (techniqueBox, "technique");
+        if (techniqueBox.getSelectedId() == 0)   // "Palm mute" remembered from before it became a switch
+            techniqueBox.setSelectedId (1, juce::dontSendNotification);
         memory.remember (pickBox, "pick");
         memory.remember (velocity, "velocity");
         memory.remember (vibDepth, "vibratoDepth");
@@ -1282,10 +1528,13 @@ namespace gl
         memory.remember (strumMs, "strumMs");
         memory.remember (vibratoToggle, "vibrato");
         memory.remember (letRingToggle, "letRing");
+        memory.remember (palmMuteToggle, "palmMute");
         memory.remember (strumDownToggle, "strumDown");
         memory.remember (slidePickToggle, "slidePick");
         memory.remember (countInToggle, "countIn");
         memory.remember (snapBox, "snap");
+        memory.remember (tapKeysBox, "tapKeys");
+        memory.remember (tapBackingToggle, "tapBacking");
 
         // Cursor, selection, zoom and scroll position come back from the last time the window was open.
         const auto& w = proc.work;
@@ -1308,6 +1557,19 @@ namespace gl
 
     PhrasePanel::~PhrasePanel()
     {
+        // Closed while tapping a rhythm: everything as it was, no Undo step.
+        if (tapping.on)
+        {
+            proc.cancelCountIn();
+            proc.setInternalPlaying (false);
+            proc.forceClicks = false;
+            proc.playbackPhrase.reset();
+            proc.loopStart = tapping.loopStart;
+            proc.loopEnd = tapping.loopEnd;
+            proc.phrase = tapping.before;
+            if (! undoStack.empty()) undoStack.pop_back();
+            proc.phraseChanged();
+        }
         // The host can destroy the editor mid-take. Keep the notes and the usual single Undo.
         if (recordButton.getToggleState())
         {
@@ -1327,6 +1589,168 @@ namespace gl
     }
 
     // -----------------------------------------------------------------------
+    // Tap rhythm
+    // -----------------------------------------------------------------------
+    juce::String PhrasePanel::tapKeys() const
+    {
+        juce::String keys;
+        for (auto c : tapKeysBox.getText().toUpperCase())
+            if (juce::CharacterFunctions::isLetterOrDigit (c) && keys.length() < 2 && ! keys.containsChar (c)) keys += juce::String::charToString (c);
+        return keys.isEmpty() ? juce::String ("J") : keys;
+    }
+
+    void PhrasePanel::startTapRhythm()
+    {
+        auto& notes = proc.phrase.notes;
+        auto idx = selectedIndices();
+        if (tapping.on || recordButton.getToggleState() || proc.isCountingIn()) return;
+        if (idx.empty())
+        {
+            statusLabel.setText ("Tap rhythm: select the notes first (drag a box, or Ctrl + click), then press it.", juce::dontSendNotification);
+            return;
+        }
+        std::stable_sort (idx.begin(), idx.end(), [&notes] (int a, int b) { return notes[(size_t) a].start < notes[(size_t) b].start; });
+
+        // Steps: the notes that start together (a chord) are one step, one tap.
+        tapping = {};
+        for (int i : idx)
+        {
+            if (tapping.steps.empty() || std::abs (notes[(size_t) i].start - notes[(size_t) tapping.steps.back().front()].start) > 1.0e-6)
+                tapping.steps.push_back ({});
+            tapping.steps.back().push_back (i);
+        }
+        tapping.on = true;
+        tapping.before = proc.phrase;
+        tapping.oldLastStart = notes[(size_t) tapping.steps.back().front()].start;
+        pushUndo();
+
+        // Play: the rest of the phrase as backing (or nothing), long enough that it does not loop back; no loop section.
+        tapping.loopStart = proc.loopStart.load();
+        tapping.loopEnd = proc.loopEnd.load();
+        proc.loopStart = 0.0;
+        proc.loopEnd = 0.0;
+        auto backing = std::make_unique<Phrase> (proc.phrase);
+        std::vector<bool> tapped (notes.size(), false);
+        for (int i : idx) tapped[(size_t) i] = true;
+        backing->notes.clear();
+        if (tapBackingToggle.getToggleState())
+            for (size_t i = 0; i < notes.size(); ++i)
+                if (! tapped[i]) backing->notes.push_back (notes[i]);
+        backing->lengthBeats = backing->barStart (backing->barCount() + 64);
+        proc.playbackPhrase = std::move (backing);
+        proc.phraseChanged();
+
+        proc.setInternalPlaying (false);
+        proc.forceClicks = true;   // the metronome goes on after the count-in, so you can keep time
+        proc.startCountIn (notes[(size_t) tapping.steps.front().front()].start, false);   // one bar, then Play from the selection
+        tapRhythmButton.setToggleState (true, juce::dontSendNotification);
+        tab.grabKeyboardFocus();
+    }
+
+    void PhrasePanel::tapRhythm()
+    {
+        if (! tapping.on || proc.isCountingIn() || ! proc.isInternalPlaying() || tapping.next >= tapping.steps.size()) return;
+        const double played = proc.playheadBeat.load();
+        if (played < 0.0) return;
+
+        // Where Play is now: the playhead of the last audio block plus the time since then.
+        const double bpm = proc.phrase.bpmAt (proc.phrase.barAt (played), proc.currentBpm());   // the tempo there
+        double beat = played +std::max (0.0, juce::Time::getMillisecondCounterHiRes() - proc.playheadMs.load()) / 60000.0 * bpm;
+        // Snap (the Snap box), counted from the bar start.
+        const double snap = snapBeatsOf (snapBox.getSelectedId());
+        if (snap > 0.0)
+        {
+            const double from = barStartAt (proc.phrase, beat);
+            beat = from + std::round ((beat - from) / snap) * snap;
+        }
+        // Every step after the one before (two taps on one grid line: the next line).
+        const double gap = snap > 0.0 ? snap : 1.0 / 64.0;
+        if (beat < tapping.lastBeat + gap - 1.0e-9) beat = tapping.lastBeat + gap;
+        beat = std::max (0.0, beat);
+
+        auto& notes = proc.phrase.notes;
+        const auto& step = tapping.steps[tapping.next];
+        const double shift = beat - notes[(size_t) step.front()].start;
+        for (int i : step)
+        {
+            auto& n = notes[(size_t) i];
+            n.start += shift;
+            n.tuplet = 0;   // its own time now, not a tuplet place
+            n.tupletSpan = 0.0;
+            n.tupletFrom = 0.0;
+            proc.liveNoteOn (n.string, n.fret);   // hear it
+            juce::Component::SafePointer<PhrasePanel> safe (this);
+            juce::Timer::callAfterDelay (220, [safe, s = n.string] { if (safe != nullptr) safe->proc.liveNoteOff (s); });
+        }
+        tapping.lastBeat = beat;
+        ++tapping.next;
+        tab.repaint();
+        if (tapping.next >= tapping.steps.size()) endTapRhythm (true);
+        else statusLabel.setText ("Tap rhythm: " + juce::String ((int) tapping.next) + " of " + juce::String ((int) tapping.steps.size())
+                                  + " tapped. Esc stops.", juce::dontSendNotification);
+    }
+
+    void PhrasePanel::endTapRhythm (bool keep)
+    {
+        if (! tapping.on) return;
+        tapping.on = false;
+        proc.cancelCountIn();
+        proc.setInternalPlaying (false);
+        proc.forceClicks = false;
+        proc.playbackPhrase.reset();
+        proc.loopStart = tapping.loopStart;
+        proc.loopEnd = tapping.loopEnd;
+        tapRhythmButton.setToggleState (false, juce::dontSendNotification);
+
+        if (! keep)
+        {
+            proc.phrase = tapping.before;
+            if (! undoStack.empty()) undoStack.pop_back();   // nothing changed: no Undo step
+            commit();
+            statusLabel.setText ("Tap rhythm stopped: nothing was changed.", juce::dontSendNotification);
+            return;
+        }
+
+        auto& notes = proc.phrase.notes;
+        // A note does not ring into a later tapped note on its string (the lengths are not set by the taps).
+        for (size_t k = 0; k < tapping.steps.size(); ++k)
+            for (int i : tapping.steps[k])
+            {
+                auto& n = notes[(size_t) i];
+                for (size_t later = k + 1; later < tapping.steps.size(); ++later)
+                    if (std::any_of (tapping.steps[later].begin(), tapping.steps[later].end(),
+                                     [&] (int j) { return notes[(size_t) j].string == n.string; }))
+                    {
+                        const double next = notes[(size_t) tapping.steps[later].front()].start;
+                        if (n.start + n.length > next) n.length = std::max (1.0 / 64.0, next - n.start);
+                        break;
+                    }
+            }
+        // The notes after the selection move along with its last step, so nothing overlaps.
+        std::vector<bool> tapped (notes.size(), false);
+        std::vector<NoteEvent> done;
+        for (const auto& step : tapping.steps)
+            for (int i : step) { tapped[(size_t) i] = true; done.push_back (notes[(size_t) i]); }
+        const double moved = notes[(size_t) tapping.steps.back().front()].start - tapping.oldLastStart;
+        double end = 0.0;
+        for (size_t i = 0; i < notes.size(); ++i)
+        {
+            if (! tapped[i] && notes[i].start > tapping.oldLastStart + 1.0e-9)
+            {
+                notes[i].start += moved;
+                notes[i].tupletFrom += moved;
+            }
+            end = std::max (end, notes[i].start + notes[i].length);
+        }
+        growToHold (proc.phrase, end);
+        tab.cursor = notes[(size_t) tapping.steps.back().front()].start;
+        commit();
+        selectMatching (done);
+        statusLabel.setText ("Tap rhythm: done, " + juce::String ((int) tapping.steps.size()) + " steps placed. Undo takes it back.",
+                             juce::dontSendNotification);
+    }
+
+    // -----------------------------------------------------------------------
     // Recording the real guitar
     // -----------------------------------------------------------------------
     void PhrasePanel::startRecording()
@@ -1338,14 +1762,18 @@ namespace gl
             return;
         }
 
-        static const double snapBeats[] = { 0.0, 0.25, 0.5, 1.0 / 3.0, 1.0 };
         PhraseRecorder::Settings s;
         s.firstChannel = proc.midiSettings.firstChannel;
         s.bendRange    = proc.midiSettings.bendRange;
         s.bpm          = proc.currentBpm();
-        s.snapBeats    = snapBeats[juce::jlimit (1, 5, snapBox.getSelectedId()) - 1];
+        s.snapBeats    = snapBeatsOf (snapBox.getSelectedId());
         s.startAt      = tab.cursor;
-        s.barBeats     = proc.phrase.barBeats();
+        s.barBeats     = barLengthAt (proc.phrase, tab.cursor);
+        Phrase bars;   // only the time signatures (the recorder keeps a copy)
+        bars.beatsPerBar = proc.phrase.beatsPerBar;
+        bars.beatUnit = proc.phrase.beatUnit;
+        bars.meters = proc.phrase.meters;
+        s.barStartOf = [bars] (double beat) { return barStartAt (bars, beat); };
         recorder.start (proc.instrument, s);
 
         // Throw away anything left from before, then start.
@@ -1358,7 +1786,7 @@ namespace gl
         if (countInToggle.getToggleState() && ! proc.isInternalPlaying() && proc.playheadBeat.load() < 0)
         {
             playbackForRecording = true;
-            proc.startCountIn (std::floor (tab.cursor / proc.phrase.barBeats()) * proc.phrase.barBeats(), true);
+            proc.startCountIn (barStartAt (proc.phrase, tab.cursor), true);
             statusLabel.setText ("Count-in: get ready...", juce::dontSendNotification);
             return;
         }
@@ -1415,12 +1843,7 @@ namespace gl
         proc.phrase.nextGroup += groups;
 
         // Make the phrase long enough (1, 2, 4 ... 512 bars, as in the Length box).
-        for (int bars : { 1, 2, 4, 8, 16, 32, 64, 128, 256, 512 })
-            if (bars * proc.phrase.barBeats() >= end || bars == 512)
-            {
-                proc.phrase.lengthBeats = std::max (proc.phrase.lengthBeats, bars * proc.phrase.barBeats());
-                break;
-            }
+        growInPowersOfTwo (proc.phrase, end);
 
         tab.cursor = std::min (end, proc.phrase.lengthBeats - stepBeats());
         tab.selected = -1;
@@ -1432,10 +1855,28 @@ namespace gl
     // -----------------------------------------------------------------------
     void PhrasePanel::setTempo (int bpm)
     {
+        // From the cursor's bar on: bar 1 (or the pickup) is the Tempo setting itself; a later bar gets a tempo change.
         bpm = juce::jlimit (40, 300, bpm);
-        if (auto* p = proc.params.getParameter (ParamIDs::internalBpm))
-            p->setValueNotifyingHost (p->convertTo0to1 ((float) bpm));
+        const int bar = proc.phrase.barAt (tab.cursor);
+        const double first = proc.params.getRawParameterValue (ParamIDs::internalBpm)->load();
+        if (bar <= 0)
+        {
+            if (auto* p = proc.params.getParameter (ParamIDs::internalBpm))
+                p->setValueNotifyingHost (p->convertTo0to1 ((float) bpm));
+            proc.phrase.setTempoFrom (0, bpm, bpm);
+        }
+        else if (std::abs (proc.phrase.bpmAt (bar, first) - bpm) > 1.0e-6)
+        {
+            pushUndo();
+            proc.phrase.setTempoFrom (bar, bpm, first);
+        }
+        proc.phraseChanged();
+        tab.repaint();
         tempoBox.setText (juce::String (bpm), juce::dontSendNotification);
+        if (! proc.phrase.tempos.empty() || bar > 0)
+            statusLabel.setText ("Tempo " + juce::String (bpm) + " from " + (bar == 0 && proc.phrase.pickupBeats > 0.0 ? juce::String ("the pickup")
+                                 : "bar " + juce::String (proc.phrase.barNumber (bar))) + (proc.phrase.tempos.empty() ? "." : " until the next change."),
+                                 juce::dontSendNotification);
     }
 
     void PhrasePanel::tapTempo()
@@ -1489,7 +1930,7 @@ namespace gl
     {
         if (tupletOn()) return tupletSpanBeats() / tupletBox.getSelectedId();   // one tuplet note
         const int id = juce::jlimit (1, 10, stepBox.getSelectedId());
-        return id == 6 ? proc.phrase.barBeats() : kStepBeats[id - 1];   // 1 bar: by the time signature
+        return id == 6 ? barLengthAt (proc.phrase, tab.cursor) : kStepBeats[id - 1];   // 1 bar: by the time signature at the cursor
     }
 
     void PhrasePanel::pushUndo()
@@ -1497,13 +1938,27 @@ namespace gl
         undoStack.push_back (phraseToText (proc.phrase));
         if (undoStack.size() > 100)
             undoStack.erase (undoStack.begin());
+        redoStack.clear();
     }
 
     void PhrasePanel::undo()
     {
         if (undoStack.empty()) return;
+        redoStack.push_back (phraseToText (proc.phrase));
         proc.phrase = phraseFromText (undoStack.back());
         undoStack.pop_back();
+        tab.selected = -1;
+        tab.selection.clear();
+        insertMode = false;
+        commit();
+    }
+
+    void PhrasePanel::redo()
+    {
+        if (redoStack.empty()) return;
+        undoStack.push_back (phraseToText (proc.phrase));
+        proc.phrase = phraseFromText (redoStack.back());
+        redoStack.pop_back();
         tab.selected = -1;
         tab.selection.clear();
         insertMode = false;
@@ -1525,7 +1980,7 @@ namespace gl
         n.start     = tab.cursor;
         n.length    = stepBeats();
         n.velocity  = (int) velocity.getValue();
-        n.technique = (Technique) (techniqueBox.getSelectedId() - 1);
+        n.technique = boxTechnique();
         n.pick      = juce::jlimit (0, 2, pickBox.getSelectedId() - 1);
         // Bends and slides come from the Bend / Slide buttons (applyArmedBend / applyArmedSlide), not from here.
         n.vibrato       = vibratoToggle.getToggleState();
@@ -1535,7 +1990,15 @@ namespace gl
         n.vibratoPerBeat = kVibPerBeat[(size_t) juce::jlimit (1, (int) std::size (kVibPerBeat), vibSyncBox.getSelectedId()) - 1];
         n.tremolo       = kTremoloPicks[(size_t) juce::jlimit (1, (int) std::size (kTremoloPicks), tremoloBox.getSelectedId()) - 1];
         n.letRing       = letRingToggle.getToggleState();
+        n.palmMute      = palmMuteToggle.getToggleState();
         return n;
+    }
+
+    Technique PhrasePanel::boxTechnique() const
+    {
+        // Nothing chosen (e.g. "Palm mute" remembered from before it became a switch) = Normal.
+        const int id = techniqueBox.getSelectedId();
+        return id >= 1 && id <= (int) Technique::NumTechniques ? (Technique) (id - 1) : Technique::Normal;
     }
 
     void PhrasePanel::loadControlsFrom (const NoteEvent& n)
@@ -1556,13 +2019,14 @@ namespace gl
         vibRate.setEnabled (sync == 1);
         tremoloBox.setSelectedId (trem, juce::dontSendNotification);
         letRingToggle.setToggleState (n.letRing, juce::dontSendNotification);
+        palmMuteToggle.setToggleState (n.palmMute, juce::dontSendNotification);
         loadingControls = false;
     }
 
     void PhrasePanel::setKeyAtCursor()
     {
         if (loadingControls) return;
-        const int bar = (int) (tab.cursor / proc.phrase.barBeats() + 1.0e-9);
+        const int bar = proc.phrase.barAt (tab.cursor);
         const int id = keyBox.getSelectedId();
         KeyChange k;
         k.bar = bar;
@@ -1585,7 +2049,7 @@ namespace gl
         }
         keys = kept;
         commit();
-        statusLabel.setText ("Key from bar " + juce::String (bar + 1) + ": " + keyChoiceName (k)
+        statusLabel.setText ("Key from bar " + juce::String (proc.phrase.barNumber (bar)) + ": " + keyChoiceName (k)
                              + (k.automatic ? " (guessed from the notes of this part)." : "."), juce::dontSendNotification);
     }
 
@@ -1602,8 +2066,8 @@ namespace gl
                    vibrato = c.vibrato != shown.vibrato, depth = c.vibratoDepth != shown.vibratoDepth,
                    rate = c.vibratoRateHz != shown.vibratoRateHz, ring = c.letRing != shown.letRing,
                    shape = c.vibratoShape != shown.vibratoShape, sync = c.vibratoPerBeat != shown.vibratoPerBeat,
-                   tremolo = c.tremolo != shown.tremolo;
-        if (! (technique || pick || velocity || vibrato || depth || rate || ring || shape || sync || tremolo))
+                   tremolo = c.tremolo != shown.tremolo, mute = c.palmMute != shown.palmMute;
+        if (! (technique || pick || velocity || vibrato || depth || rate || ring || shape || sync || tremolo || mute))
             return;
 
         pushUndo();
@@ -1620,6 +2084,7 @@ namespace gl
             if (shape)     n.vibratoShape = c.vibratoShape;
             if (sync)      n.vibratoPerBeat = c.vibratoPerBeat;
             if (tremolo)   n.tremolo = c.tremolo;
+            if (mute)      n.palmMute = c.palmMute;
         }
         proc.phraseChanged();
         tab.repaint();
@@ -1639,9 +2104,10 @@ namespace gl
         }
 
         auto n = noteFromControls (pos);
-        // A or D held down: a hammer-on / pull-off, whatever the Technique box says.
+        // A, D or S held down: a hammer-on / pull-off / tap, whatever the Technique box says.
         if (juce::KeyPress::isKeyCurrentlyDown ('A'))      n.technique = Technique::HammerOn;
         else if (juce::KeyPress::isKeyCurrentlyDown ('D')) n.technique = Technique::PullOff;
+        else if (juce::KeyPress::isKeyCurrentlyDown ('S')) n.technique = Technique::Tap;
         if (rewrite) n.start = at;
         if (replacing) n.length = replacing->length;
         markTuplet (n, n.start);
@@ -1698,7 +2164,7 @@ namespace gl
             tab.cursor = replacing ? replacing->start + replacing->length : tab.cursor + stepBeats();
             if (tab.cursor >= proc.phrase.lengthBeats - 1e-9)
             {
-                if (proc.phrase.lengthBeats < 512 * proc.phrase.barBeats()) proc.phrase.lengthBeats += proc.phrase.barBeats();   // past the end: one more bar
+                if (proc.phrase.barCount() < kMaxBars) addBar (proc.phrase);   // past the end: one more bar
                 else tab.cursor = 0.0;
             }
         }
@@ -1721,9 +2187,8 @@ namespace gl
             }
             end = std::max (end, m.start + m.length);
         }
-        const double bar = proc.phrase.barBeats();
         if (end > proc.phrase.lengthBeats)
-            proc.phrase.lengthBeats = std::min (512 * bar, std::ceil (end / bar - 1.0e-9) * bar);
+            growToHold (proc.phrase, end);
     }
 
     void PhrasePanel::nextStep()
@@ -1760,7 +2225,7 @@ namespace gl
         tab.cursor += stepBeats();
         if (tab.cursor >= proc.phrase.lengthBeats - 1e-9)
         {
-            if (proc.phrase.lengthBeats < 512 * proc.phrase.barBeats()) proc.phrase.lengthBeats += proc.phrase.barBeats();   // past the end: one more bar
+            if (proc.phrase.barCount() < kMaxBars) addBar (proc.phrase);   // past the end: one more bar
             else tab.cursor = 0.0;
             proc.phraseChanged();
         }
@@ -1773,7 +2238,7 @@ namespace gl
         if (n < 2 || x < 1) return false;
         const double span = tupletSpanBeats();
         const int m = tupletNormal (n, x);
-        return m != n && span / m >= 1.0 / 16.0 - 1.0e-9 && span <= proc.phrase.barBeats() + 1.0e-9;
+        return m != n && span / m >= 1.0 / 16.0 - 1.0e-9 && span <= barLengthAt (proc.phrase, tab.cursor) + 1.0e-9;
     }
 
     double PhrasePanel::tupletSpanBeats() const
@@ -2113,8 +2578,8 @@ namespace gl
         if (write)
         {
             tab.cursor = note.start + note.length;
-            if (tab.cursor >= proc.phrase.lengthBeats - 1e-9 && proc.phrase.lengthBeats < 512 * proc.phrase.barBeats())
-                proc.phrase.lengthBeats += proc.phrase.barBeats();
+            if (tab.cursor >= proc.phrase.lengthBeats - 1e-9)
+                addBar (proc.phrase);
         }
         const auto changed = note;
         commit();
@@ -2189,13 +2654,15 @@ namespace gl
             if (p.string < proc.instrument.numStrings())
                 v.frets[(size_t) p.string] = p.fret;
 
-        // The chord rings to the next half bar / the end of its bar (4 beats a bar), plus 1 or 3 bars for 2 / 4 bars;
-        // the cursor goes there.
+        // The chord rings to the next half bar / the end of its bar (by its time signature), plus 1 or 3 bars for 2 / 4
+        // bars; the cursor goes there.
         const int choice = chordStepBox.getSelectedId();
-        const double bar = proc.phrase.barBeats();
-        const double grid = choice == 5 ? bar / 2 : bar;
-        const double extra = choice == 3 ? bar : choice == 4 ? 3 * bar : 0.0;
-        const double length = oneStep || choice == 2 ? stepBeats() : (std::floor (tab.cursor / grid + 1.0e-9) + 1.0) * grid + extra - tab.cursor;
+        const int barIndex = proc.phrase.barAt (tab.cursor);
+        const double barFrom = proc.phrase.barStart (barIndex), half = proc.phrase.barBeats (barIndex) / 2;
+        const int extraBars = choice == 3 ? 1 : choice == 4 ? 3 : 0;
+        const double ringTo = choice == 5 ? barFrom + (std::floor ((tab.cursor - barFrom) / half + 1.0e-9) + 1.0) * half
+                                          : proc.phrase.barStart (barIndex + 1 + extraBars);
+        const double length = oneStep || choice == 2 ? stepBeats() : ringTo - tab.cursor;
         if (insertMode && std::abs (tab.cursor - roomMadeAt) > 1.0e-9)   // Insert: the chord pushes the rest to the right
         {
             makeRoom (tab.cursor, length);
@@ -2203,16 +2670,19 @@ namespace gl
         }
         const double bpm = proc.params.getRawParameterValue (ParamIDs::internalBpm)->load();
         proc.phrase.addChord (v, tab.cursor, length, (int) velocity.getValue(), strumDownToggle.getToggleState(),
-                              strumMs.getValue(), bpm, (Technique) (techniqueBox.getSelectedId() - 1));
-        if (oneStep)   // Add chord while a Tuplet is on: the chord is one tuplet note
-            for (auto& m : proc.phrase.notes)
-                if (m.group == proc.phrase.nextGroup - 1) markTuplet (m, tab.cursor);
+                              strumMs.getValue(), bpm, boxTechnique());
+        for (auto& m : proc.phrase.notes)
+            if (m.group == proc.phrase.nextGroup - 1)
+            {
+                m.palmMute = palmMuteToggle.getToggleState();
+                if (oneStep) markTuplet (m, tab.cursor);   // Add chord while a Tuplet is on: the chord is one tuplet note
+            }
 
         tab.cursor += length;
         if (tab.cursor >= proc.phrase.lengthBeats - 1e-9)
         {
-            if (proc.phrase.lengthBeats < 512 * bar)   // past the end: the phrase grows to hold the chord and one more bar
-                proc.phrase.lengthBeats = std::min (512 * bar, (std::floor (tab.cursor / bar + 1.0e-9) + 1.0) * bar);
+            if (proc.phrase.barCount() < kMaxBars)   // past the end: the phrase grows to hold the chord and one more bar
+                proc.phrase.lengthBeats = std::min (proc.phrase.barStart (kMaxBars), proc.phrase.barStart (proc.phrase.barAt (tab.cursor) + 1));
             else tab.cursor = 0.0;
         }
 
@@ -2385,12 +2855,12 @@ namespace gl
             beat += beats;
         }
         if (replace)
-            proc.phrase.lengthBeats = std::max (proc.phrase.barBeats(), std::ceil (beat / proc.phrase.barBeats() - 1.0e-9) * proc.phrase.barBeats());
+            proc.phrase.lengthBeats = proc.phrase.barStart (std::max (1, proc.phrase.barAt (beat - 1.0e-6) + 1));
         else
         {
             // The cursor goes after the chords; the phrase grows so the cursor stays inside it (up to 512 bars).
             tab.cursor = beat;
-            proc.phrase.lengthBeats = std::min (512 * proc.phrase.barBeats(), std::max (proc.phrase.lengthBeats, (std::floor (beat / proc.phrase.barBeats() + 1.0e-9) + 1.0) * proc.phrase.barBeats()));
+            proc.phrase.lengthBeats = std::min (proc.phrase.barStart (kMaxBars), std::max (proc.phrase.lengthBeats, proc.phrase.barStart (proc.phrase.barAt (beat) + 1)));
             tab.cursor = std::min (tab.cursor, proc.phrase.lengthBeats - stepBeats());
         }
         commit();
@@ -2398,9 +2868,31 @@ namespace gl
                                                                             : " chords added at the cursor"), juce::dontSendNotification);
     }
 
-    int PhrasePanel::heightFor() const
+    void PhrasePanel::writePolyrhythm (const Polyrhythm& poly, int cycles)
     {
-        return 520 + (tonnetzToggle.getToggleState() ? kTonnetzHeight + 4 : 0);
+        pushUndo();
+        std::vector<int> skipped;
+        const int added = gl::writePolyrhythm (proc.phrase, proc.instrument, poly, tab.cursor, cycles, &skipped);
+        const double end = tab.cursor + cycles * poly.cycleBeats;
+        // The cursor goes after it; the phrase grows so the cursor stays inside it (up to 512 bars).
+        growToHold (proc.phrase, end);
+        tab.cursor = std::min (end, proc.phrase.lengthBeats - stepBeats());
+        commit();
+        juce::String status (juce::String (added) + " notes written (" + juce::String (polyName (poly)) + ", "
+                             + juce::String (cycles) + (cycles == 1 ? " cycle" : " cycles") + ")");
+        if (! skipped.empty())
+            status << ". " << (int) skipped.size() << (skipped.size() == 1 ? " layer had" : " layers had")
+                   << " no free string and was left out";
+        statusLabel.setText (status, juce::dontSendNotification);
+    }
+
+    int PhrasePanel::heightFor (int width)
+    {
+        // Tab view, command bar, the rows of settings (as many as this width needs), the ideas, the Tonnetz.
+        const int commandRows = layoutCommands ({ 12, 0, width - 24, 1000 }, false);
+        const int rows = layoutSettings ({ 6, 0, width - 12, 1000 }, false);
+        return 12 + kTabViewHeight + 6 + (commandRows * 30 + 4) + 6 + rows * 30 + kIdeasHeight + 4
+             + (tonnetzToggle.getToggleState() ? kTonnetzHeight + 4 : 0);
     }
 
     // -----------------------------------------------------------------------
@@ -2583,8 +3075,8 @@ namespace gl
                     extra.push_back (again);
                 }
                 tab.cursor = n.start + moves * step;
-                while (tab.cursor >= proc.phrase.lengthBeats - 1e-9 && proc.phrase.lengthBeats < 512 * proc.phrase.barBeats())
-                    proc.phrase.lengthBeats += proc.phrase.barBeats();
+                while (tab.cursor >= proc.phrase.lengthBeats - 1e-9 && proc.phrase.barCount() < kMaxBars)
+                    addBar (proc.phrase);
                 break;
             }
         proc.phrase.notes.insert (proc.phrase.notes.end(), extra.begin(), extra.end());
@@ -2611,11 +3103,49 @@ namespace gl
     void PhrasePanel::refresh()
     {
         loadingControls = true;
-        barsBox.setSelectedId (juce::jlimit (1, 512, (int) std::ceil (proc.phrase.lengthBeats / proc.phrase.barBeats() - 1.0e-9)), juce::dontSendNotification);
-        for (int i = 0; i < (int) std::size (kTimes); ++i)
-            if (kTimes[i][0] == proc.phrase.beatsPerBar && kTimes[i][1] == proc.phrase.beatUnit)
+        barsBox.setSelectedId (juce::jlimit (1, kMaxBars, proc.phrase.barCount() - (proc.phrase.pickupBeats > 0.0 ? 1 : 0)), juce::dontSendNotification);
+        const int cursorBar = proc.phrase.barAt (tab.cursor);
+        const auto meter = proc.phrase.meterAt (cursorBar);   // the time signature at the cursor
+        for (int i = 0; i < (int) timeChoices().size(); ++i)
+            if (timeChoices()[(size_t) i].beats == meter.beatsPerBar && timeChoices()[(size_t) i].unit == meter.beatUnit)
                 timeBox.setSelectedId (i + 1, juce::dontSendNotification);
-        keyBox.setSelectedId (keyChoiceId (proc.phrase.keyAt ((int) (tab.cursor / proc.phrase.barBeats() + 1.0e-9))), juce::dontSendNotification);
+        // Pickup: none, or whole steps of the first time signature (8ths in x/4 and x/2, its own unit in x/8 and x/16).
+        {
+            const auto first = proc.phrase.meterAt (0);
+            pickupStep = first.beatUnit <= 4 ? 0.5 : 4.0 / first.beatUnit;
+            const juce::String unitName = first.beatUnit == 16 ? "sixteenth" : "eighth";
+            pickupBox.clear (juce::dontSendNotification);
+            pickupBox.addItem ("No pickup", 1);
+            for (int k = 1; k * pickupStep < first.barBeats() - 1.0e-9; ++k)
+            {
+                juce::String text;
+                if (first.beatUnit <= 4 && k % 2 == 0) text = juce::String (k / 2) + (k == 2 ? " beat" : " beats");
+                else text = juce::String (k) + " " + unitName + (k == 1 ? "" : "s");
+                pickupBox.addItem ("Pickup: " + text, k + 1);
+            }
+            pickupBox.setSelectedId ((int) std::lround (proc.phrase.pickupBeats / pickupStep) + 1, juce::dontSendNotification);
+        }
+        // Groups: the usual one first, then every other way in twos and threes (for 5+ beats, or any x/8 and x/16).
+        {
+            groupChoices.clear();
+            const auto usual = MeterChange { 0, meter.beatsPerBar, meter.beatUnit, {} }.beatGroups();
+            if (meter.beatUnit >= 8 || meter.beatsPerBar >= 5)
+            {
+                std::vector<int> now;
+                std::vector<std::vector<int>> all;
+                groupings (meter.beatsPerBar, now, all);
+                for (const auto& g : all) if (g != usual) groupChoices.push_back (g);
+            }
+            groupsBox.clear (juce::dontSendNotification);
+            const bool singles = std::all_of (usual.begin(), usual.end(), [] (int x) { return x == 1; });
+            groupsBox.addItem (singles ? juce::String ("Usual") : "Usual (" + groupsText (usual) + ")", 1);
+            for (size_t i = 0; i < groupChoices.size(); ++i) groupsBox.addItem (groupsText (groupChoices[i]), (int) i + 2);
+            int id = 1;
+            for (size_t i = 0; i < groupChoices.size(); ++i) if (groupChoices[i] == meter.groups) id = (int) i + 2;
+            groupsBox.setSelectedId (id, juce::dontSendNotification);
+            groupsBox.setEnabled (! groupChoices.empty());
+        }
+        keyBox.setSelectedId (keyChoiceId (proc.phrase.keyAt (cursorBar)), juce::dontSendNotification);
         loadingControls = false;
 
         stepIdBefore = stepBox.getSelectedId();
@@ -2629,7 +3159,7 @@ namespace gl
         tab.repaint();
 
         statusLabel.setText (juce::String ((int) proc.phrase.notes.size()) + " notes   cursor: bar "
-                             + juce::String ((int) (tab.cursor / proc.phrase.barBeats() + 1.0e-9) + 1) + ", beat " + juce::String (std::fmod (tab.cursor + 1.0e-9, proc.phrase.barBeats()) + 1.0, 2),
+                             + (cursorBar == 0 && proc.phrase.pickupBeats > 0.0 ? juce::String ("pickup") : juce::String (proc.phrase.barNumber (cursorBar))) + ", beat " + juce::String (std::max (0.0, tab.cursor - proc.phrase.barStart (cursorBar)) + 1.0, 2),
                              juce::dontSendNotification);
 
         board.setMarks (marks());
@@ -2644,7 +3174,8 @@ namespace gl
     {
         playButton.setButtonText (proc.isInternalPlaying() ? "Stop" : "Play");
         if (! tempoBox.isBeingEdited())
-            tempoBox.setText (juce::String ((int) std::lround (proc.params.getRawParameterValue (ParamIDs::internalBpm)->load())),
+            tempoBox.setText (juce::String ((int) std::lround (proc.phrase.bpmAt (proc.phrase.barAt (tab.cursor),   // the tempo at the cursor
+                                            proc.params.getRawParameterValue (ParamIDs::internalBpm)->load()))),
                               juce::dontSendNotification);
 
         if (proc.isCountingIn())
@@ -2653,6 +3184,29 @@ namespace gl
             for (int i = 1; i <= proc.countInBeat.load(); ++i) counts << (i > 1 ? "  " : "") << i;
             statusLabel.setText ("Count-in:  " + counts + "  ...",
                                  juce::dontSendNotification);
+        }
+        else if (tapping.on)
+        {
+            // A Tap key let go: its next press is a tap again (auto-repeat while held is not).
+            const auto keys = tapKeys();
+            for (int i = 0; i < 2; ++i)
+                if (tapping.held[(size_t) i] && (i >= keys.length() || ! juce::KeyPress::isKeyCurrentlyDown ((int) keys[i])))
+                    tapping.held[(size_t) i] = false;
+            // Play was stopped by hand (two ticks in a row: the count-in hands over to Play within one audio block)
+            tapping.stoppedTicks = proc.isInternalPlaying() ? 0 : tapping.stoppedTicks + 1;
+            if (tapping.stoppedTicks >= 2)
+                endTapRhythm (false);
+            else if (proc.isInternalPlaying())
+            {
+                if (tapping.next == 0)
+                    statusLabel.setText ("Tap rhythm: tap " + keys.substring (0, 1) + (keys.length() > 1 ? " / " + keys.substring (1) : juce::String())
+                                         + " (or click the tab) for each of the " + juce::String ((int) tapping.steps.size()) + " steps. Esc stops.",
+                                         juce::dontSendNotification);
+                // Keep the playhead in view.
+                const int x = (int) (kTabLeft + proc.playheadBeat.load() * tab.pxPerBeat), viewX = tabViewport.getViewPositionX();
+                if (x < viewX || x > viewX + tabViewport.getWidth() * 4 / 5)
+                    tabViewport.setViewPosition (std::max (0, x - tabViewport.getWidth() / 5), 0);
+            }
         }
         else if (proc.recordingGuitar.load())
         {
@@ -2672,7 +3226,11 @@ namespace gl
 
         juce::MidiMessageSequence seq;
         seq.addEvent (juce::MidiMessage::tempoMetaEvent ((int) (60000000.0 / bpm)), 0);
+        for (const auto& t : proc.phrase.tempos)   // and every tempo change, at its bar
+            seq.addEvent (juce::MidiMessage::tempoMetaEvent ((int) (60000000.0 / t.bpm)), std::round (proc.phrase.barStart (t.bar) * ppq));
         seq.addEvent (juce::MidiMessage::timeSignatureMetaEvent (proc.phrase.beatsPerBar, proc.phrase.beatUnit), 0);
+        for (const auto& m : proc.phrase.meters)   // and every change, at its bar
+            seq.addEvent (juce::MidiMessage::timeSignatureMetaEvent (m.beatsPerBar, m.beatUnit), std::round (proc.phrase.barStart (m.bar) * ppq));
 
         proc.syncSettings();
         for (const auto& e : setupMessages (proc.midiSettings, proc.instrument.numStrings()))
@@ -2906,8 +3464,7 @@ namespace gl
         notes = std::move (kept);
         notes.insert (notes.end(), pasted.begin(), pasted.end());
         // Make the phrase long enough.
-        for (int bars : { 1, 2, 4, 8, 16, 32, 64, 128, 256, 512 })
-            if (bars * proc.phrase.barBeats() >= end || bars == 512) { proc.phrase.lengthBeats = std::max (proc.phrase.lengthBeats, bars * proc.phrase.barBeats()); break; }
+        growInPowersOfTwo (proc.phrase, end);
 
         tab.cursor = std::min (end, proc.phrase.lengthBeats - stepBeats());
         commit();
@@ -3026,7 +3583,7 @@ namespace gl
             end = std::max (end, n.start + n.length);
         }
         if (end > proc.phrase.lengthBeats)   // longer than the phrase: it grows (whole bars, up to 512)
-            proc.phrase.lengthBeats = std::min (512 * proc.phrase.barBeats(), std::ceil (end / proc.phrase.barBeats() - 1.0e-9) * proc.phrase.barBeats());
+            growToHold (proc.phrase, end);
         commit();
         selectMatching (changed);
         selectionByHand = true;
@@ -3077,7 +3634,7 @@ namespace gl
             changed.push_back (n);
         }
         if (end > proc.phrase.lengthBeats)   // longer than the phrase: it grows (whole bars, up to 512)
-            proc.phrase.lengthBeats = std::min (512 * proc.phrase.barBeats(), std::ceil (end / proc.phrase.barBeats() - 1.0e-9) * proc.phrase.barBeats());
+            growToHold (proc.phrase, end);
         commit();
         selectMatching (changed);
         const auto& shown = changed.front();
@@ -3178,6 +3735,23 @@ namespace gl
         const auto mods = k.getModifiers();
         const bool ctrl = mods.isCommandDown() || mods.isCtrlDown();
         const int code = k.getKeyCode();
+        if (tapping.on)
+        {
+            // Tap rhythm: a Tap key is a tap (holding it is one tap), Esc stops; other keys do nothing meanwhile.
+            if (k == juce::KeyPress::escapeKey) { endTapRhythm (false); return true; }
+            const auto keys = tapKeys();
+            for (int i = 0; i < keys.length(); ++i)
+                if (juce::CharacterFunctions::toUpperCase ((juce::juce_wchar) code) == keys[i] && ! ctrl)
+                {
+                    if (! tapping.held[(size_t) i])
+                    {
+                        tapping.held[(size_t) i] = true;
+                        tapRhythm();
+                    }
+                    return true;
+                }
+            return true;
+        }
         if (k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey)
         {
             // Write mode: notes you selected (click, box drag, Ctrl + A) go; else one step back, like Backspace in text.
@@ -3190,6 +3764,7 @@ namespace gl
         if (ctrl && (code == 'V' || code == 'v')) { pasteClipboard(); return true; }
         if (ctrl && (code == 'A' || code == 'a')) { selectAll(); return true; }
         if (ctrl && (code == 'Z' || code == 'z')) { undo(); return true; }
+        if (ctrl && (code == 'Y' || code == 'y')) { redo(); return true; }
         if (k == juce::KeyPress::returnKey && writeToggle.getToggleState()) { nextStep(); return true; }
         // Digits with notes selected by hand: they all go to that fret (two digits typed quickly = 10 .. 24).
         if (const auto ch = k.getTextCharacter(); ch >= '0' && ch <= '9' && ! ctrl && ! mods.isAltDown()
@@ -3236,8 +3811,9 @@ namespace gl
         if ((code == 'B' || code == 'b') && ! ctrl && writeToggle.getToggleState()) { armBend (mods.isShiftDown() ? -1 : 1); return true; }
         if ((code == 'Q' || code == 'q') && ! ctrl) { quarterBend (mods.isShiftDown() ? -1 : 1); return true; }
         if ((code == 'T' || code == 't') && ! ctrl) { tapTempo(); return true; }
-        // A / D are held while clicking (hammer-on / pull-off, see writeNote): taken here so the DAW does not get them.
-        if ((code == 'A' || code == 'a' || code == 'D' || code == 'd') && ! ctrl && writeToggle.getToggleState()) return true;
+        // A / D / S are held while clicking (hammer-on / pull-off / tap, see writeNote): taken here so the DAW does not get them.
+        if ((code == 'A' || code == 'a' || code == 'D' || code == 'd' || code == 'S' || code == 's') && ! ctrl
+            && writeToggle.getToggleState()) return true;
         if (code == juce::KeyPress::leftKey && ctrl)  { stepLength (-1); return true; }
         if (code == juce::KeyPress::rightKey && ctrl) { stepLength (1); return true; }
         if (code == juce::KeyPress::leftKey)  { nudgeSelection (-1, mods); return true; }
@@ -3288,88 +3864,98 @@ namespace gl
         g.drawRoundedRectangle (commandArea.toFloat().reduced (0.5f), 6.0f, 1.0f);
     }
 
+    namespace
+    {
+        using FlowItem = std::pair<juce::Component*, int>;   // a control and its width
+
+        // Lays groups of controls left to right; a group that does not fit starts the next row (a group is never split
+        // or squeezed). `stretch` (optional) takes the rest of its row. Returns the rows used.
+        int flowGroups (const std::vector<std::vector<FlowItem>>& groups, juce::Rectangle<int> area, bool apply,
+                        int groupGap, juce::Component* stretch = nullptr)
+        {
+            constexpr int itemGap = 4, rowHeight = 26, rowGap = 4;
+            int rows = 1, x = area.getX(), y = area.getY();
+            for (const auto& group : groups)
+            {
+                int width = -itemGap;
+                for (const auto& item : group) width += item.second + itemGap;
+                if (x > area.getX() && x + width > area.getRight())   // does not fit: the next row
+                {
+                    ++rows;
+                    x = area.getX();
+                    y += rowHeight + rowGap;
+                }
+                for (const auto& [c, w] : group)
+                {
+                    const int shown = c == stretch ? std::max (w, area.getRight() - x) : w;
+                    if (apply) c->setBounds (x, y, shown, rowHeight);
+                    x += shown + itemGap;
+                }
+                x += groupGap - itemGap;
+            }
+            return rows;
+        }
+    }
+
+    int PhrasePanel::layoutSettings (juce::Rectangle<int> area, bool apply)
+    {
+        return flowGroups ({
+            { { &writeToggle, 110 } },
+            { { &stepLabel, 40 }, { &stepBox, 80 } },
+            { { &tupletLabel, 48 }, { &tupletBox, 76 }, { &tupletSpanBox, 96 } },
+            { { &techniqueLabel, 72 }, { &techniqueBox, 150 } },
+            { { &velLabel, 60 }, { &velocity, 170 } },
+            { { &bendUpButton, 92 }, { &bendDownButton, 110 }, { &bendQuarterButton, 76 } },
+            { { &slideUpButton, 92 }, { &slideDownButton, 104 }, { &slidePickToggle, 80 } },
+            { { &vibratoToggle, 74 }, { &vibShapeBox, 82 }, { &vibDepth, 200 }, { &vibRate, 170 }, { &vibSyncBox, 64 } },
+            { { &letRingToggle, 80 }, { &palmMuteToggle, 90 } },
+            { { &tremoloLabel, 56 }, { &tremoloBox, 76 } },
+            { { &strumDownToggle, 100 }, { &strumLabel, 44 }, { &strumMs, 150 } },
+            { { &chordButton, 90 }, { &directionBox, 120 }, { &nextStepButton, 76 } },
+            { { &pickLabel, 32 }, { &pickBox, 76 } },
+            { { &snapLabel, 40 }, { &snapBox, 80 } },
+            { { &tapKeysLabel, 60 }, { &tapKeysBox, 34 }, { &tapBackingToggle, 84 } },
+            { { &barsLabel, 52 }, { &barsBox, 90 }, { &pickupBox, 130 } },
+            { { &timeLabel, 34 }, { &timeBox, 66 }, { &groupsBox, 96 } },
+            { { &keyLabel, 28 }, { &keyBox, 120 } },
+        }, area, apply, 12);
+    }
+
+    int PhrasePanel::layoutCommands (juce::Rectangle<int> area, bool apply)
+    {
+        // Playing and recording, then editing, then getting the phrase out; the status text takes the rest of its row.
+        return flowGroups ({
+            { { &playButton, 70 }, { &playFromCursorToggle, 98 }, { &recordButton, 112 }, { &countInToggle, 88 } },
+            { { &loopToggle, 104 }, { &metronomeToggle, 98 }, { &tempoBox, 40 }, { &tapButton, 44 } },
+            { { &exportButton, 100 }, { &dragArea, 120 }, { &toReharmButton, 110 } },
+            { { &undoButton, 60 }, { &clearButton, 60 } },
+            { { &deleteButton, 90 }, { &cutButton, 44 }, { &copyButton, 50 }, { &pasteButton, 52 } },
+            { { &editLabel, 66 }, { &earlierButton, 28 }, { &laterButton, 28 }, { &pitchUpButton, 32 }, { &pitchDownButton, 32 },
+              { &shorterButton, 62 }, { &longerButton, 58 }, { &tapRhythmButton, 86 } },
+            { { &zoomLabel, 44 }, { &zoomOutButton, 28 }, { &zoomInButton, 28 }, { &zoomFitButton, 40 } },
+            { { &statusLabel, 260 } },
+        }, area, apply, 16, &statusLabel);
+    }
+
     void PhrasePanel::resized()
     {
         auto r = getLocalBounds().reduced (6);
-        auto row = [&r] { auto x = r.removeFromTop (26); r.removeFromTop (4); return x; };
-        auto put = [] (juce::Rectangle<int>& x, juce::Component& c, int w) { c.setBounds (x.removeFromLeft (w)); x.removeFromLeft (4); };
 
-        // The command bar: playing and recording, then editing, then getting the phrase out. Groups are set apart.
-        commandArea = r.removeFromTop (2 * 26 + 4 + 8);
+        // The tab view comes first (right under the fretboard); it gets what the rest below does not need.
+        const int commandRows = layoutCommands ({ r.getX() + 6, 0, r.getWidth() - 12, 1000 }, false);
+        const int rows = layoutSettings ({ r.getX(), 0, r.getWidth(), 1000 }, false);
+        const int below = 6 + (commandRows * 30 + 4) + 6 + rows * 30 + kIdeasHeight + 4
+                        + (tonnetzToggle.getToggleState() ? kTonnetzHeight + 4 : 0);
+        tabViewport.setBounds (r.removeFromTop (std::max (kTabViewHeight, r.getHeight() - below)));
         r.removeFromTop (6);
-        auto bar = commandArea.reduced (6, 4);
-        auto gap = [] (juce::Rectangle<int>& x) { x.removeFromLeft (16); };
 
-        auto t1 = bar.removeFromTop (26);
-        bar.removeFromTop (4);
-        put (t1, playButton, 70);      put (t1, playFromCursorToggle, 98); put (t1, recordButton, 112);    put (t1, countInToggle, 88);
-        put (t1, loopToggle, 104);     put (t1, metronomeToggle, 98);  put (t1, tempoBox, 40); put (t1, tapButton, 44);
-        gap (t1);
-        put (t1, exportButton, 100);   put (t1, dragArea, 120);        put (t1, toReharmButton, 110);
+        // The command bar, on a strip of its own (drawn in paint); it flows into as many rows as the width needs.
+        commandArea = r.removeFromTop (commandRows * 30 + 4);
+        r.removeFromTop (6);
+        layoutCommands (commandArea.reduced (6, 4), true);
 
-        auto t2 = bar.removeFromTop (26);
-        put (t2, undoButton, 60);      put (t2, clearButton, 60);
-        gap (t2);
-        put (t2, deleteButton, 90);    put (t2, cutButton, 44);        put (t2, copyButton, 50);   put (t2, pasteButton, 52);
-        gap (t2);
-        put (t2, editLabel, 66);
-        put (t2, earlierButton, 28);   put (t2, laterButton, 28);      put (t2, pitchUpButton, 32); put (t2, pitchDownButton, 32);
-        put (t2, shorterButton, 62);   put (t2, longerButton, 58);
-        gap (t2);
-        put (t2, zoomLabel, 44);       put (t2, zoomOutButton, 28);    put (t2, zoomInButton, 28); put (t2, zoomFitButton, 40);
-        gap (t2);
-        statusLabel.setBounds (t2.getWidth() < 250 ? t1 : t2);
-
-        // The writing settings.
-        auto a = row();
-        put (a, writeToggle, 110);
-        put (a, stepLabel, 40);        put (a, stepBox, 80);
-        put (a, tupletLabel, 48);      put (a, tupletBox, 76);  put (a, tupletSpanBox, 96);
-        put (a, techniqueLabel, 72);   put (a, techniqueBox, 150);
-        put (a, velLabel, 60);         put (a, velocity, 170);
-
-        auto b = row();
-        put (b, bendUpButton, 92);     put (b, bendDownButton, 110);   put (b, bendQuarterButton, 76);
-        put (b, slideUpButton, 92);    put (b, slideDownButton, 104);  put (b, slidePickToggle, 80);
-        // Vibrato: after the bends and slides when there is room, else on a row of its own.
-        juce::Rectangle<int> v;
-        auto* vibratoRow = &b;
-        if (b.getWidth() < 74 + 82 + 200 + 170 + 64 + 5 * 4) { v = row(); vibratoRow = &v; }
-        put (*vibratoRow, vibratoToggle, 74);  put (*vibratoRow, vibShapeBox, 82);
-        put (*vibratoRow, vibDepth, 200);      put (*vibratoRow, vibRate, 170);  put (*vibratoRow, vibSyncBox, 64);
-        // Let ring and Tremolo: after the vibrato when there is room, else with the settings below.
-        const bool ringHere = vibratoRow->getWidth() >= 12 + 80 + 56 + 76 + 3 * 4;
-        if (ringHere)
-        {
-            vibratoRow->removeFromLeft (12);
-            put (*vibratoRow, letRingToggle, 80);
-            put (*vibratoRow, tremoloLabel, 56); put (*vibratoRow, tremoloBox, 76);
-        }
-        auto c = row();
-
-        put (c, strumDownToggle, 100);
-        put (c, strumLabel, 44);       put (c, strumMs, 150);
-        put (c, chordButton, 90);
-        put (c, directionBox, 120);    put (c, nextStepButton, 76);
-        // Pick, phrase length, Time and Key: on this row when there is room, else on a row of their own (small windows).
-        juce::Rectangle<int> d;
-        auto* settings = &c;
-        if (c.getWidth() < 12 + (ringHere ? 0 : 80 + 56 + 76 + 3 * 4) + 32 + 76 + 52 + 90 + 34 + 66 + 28 + 120 + 40 + 80 + 10 * 4)
-        {
-            d = row();
-            settings = &d;
-        }
-        else c.removeFromLeft (12);
-        if (! ringHere)
-        {
-            put (*settings, letRingToggle, 80);
-            put (*settings, tremoloLabel, 56); put (*settings, tremoloBox, 76);
-        }
-        put (*settings, pickLabel, 32);  put (*settings, pickBox, 76);
-        put (*settings, snapLabel, 40);  put (*settings, snapBox, 80);
-        put (*settings, barsLabel, 52);  put (*settings, barsBox, 90);
-        put (*settings, timeLabel, 34);  put (*settings, timeBox, 66);
-        put (*settings, keyLabel, 28);   put (*settings, keyBox, 120);
+        // The writing settings: they flow into as many rows as the width needs.
+        layoutSettings (r.removeFromTop (rows * 30), true);
 
         auto e = r.removeFromTop (kIdeasHeight);
         r.removeFromTop (4);
@@ -3401,7 +3987,6 @@ namespace gl
         e.removeFromLeft (4);
         ideaStrip.setBounds (e);
 
-        tabViewport.setBounds (r);
         refresh();
         if (restoreViewX >= 0 && tabViewport.getWidth() > 0)
         {

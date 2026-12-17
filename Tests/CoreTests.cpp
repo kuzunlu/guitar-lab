@@ -3,6 +3,7 @@
 #include "Midi/MidiRenderer.h"
 #include "Midi/Notation.h"
 #include "Midi/PhraseRecorder.h"
+#include "Midi/Polyrhythm.h"
 #include "Midi/TabExport.h"
 #include "Midi/ChordTimeline.h"
 #include "Theory/ChordFinder.h"
@@ -233,6 +234,226 @@ static void testTabExport()
     check (musicXmlBarsAreFull (xml, 2), "musicxml: 2 measures, every voice of both staves exactly 4 beats long");
 }
 
+static void testPalmMute()
+{
+    Instrument g;
+    auto note = [] (int s, int f, double start, Technique t = Technique::Normal, bool pm = false)
+    {
+        NoteEvent n;
+        n.string = s; n.fret = f; n.start = start; n.length = 0.5; n.technique = t; n.palmMute = pm;
+        return n;
+    };
+
+    // Old phrases: technique 4 (the old "Palm mute") loads as a normal note with palm mute on.
+    const auto old = phraseFromText ("L 4 0\nN 4 5 0 0.5 100 4 0 0 0.5 3 0 0.5 5.5 0.3 0 -1 0\n");
+    check (old.notes.size() == 1 && old.notes[0].technique == Technique::Normal && old.notes[0].palmMute,
+           "palm mute: old 'Palm mute' technique loads as Normal + palm mute");
+
+    // A palm-muted hammer-on keeps both, through save and load.
+    Phrase p;
+    p.lengthBeats = 4.0;
+    p.notes.push_back (note (4, 5, 0.0, Technique::Normal, true));
+    p.notes.push_back (note (4, 7, 0.5, Technique::HammerOn, true));
+    const auto back = phraseFromText (phraseToText (p));
+    check (back.notes.size() == 2 && back.notes[1].technique == Technique::HammerOn && back.notes[1].palmMute && back.notes[0].palmMute,
+           "palm mute: a palm-muted hammer-on is saved and loaded");
+
+    // MIDI: the hammer-on is legato (starts before the first note ends) and palm-muted (half as long, softer).
+    MidiSettings s;
+    const auto ev = renderPhrase (p, g, s, 120.0);
+    double firstOff = -1.0, hammerOn = -1.0, hammerOff = -1.0;
+    int hammerVel = 0;
+    for (const auto& e : ev)
+    {
+        const int st = e.data[0] & 0xF0;
+        if (st == 0x80 && e.data[1] == 50) firstOff = e.beat;
+        if (st == 0x90 && e.data[1] == 52) { hammerOn = e.beat; hammerVel = e.data[2]; }
+        if (st == 0x80 && e.data[1] == 52) hammerOff = e.beat;
+    }
+    check (hammerOn >= 0.0 && firstOff > hammerOn, "palm mute: a palm-muted hammer-on still overlaps the note before (legato)");
+    check (std::abs (hammerOff - 0.75) < 1e-6, "palm mute: a palm-muted hammer-on is half as long");
+    check (hammerVel == (int) std::lround (100 * s.legatoVelocityScale * s.palmMuteVelocityScale),
+           "palm mute: a palm-muted hammer-on is softer (legato and palm mute)");
+
+    // Sections: chug, open chord, chug = two sections; chugs in a row = one.
+    Phrase riff;
+    riff.lengthBeats = 4.0;
+    riff.notes.push_back (note (4, 5, 0.0, Technique::Normal, true));
+    riff.notes.push_back (note (3, 7, 0.5));
+    riff.notes.push_back (note (4, 5, 1.0, Technique::Normal, true));
+    riff.notes.push_back (note (4, 5, 1.5, Technique::Normal, true));
+    riff.sort();
+    const auto secs = markSections (riff, true);
+    check (secs.size() == 2 && std::abs (secs[0].end - 0.5) < 1e-9 && std::abs (secs[1].start - 1.0) < 1e-9 && std::abs (secs[1].end - 2.0) < 1e-9,
+           "palm mute: an unmarked note between palm-muted ones ends the section");
+    check (markSections (riff, false).empty(), "palm mute: no let ring sections without let ring notes");
+
+    // Text tab: no "PM" on the notes, a "PM---" line above them.
+    const auto text = phraseToTextTab (riff, g, TabExportInfo {});
+    check (noteTabText (riff.notes[0]) == "5", "palm mute: not in the note's tab text");
+    check (text.find ("\n  PM-") != std::string::npos && text.find ("PM5") == std::string::npos, "palm mute: text tab has a PM line");
+
+    // Sheet music: two "P.M." spans, like the sections.
+    const auto sc = notation::notate (riff, g);
+    int pmSpans = 0;
+    for (const auto& sp : sc.spans) pmSpans += sp.kind == notation::Span::PalmMute ? 1 : 0;
+    check (pmSpans == 2, "palm mute: sheet music has a P.M. span per section");
+}
+
+static void testMeterChanges()
+{
+    Instrument g;
+    auto note = [] (int s, int f, double start, double length = 0.5)
+    {
+        NoteEvent n;
+        n.string = s; n.fret = f; n.start = start; n.length = length;
+        return n;
+    };
+
+    // Bars of different lengths: 4/4, 4/4, then 7/8 to the end.
+    Phrase p;
+    p.lengthBeats = 16.0;
+    p.setMeterFrom (2, 7, 8);
+    check (p.meters.size() == 1 && std::abs (p.barStart (3) - 11.5) < 1e-9 && std::abs (p.lengthBeats - 15.0) < 1e-9 && p.barCount() == 4,
+           "meters: 7/8 from bar 3 to the end (4 bars stay 4 bars)");
+    check (p.barAt (11.4) == 2 && p.barAt (11.5) == 3 && p.barAt (3.99) == 0 && std::abs (p.barBeats (3) - 3.5) < 1e-9,
+           "meters: the bar a beat is in, with bars of different lengths");
+
+    // A part in the middle changes: the part after it keeps its bars.
+    Phrase q;
+    q.lengthBeats = 16.0;
+    q.setMeterFrom (2, 3, 4);   // bars 3-4 in 3/4
+    q.setMeterFrom (3, 4, 4);   // bar 4 back to 4/4
+    q.notes.push_back (note (0, 5, q.barStart (3)));   // on bar 4's first beat
+    q.setMeterFrom (1, 3, 4);   // bar 2 to 3/4 as well: it joins bar 3's part
+    check (q.meters.size() == 2 && q.meters[0].bar == 1 && q.meters[1].bar == 3, "meters: the same time signature twice in a row is one part");
+    check (std::abs (q.notes[0].start - q.barStart (3)) < 1e-9 && std::abs (q.barStart (3) - 10.0) < 1e-9 && std::abs (q.lengthBeats - 14.0) < 1e-9,
+           "meters: a later part keeps its bars (its note stays on bar 4's first beat)");
+
+    // A part that gets shorter keeps its notes in time and gets more bars when they no longer fit.
+    Phrase r;
+    r.lengthBeats = 8.0;
+    r.notes.push_back (note (0, 3, 0.0));
+    r.notes.push_back (note (0, 5, 7.0));
+    r.setMeterFrom (0, 3, 4);
+    check (r.beatsPerBar == 3 && r.meters.empty() && std::abs (r.notes[1].start - 7.0) < 1e-9 && r.barCount() == 3 && std::abs (r.lengthBeats - 9.0) < 1e-9,
+           "meters: a shorter part keeps its notes in time and gets a bar more");
+
+    // Saved and loaded.
+    const auto back = phraseFromText (phraseToText (q));
+    check (back.meters.size() == 2 && back.meters[0].beatsPerBar == 3 && back.meters[1].bar == 3 && back.meters[1].beatsPerBar == 4,
+           "meters: time signature changes are saved and loaded");
+
+    // Sheet music and exports: 4/4 then 7/8; every voice fills its bar.
+    Phrase m;
+    m.lengthBeats = 8.0;
+    m.setMeterFrom (1, 7, 8);
+    for (double t = 0.0; t < m.lengthBeats - 1e-9; t += 0.5) m.notes.push_back (note (1, 5, t));
+    const auto score = notation::notate (m, g);
+    bool full = score.bars.size() == 2;
+    for (const auto& bar : score.bars)
+        for (const auto& v : bar.voices)
+        {
+            int ticks = 0;
+            for (const auto& e : v.events) ticks += e.ticks;
+            full = full && ticks == bar.ticks;
+        }
+    check (full && score.bars[1].meterChange && score.bars[1].beatsPerBar == 7 && score.bars[1].ticks == 7 * notation::kBeat / 2
+           && ! score.bars[0].meterChange, "meters: sheet music bars have their own time signature and are full");
+    const auto xml = phraseToMusicXml (m, g, TabExportInfo {});
+    check (xml.find ("<time><beats>7</beats><beat-type>8</beat-type></time>") != std::string::npos, "meters: MusicXML writes the new time signature");
+    check (phraseToTextTab (m, g, TabExportInfo {}).find ("2 (7/8)") != std::string::npos, "meters: text tab marks where 7/8 starts");
+    const auto timeline = chordTimeline (m, g);
+    bool inside = true;
+    for (const auto& c : timeline) inside = inside && m.barAt (c.start) == m.barAt (c.end - 1e-6);
+    check (inside, "meters: chord names never span two bars");
+
+    // Groupings: set by hand (3+2+2), the usual one is kept as "usual", saved and loaded, written to MusicXML.
+    check (MeterChange { 0, 7, 8, {} }.beatGroups() == std::vector<int> { 2, 2, 3 } && MeterChange { 0, 9, 8, {} }.beatGroups() == std::vector<int> { 3, 3, 3 }
+           && MeterChange { 0, 5, 4, {} }.beatGroups().size() == 5 && MeterChange { 0, 7, 16, {} }.beatGroups() == std::vector<int> { 2, 2, 3 },
+           "groups: the usual groupings");
+    Phrase gr;
+    gr.lengthBeats = 7.0;
+    gr.setMeterFrom (0, 7, 8, { 3, 2, 2 });
+    check (gr.beatGroups == std::vector<int> { 3, 2, 2 } && gr.meterAt (0).name() == "7/8 (3+2+2)" && std::abs (gr.barBeats (0) - 3.5) < 1e-9,
+           "groups: 7/8 as 3+2+2");
+    gr.setMeterFrom (1, 7, 8, { 2, 2, 3 });   // the usual: a change from 3+2+2, kept as "usual"
+    check (gr.meters.size() == 1 && gr.meters[0].groups.empty(), "groups: a grouping that is the usual one is stored as usual");
+    gr.setMeterFrom (0, 7, 8, { 4, 4 });     // does not add up to 7: usual
+    check (gr.beatGroups.empty(), "groups: groups that do not add up are ignored");
+    gr.setMeterFrom (0, 7, 8, { 3, 2, 2 });
+    gr.setMeterFrom (1, 7, 8, {});            // bar 2 back to the usual 2+2+3 (that change was dropped while bar 1 was usual)
+    const auto grBack = phraseFromText (phraseToText (gr));
+    check (grBack.beatGroups == std::vector<int> { 3, 2, 2 } && grBack.meters.size() == 1 && grBack.meters[0].groups.empty(),
+           "groups: saved and loaded");
+    for (double t = 0.0; t < gr.lengthBeats - 1e-9; t += 0.5) gr.notes.push_back (note (1, 5, t));
+    const auto grScore = notation::notate (gr, g);
+    check (! grScore.bars.empty() && grScore.bars[0].beatGroups == std::vector<int> { 3, 2, 2 } && grScore.bars[1].meterChange,
+           "groups: the sheet music knows the grouping and where it changes");
+    check (phraseToMusicXml (gr, g, TabExportInfo {}).find ("<beats>3+2+2</beats><beat-type>8</beat-type>") != std::string::npos,
+           "groups: MusicXML writes 3+2+2 / 8");
+
+    // x/16: 7/16 bars are 1.75 beats and the sheet music fills them.
+    Phrase sx;
+    sx.lengthBeats = 3.5;
+    sx.setMeterFrom (0, 7, 16);
+    for (double t = 0.0; t < sx.lengthBeats - 1e-9; t += 0.25) sx.notes.push_back (note (1, 5, t));
+    const auto sxScore = notation::notate (sx, g);
+    bool sxFull = sxScore.bars.size() == 2;
+    for (const auto& bar : sxScore.bars)
+        for (const auto& v : bar.voices)
+        {
+            int ticks = 0;
+            for (const auto& e : v.events) ticks += e.ticks;
+            sxFull = sxFull && ticks == bar.ticks && bar.ticks == 7 * notation::kBeat / 4;
+        }
+    check (sxFull && phraseFromText (phraseToText (sx)).beatUnit == 16, "meters: 7/16 bars are full and saved");
+
+    // Pickup: a lead-in at the end of bar 1 becomes a pickup of 1 beat; the music after it keeps its bars.
+    Phrase pu;
+    pu.lengthBeats = 8.0;
+    pu.notes.push_back (note (1, 3, 3.0));   // the lead-in (beat 4)
+    pu.notes.push_back (note (1, 5, 4.0, 1.0));   // bar 2's first beat
+    check (pu.setPickup (1.0) && std::abs (pu.notes[0].start) < 1e-9 && std::abs (pu.notes[1].start - 1.0) < 1e-9
+           && std::abs (pu.lengthBeats - 5.0) < 1e-9 && pu.barCount() == 2, "pickup: the lead-in becomes a 1-beat pickup");
+    check (pu.barAt (0.5) == 0 && pu.barAt (1.0) == 1 && std::abs (pu.barStart (1) - 1.0) < 1e-9 && std::abs (pu.barBeats (0) - 1.0) < 1e-9
+           && std::abs (pu.barBeats (1) - 4.0) < 1e-9 && pu.barNumber (1) == 1, "pickup: bar math, and the first full bar is bar 1");
+    const auto puBack = phraseFromText (phraseToText (pu));
+    check (std::abs (puBack.pickupBeats - 1.0) < 1e-9, "pickup: saved and loaded");
+    Phrase busy;
+    busy.lengthBeats = 4.0;
+    busy.notes.push_back (note (1, 3, 0.0));
+    check (! busy.setPickup (1.0) && busy.pickupBeats == 0.0 && std::abs (busy.notes[0].start) < 1e-9,
+           "pickup: refused when notes would start before 0");
+    const auto puScore = notation::notate (pu, g);
+    bool puFull = ! puScore.bars.empty() && puScore.bars[0].pickup && puScore.bars[0].ticks == notation::kBeat;
+    for (const auto& v : puScore.bars[0].voices)
+    {
+        int ticks = 0;
+        for (const auto& e : v.events) ticks += e.ticks;
+        puFull = puFull && ticks == notation::kBeat && ! v.events.empty() && v.events.front().start == 0;
+    }
+    check (puFull, "pickup: the sheet music's first bar is the 1-beat pickup");
+    check (phraseToMusicXml (pu, g, TabExportInfo {}).find ("<measure number=\"0\" implicit=\"yes\">") != std::string::npos,
+           "pickup: MusicXML measure 0, not counted");
+    check (phraseToTextTab (pu, g, TabExportInfo {}).find ("pickup") != std::string::npos, "pickup: the text tab marks it");
+
+    // Tempo per section: a change from bar 3, the same as the one before is dropped, later parts keep it, saved and loaded.
+    Phrase tm;
+    tm.lengthBeats = 16.0;
+    tm.setTempoFrom (2, 140.0, 100.0);
+    tm.setTempoFrom (3, 140.0, 100.0);   // the same tempo again: no change
+    check (tm.tempos.size() == 1 && tm.bpmAt (1, 100.0) == 100.0 && tm.bpmAt (2, 100.0) == 140.0 && tm.bpmAt (3, 100.0) == 140.0,
+           "tempo: a change from a bar on, an equal one is no change");
+    tm.setTempoFrom (0, 140.0, 140.0);   // bar 1 becomes 140 too: the change is no change any more
+    check (tm.tempos.empty(), "tempo: a change equal to bar 1's tempo is dropped");
+    tm.setTempoFrom (2, 90.0, 140.0);
+    tm.setMeterFrom (1, 3, 4);           // bars 2+ in 3/4: bar 3 keeps its tempo change
+    const auto tmBack = phraseFromText (phraseToText (tm));
+    check (tmBack.tempos.size() == 1 && tmBack.tempos[0].bar == 2 && tmBack.tempos[0].bpm == 90.0, "tempo: saved and loaded");
+    check (phraseToMusicXml (tm, g, TabExportInfo {}).find ("<sound tempo=\"90\"/>") != std::string::npos, "tempo: MusicXML writes the change");
+}
+
 static void testNotation()
 {
     using namespace notation;
@@ -438,7 +659,7 @@ static void testNotation()
             Phrase p;
             p.beatsPerBar = beats;
             p.beatUnit = unit;
-            p.lengthBeats = p.barBeats();
+            p.lengthBeats = p.barBeats (0);
             p.notes = notes;
             p.sort();
             return notate (p, g);
@@ -558,7 +779,7 @@ static void testNotation()
             const auto& meter = meters[round % 9];
             p.beatsPerBar = meter[0];
             p.beatUnit = meter[1];
-            p.lengthBeats = p.barBeats() * (1 + (int) (u (rng) * 4));
+            p.lengthBeats = p.barBeats (0) * (1 + (int) (u (rng) * 4));
             const double steps[] = { 0.25, 0.5, 1.0 / 3.0, 1.0, 2.0, 1.0 / 6.0, 0.125, 0.75, 0.0625 };
             double t = 0.0;
             for (int i = 0, count = (int) (u (rng) * 30); i < count; ++i)
@@ -3061,6 +3282,176 @@ static void testRecorder()
 }
 
 // The note log's delay: where the pick started, from the input alone.
+static void testPolyrhythm()
+{
+    // 3:2 over 4 beats: they meet once, on the counting grid of 6 (3 on 1 3 5, 2 on 1 4).
+    Polyrhythm p;
+    polySetPulses (p, { 3, 2 });
+    checkEq (polyName (p), std::string ("3:2"), "poly: name");
+    auto ups = polyLineUps (p);
+    check (ups.size() == 1 && ups[0].phase == 0.0 && ups[0].layers.size() == 2, "poly: 3:2 meet once, at the start");
+    checkEq (polyCountingGrid (p), 6, "poly: 3:2 counts in 6");
+    check (polyGridHits (p, 0, 6) == std::vector<int> { 0, 2, 4 } && polyGridHits (p, 1, 6) == std::vector<int> { 0, 3 },
+           "poly: 3:2 grid hits");
+    const auto lesson = polyLesson (p);
+    check (lesson.count.find ("not dif-fi-cult") != std::string::npos, "poly: 3:2 lesson has the spoken rhythm");
+    check (lesson.meet.find ("together once a cycle") != std::string::npos, "poly: 3:2 lesson says where they meet");
+
+    // 4:6 meet twice; 7:11 is too fine to count; an offset of half a step needs a finer grid.
+    polySetPulses (p, { 4, 6 });
+    checkEq ((int) polyLineUps (p).size(), 2, "poly: 4 and 6 meet twice");
+    polySetPulses (p, { 7, 11 });
+    checkEq (polyCountingGrid (p), 0, "poly: 7:11 has no countable grid");
+    polySetPulses (p, { 3, 2 });
+    p.layers[1].offset = 1.0;   // the 2 (one hit every 2 beats) comes 1 beat late
+    checkEq (polyCountingGrid (p), 12, "poly: half a step late = grid of 12");
+    check (polyLineUps (p).empty(), "poly: with that offset they never meet");
+    check (std::abs (polyHitPhase (p, 1, 1) - 0.75) < 1.0e-9, "poly: offset moves the hits");
+
+    // Mute and solo.
+    polySetPulses (p, { 3, 2, 5 });
+    p.layers[2].muted = true;
+    checkEq (polyName (p), std::string ("3:2"), "poly: a muted layer is not heard");
+    p.layers[1].solo = true;
+    check (! polyAudible (p, 0) && polyAudible (p, 1), "poly: solo");
+
+    // Speed up and Gaps.
+    p.bpm = 60.0; p.rampOn = true; p.rampTo = 80.0; p.rampStep = 5.0; p.rampEvery = 2;
+    check (polyBpmAt (p, 0) == 60.0 && polyBpmAt (p, 1) == 60.0 && polyBpmAt (p, 2) == 65.0 && polyBpmAt (p, 100) == 80.0,
+           "poly: speed up in steps up to the goal");
+    p.rampTo = 40.0;
+    check (polyBpmAt (p, 4) == 50.0 && polyBpmAt (p, 100) == 40.0, "poly: a lower goal slows down");
+    p.gap = 1;
+    check (polyCycleSounds (p, 1, 0) && ! polyCycleSounds (p, 1, 1) && polyCycleSounds (p, 0, 1), "poly: gaps (layer 1 keeps playing)");
+    p.gap = 2;
+    check (polyCycleSounds (p, 1, 1) && ! polyCycleSounds (p, 1, 2) && ! polyCycleSounds (p, 1, 3) && polyCycleSounds (p, 1, 4), "poly: 2 on, 2 off");
+
+    // Save and load.
+    p.layers[0].offset = 1.0 / 3.0;
+    polyToggleRest (p.layers[0], 1);
+    p.layers[0].sound = PolySound::Bell;
+    p.followTempo = true;
+    p.midiChannel = 11;
+    const auto back = polyFromText (polyToText (p));
+    check (back.numLayers == 3 && std::abs (back.layers[0].offset - 1.0 / 3.0) < 1.0e-9 && back.layers[0].hitRest[1] && ! back.layers[0].hitRest[0]
+           && back.layers[0].sound == PolySound::Bell && back.layers[2].muted && back.layers[1].solo && back.gap == 2
+           && back.rampOn && back.rampTo == 40.0 && back.bpm == 60.0 && back.followTempo && back.midiChannel == 11,
+           "poly: text round trip");
+    check (polyFromText ("").numLayers == 2, "poly: empty text = the default");
+
+    // Writing 3:2 (one 4/4 bar): the 3 as a tuplet (3 in 4 beats) on one string, the 2 as half notes on another.
+    Instrument guitar;
+    Polyrhythm w;
+    polySetPulses (w, { 3, 2 });
+    Phrase phrase;
+    phrase.lengthBeats = 4.0;
+    std::vector<int> skipped;
+    checkEq (writePolyrhythm (phrase, guitar, w, 0.0, 1, &skipped), 5, "poly write: 5 notes");
+    check (skipped.empty(), "poly write: nothing left out");
+    int threes = 0, twos = 0;
+    std::set<int> strings3, strings2;
+    for (const auto& n : phrase.notes)
+    {
+        if (n.tuplet == 3 && std::abs (n.tupletSpan - 4.0) < 1.0e-9 && n.tupletFrom == 0.0) { ++threes; strings3.insert (n.string); }
+        if (n.tuplet == 0 && std::abs (n.length - 2.0) < 1.0e-9) { ++twos; strings2.insert (n.string); }
+    }
+    check (threes == 3 && twos == 2 && strings3.size() == 1 && strings2.size() == 1 && strings3 != strings2,
+           "poly write: tuplet layer and plain layer on their own strings");
+    check (guitar.noteAt ({ *strings3.begin(), phrase.notes.front().fret }) % 12 == 0, "poly write: the 3 keeps its note (a C)");
+    check (phrase.notes.front().velocity > phrase.notes.back().velocity, "poly write: the first hit is accented");
+    TabExportInfo info;
+    check (musicXmlBarsAreFull (phraseToMusicXml (phrase, guitar, info), 1), "poly write: the sheet music bar is full");
+
+    // Rests stay rests; 7 layers on 6 strings leaves one out.
+    polyToggleRest (w.layers[0], 2);
+    Phrase rests;
+    checkEq (writePolyrhythm (rests, guitar, w, 0.0, 2, nullptr), 8, "poly write: a rest is not written (2 cycles)");
+    polySetPulses (w, { 2, 3, 4, 5, 6, 7, 8 });
+    Phrase many;
+    skipped.clear();
+    writePolyrhythm (many, guitar, w, 0.0, 1, &skipped);
+    checkEq ((int) skipped.size(), 1, "poly write: one layer more than strings is left out");
+
+    // Split steps: "1 (2,3) 4 (5,6,7,8)" = 4 steps, the 2nd in 2 and the 4th in 4, still one cycle.
+    PolyLayer l = polyDefaultLayer (0, 4);
+    check (polySetPattern (l, "1 (2,3) 4 (5,6,7,8)"), "poly pattern: read");
+    checkEq (l.patternText(), std::string ("1 (2 3) 4 (5 6 7 8)"), "poly pattern: written back numbered");
+    check (l.pulses == 4 && l.numHits == 8 && l.hasSplits(), "poly pattern: 4 steps, 8 hits");
+    const double expect[] { 0.0, 0.25, 0.375, 0.5, 0.75, 0.8125, 0.875, 0.9375 };
+    bool placed = true;
+    for (int k = 0; k < 8; ++k) placed = placed && std::abs (l.hitAt[(size_t) k] - expect[k]) < 1.0e-12;
+    check (placed && std::abs (l.hitLength[1] - 0.125) < 1.0e-12 && l.hitStep[7] == 3, "poly pattern: hit places and lengths");
+    PolyLayer nested = l;
+    check (polySetPattern (nested, "1 (2 (3 4)) 5 - x") && nested.pulses == 5 && nested.numHits == 7 && nested.hitRest[5],
+           "poly pattern: groups in groups, rests and x");
+    checkEq (nested.patternText(), std::string ("1 (2 (3 4)) 5 - 7"), "poly pattern: rests keep their number");
+    std::string why;
+    for (const char* bad : { "1 (2", "1 2)", "()", "", "(((((1 2)))))" })
+        check (! polySetPattern (nested, bad, &why) && ! why.empty() && nested.numHits == 7, std::string ("poly pattern: refused ") + bad);
+
+    // Steps, splitting by hand, brackets.
+    PolyLayer grown = l;
+    polySetSteps (grown, 6);
+    checkEq (grown.patternText(), std::string ("1 (2 3) 4 (5 6 7 8) 9 10"), "poly steps: more steps keep the splits");
+    polySetSteps (grown, 2);
+    checkEq (grown.patternText(), std::string ("1 (2 3)"), "poly steps: fewer steps");
+    PolyLayer hand = polyDefaultLayer (0, 3);
+    polySetParts (hand, 1, 3, false);
+    checkEq (hand.patternText(), std::string ("1 (2 3 4) 5"), "poly split: a plain step into 3");
+    checkEq (polyPartsOf (hand, 2), 3, "poly split: parts of the group");
+    polySetParts (hand, 2, 2, false);
+    checkEq (hand.patternText(), std::string ("1 (2 3) 4"), "poly split: the group gets fewer parts");
+    polySetParts (hand, 2, 2, true);
+    checkEq (hand.patternText(), std::string ("1 (2 (3 4)) 5"), "poly split: one part on its own (a group in a group)");
+    auto groups = polyGroups (hand);
+    check (groups.size() == 2 && groups[0].parts == 2 && groups[0].depth == 0 && groups[1].depth == 1
+           && std::abs (groups[1].at - 0.5) < 1.0e-12, "poly split: the brackets");
+    polySetParts (hand, 1, 1, false);
+    checkEq (hand.patternText(), std::string ("1 2 3"), "poly split: one hit again");
+
+    // The counting grid holds the splits; a split step of one beat is written as a tuplet in that beat.
+    Polyrhythm split;
+    split.numLayers = 1;
+    split.layers[0] = polyDefaultLayer (0, 4);
+    polySetPattern (split.layers[0], "1 (2 3 4) 5 6");
+    checkEq (polyCountingGrid (split), 12, "poly split: counting grid of 12");
+    Phrase tup;
+    checkEq (writePolyrhythm (tup, guitar, split, 0.0, 1, nullptr), 6, "poly split write: 6 notes");
+    int inTuplet = 0;
+    for (const auto& n : tup.notes)
+        if (n.tuplet == 3 && std::abs (n.tupletSpan - 1.0) < 1.0e-9 && std::abs (n.tupletFrom - 1.0) < 1.0e-9
+            && std::abs (n.length - 1.0 / 3.0) < 1.0e-9) ++inTuplet;
+    checkEq (inTuplet, 3, "poly split write: a triplet in beat 2");
+    tup.lengthBeats = 4.0;
+    TabExportInfo splitInfo;
+    check (musicXmlBarsAreFull (phraseToMusicXml (tup, guitar, splitInfo), 1), "poly split write: the sheet music bar is full");
+
+    // Saved with the project; older text (bits for rests) still loads.
+    const auto again = polyFromText (polyToText (split));
+    checkEq (again.layers[0].patternText(), std::string ("1 (2 3 4) 5 6"), "poly split: text round trip");
+    const auto old = polyFromText ("POLY 1\nL 4 0 0 72 0.8 0 0 2\n");
+    checkEq (old.layers[0].patternText(), std::string ("1 - 3 4"), "poly: older saved rests load");
+    check (old.layers[0].length == 0.0, "poly: older text has no own length");
+
+    // Own lengths (a polymeter): a hit every 5 sixteenths against one every 7, over the beat in a 4-beat cycle.
+    Polyrhythm meter;
+    for (const auto& preset : polyPresets())
+        if (preset.name == "5 vs 7 on 16ths (own lengths)") polyApplyPreset (meter, preset);
+    check (meter.numLayers == 3 && meter.layers[0].length == 1.25 && meter.layers[1].length == 1.75
+           && meter.layers[0].patternText() == "1 - - - -", "polymeter: the preset");
+    check (polyLayerBeats (meter, 2) == 4.0 && polyLayerBeats (meter, 0) == 1.25, "polymeter: each layer's loop");
+    check (std::abs (polyPeriod (meter) - 140.0) < 1.0e-9, "polymeter: everything starts together every 140 beats");
+    auto first = polyLineUps (meter, 0.0), second = polyLineUps (meter, 4.0);
+    check (first.size() == 1 && first[0].beat == 0.0 && first[0].layers.size() == 3, "polymeter: cycle 1 meets on the 1");
+    check (second.size() == 2 && std::abs (second[0].beat - 5.0) < 1.0e-9 && std::abs (second[1].beat - 7.0) < 1.0e-9,
+           "polymeter: in cycle 2 the 5 meets the beat on beat 2, the 7 on beat 4");
+    Phrase meterPhrase;
+    checkEq (writePolyrhythm (meterPhrase, guitar, meter, 0.0, 1, nullptr), 11, "polymeter write: 4 + 3 + 4 notes in one cycle");
+    const auto meterBack = polyFromText (polyToText (meter));
+    check (meterBack.layers[0].length == 1.25 && meterBack.layers[1].length == 1.75 && meterBack.layers[2].length == 0.0,
+           "polymeter: own lengths are saved");
+}
+
 static void testPickClock()
 {
     // Low E picked at 0.2 s, picked again (louder) at 0.8 s while it still rings.
@@ -3107,10 +3498,13 @@ static void testPickClock()
 
 int main()
 {
+    testPolyrhythm();
     testPickClock();
     testChordNames();
     testChordSymbols();
     testTabExport();
+    testPalmMute();
+    testMeterChanges();
     testNotation();
     testEarTraining();
     testChordTimeline();

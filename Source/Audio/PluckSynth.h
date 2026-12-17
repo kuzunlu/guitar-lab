@@ -30,6 +30,7 @@ namespace gl
             double baseFreq = 110.0;
             double bendSemis = 0.0;
             int    note = -1;
+            bool   held = false;   // note-on received, its note-off not yet
             float  decay = 0.996f;
             float  last = 0.0f;
             float  level = 0.0f;

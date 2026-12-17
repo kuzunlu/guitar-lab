@@ -100,6 +100,11 @@ namespace gl::notation
         int fifths = 0;                 // key signature in this bar: sharps (> 0) or flats (< 0)
         bool minor = false;
         bool keyChange = false;         // a new key starts here (not the first bar)
+        int beatsPerBar = 4, beatUnit = 4;   // this bar's time signature
+        int ticks = 4 * kBeat;          // its length
+        bool meterChange = false;       // a new time signature (or grouping) starts here (not the first bar)
+        std::vector<int> beatGroups;    // its groups when set by hand (7/8 = 3 2 2), else empty
+        bool pickup = false;            // bar 0 is a pickup: only the end of a bar (ticks = its length), numbered 0
     };
 
     // A mark over one or more notes.

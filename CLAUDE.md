@@ -1,7 +1,7 @@
 # Guitar Lab
 
 A VST3 audio effect plugin with MIDI output (plus a standalone app) for guitarists. Built with C++20 and JUCE.
-Five tabs share one 24-fret neck (6, 7 or 8 strings, any tuning), a piano view at the bottom, and a
+Six tabs share one 24-fret neck (6, 7 or 8 strings, any tuning), a piano view at the bottom, and a
 **chord analyser** at the right of the tab row (names the chord of whatever sounds: "Chord: Cmaj7/E").
 Tab order (= the `Tab` enum in `PluginEditor.h`, = the `addTab` order):
 
@@ -20,7 +20,7 @@ Tab order (= the `Tab` enum in `PluginEditor.h`, = the `addTab` order):
    **Record guitar** writes the tracked notes into the phrase as editable tab (`PhraseRecorder`), with an optional
    1-bar count-in. **Step input:** in Write mode, fretboard clicks AND real-guitar notes (`TrackerPanel::onTrackedNote`
    -> `PhrasePanel::guitarNote`, only while this tab is open and Record guitar is off) are written at the cursor;
-   a click always moves the cursor one Step (holding A / D makes it a hammer-on / pull-off, `writeNote`; Shift + click collects notes; Add chord writes them all at once, one Step
+   a click always moves the cursor one Step (holding A / D / S makes it a hammer-on / pull-off / tap, `writeNote`; Shift + click collects notes; Add chord writes them all at once, one Step
    long, and moves one Step; a note clicked in the tab view is replaced by the next note written (same spot and length),
    then **insert** is on (`insertMode`): each later note, chord or Enter rest first moves everything from the cursor on (all
    strings) right (`makeRoom`), until the cursor / selection is changed by hand, Undo or Write mode off; Backspace / Delete remove every note starting in the step before the cursor and move it back,
@@ -47,6 +47,13 @@ Tab order (= the `Tab` enum in `PluginEditor.h`, = the `addTab` order):
    moves in the phrase too; a real unison keeps both. While Write mode is on (tab open, not recording),
    `proc.stepInputMono` makes `rebuildTracker` swap Poly for Mono (one note at a time: no overtone ghosts);
    the editor timer sets it from `PhrasePanel::wantsOneAtATime` / `ReharmPanel::wantsOneAtATime` (and back).
+   **Tap rhythm** (`startTapRhythm` / `tapRhythm` / `endTapRhythm`, state in `PhrasePanel::tapping`): the selected notes
+   in time order are steps (notes starting together = one step); one count-in bar, then Play from the selection's start
+   plays `proc.playbackPhrase` (the rest of the phrase if Backing is on, else nothing, longer so it does not loop); each
+   tap (Tap keys box, default J, up to 2 keys, auto-repeat ignored via `held`; or a left click, `TabView::onTapClick`) =
+   the playhead (`playheadBeat` + time since `playheadMs`), snapped by the Snap box from the bar start, after the step
+   before; done when taps = steps (lengths kept, cut at the next step on the string; later notes move with the last step;
+   one Undo). Esc / the button / Play stopped / window closed = everything back, no Undo step.
    Writing past the end of the phrase adds a bar (up to 512) instead of going back to bar 1. Practice/edit tools: loop a section (drag in the ruler), metronome, zoom, multi-select
    (Ctrl + click, box drag), copy/cut/paste (at the cursor; with a selection made by hand, the selected notes go and the paste starts at the first of
    them; pasted notes win: notes on their strings are cut or removed, `pasteClipboard`), move/transpose with buttons or keys. Export: MIDI, text tab, PDF tab, sheet music PDF,
@@ -70,8 +77,12 @@ Tab order (= the `Tab` enum in `PluginEditor.h`, = the `addTab` order):
    `TabView::cursorString` (the row; a small box): a typed digit writes that fret there (`writeNote`, the cursor moves one Step; a quick
    second digit changes it to 10..24, `typedNote`), with or without Write mode. A control changed with notes selected
    (`applyControlsToSelected`) sets only that setting on EVERY selected note (found by comparing with the shown note).
-   Layout: the commands (play, record, undo, delete, cut/copy/paste, selection tools, zoom, export) sit in their own
-   strip at the top (`commandArea`, drawn in `paint`); the rows under it hold only writing settings. Keep it that way. The **Tonnetz** (switch, `PhrasePanel::updateTonnetz`) shows
+   Layout (owner's order): the tab view first (right under the fretboard; at least `kTabViewHeight`, it gets a tall
+   window's extra height), then the commands (play, record, undo, delete, cut/copy/paste, selection tools, zoom, export)
+   in their own strip (`commandArea`, drawn in `paint`; it flows the same way, `layoutCommands`, the status text takes
+   the rest of its row), then only writing settings: `layoutSettings` flows groups that
+   stay together (a label and its box) left to right and starts a new row when a group does not fit; nothing is
+   squeezed and `heightFor (width)` counts the rows. Add new settings as a group there. The **Tonnetz** (switch, `PhrasePanel::updateTonnetz`) shows
    the chords before the cursor, like Recommend; `heightFor` makes the page taller for it. A double-click on a chord card
    sends no second click (`ChordStrip::mouseDown`), so it never moves to the next shape.
 3. **Chord Shapes** – type or pick any chord symbol (`Cmaj7`, `F#m7b5`, `G7#9`, `D/F#`, `E7alt`) and see every
@@ -115,6 +126,35 @@ Tab order (= the `Tab` enum in `PluginEditor.h`, = the `addTab` order):
 5. **Trainer** – note-name, find-the-note, arpeggio and interval quizzes, focused on chosen strings
    and frets, weighted toward the player's weak spots, with a heat map. Ear training: interval, chord type, and
    "play it back" (answered with the real guitar through tracking, or a click).
+6. **Polyrhythm & Polymeter** (tab name) – layers of even steps over one shared cycle, or (**own length**,
+   `PolyLayer::length` beats, 0 = the cycle; Length box: Cycle / 3..15 sixteenths or eighths / 1..16 beats) looping on
+   their own (a polymeter: 5 vs 7 on 16ths). Time is in beats everywhere (`polyLayerBeats`, the audio clock, `polyPosition`);
+   `polyPeriod` = when all start together again (lcm in 1/48 beats); `polyLineUps (p, fromBeat)` = line-ups in that cycle;
+   the lanes show the cycle that is playing (`windowStart`), so own-length layers move from cycle to cycle (a tick marks
+   each loop start); own-length rings in the picture are dashed and turn on their own clock; writing fills the cycles
+   written with each layer's loops. Presets include polymeters (`polyApplyPreset`: lengths, patterns, sounds).
+   Polyrhythm details: (`Midi/Polyrhythm`: up to 16 layers, 1-64 steps each,
+   offset in beats (any amount; typed fractions like 1/3), sound, note, volume, mute / solo). **Split steps:** a layer's
+   steps are a pattern (`PolyLayer::pattern`, text like `1 (2 3) 4 (5 6 7 8)`: numbers / x = hits, - = rest, a bracket
+   group shares ONE step's time evenly, groups in groups up to 4 deep, 128 hits, 16 parts a group). Change it only with
+   `polySetPattern` / `polySetSteps` / `polySetParts` / `polyToggleRest`: they also fill the plain arrays the audio thread
+   uses (`numHits`, `hitAt`, `hitLength`, `hitStep`, `hitRest`). `pulses` = steps (the Steps box). In the lanes (an overview, no brackets: nesting made them unreadable): click a dot = rest; drag it up / down = its
+   group gets more / fewer parts (Shift = that part on its own). **Step editor** (`RhythmTreeView`, under the lanes, full
+   width, the selected layer): blocks over time, groups above their parts (one row per level); click a group = zoom in
+   (it fills the width, the path on top zooms out), hover + = split / one more part, - = remove the block (the others
+   share its time), click a hit = rest. It edits the tree (`polyStepsOf` / `polyStoreSteps`). The Pattern box shows the
+   selected layer's text. Drag a layer's number chip up / down = `moveLayer` (colours stay with the places). **Undo / Redo** (buttons, Ctrl + Z / Y): `proc.work.polyUndo` /
+   `polyRedo` hold `polyToText` states; `changed()` starts a new step after a 0.5 s pause or a `checkpoint()` (a click, preset,
+   pattern, layer added / removed), so a slider or split drag is one step. `PolygonView` = one ring per
+   layer (outside = layer 1), steps as polygon corners, split hits along the edges, a hand and a running dot per layer;
+   `LanesView` = one row per layer next to its `LayerRow` controls, a cell per step; gold = where layers meet
+   (`polyLineUps`). Learn box (`polyLesson`: what it is, where they meet, how to count on the `polyCountingGrid` (the
+   smallest grid holding every hit, up to 48) with a grid table, exercises slow to fast). Practice: Speed up
+   (`polyBpmAt`: +step every N cycles up to a goal), Gaps (`polyCycleSounds`: every layer but 1 silent in some cycles).
+   **Write to Play & Write** (`writePolyrhythm` via `PhrasePanel::writePolyrhythm`, one Undo): each heard layer on its own
+   string at its note (octaves moved to fit, frets 0-15), one note per hit, as long as the hit; tuplets (never nested):
+   plain layers when the steps are off the 64th grid and the cycle splits into groups of whole beats (1-8), split layers
+   per group directly in a step of whole beats; Gaps are not written.
 
 ## Build
 
@@ -145,7 +185,7 @@ Inno Setup 6.7.3 is installed for the owner's user only (`%LOCALAPPDATA%\Program
   (Ableton: MIDI track -> MIDI From = the guitar track, second box = Guitar Lab). Do not make it an instrument
   again: then Ableton only allows it on MIDI tracks and the guitar audio cannot reach it.
 - **Guitar -> MIDI is the first tab and opens by default.** The `Tab` enum in `PluginEditor.h` must match
-  the `addTab` order (Tracker, Play, Shapes, Reharm, Trainer). That tab also has the **Built-in sound** switch (same `synthOn` parameter as in
+  the `addTab` order (Tracker, Play, Shapes, Reharm, Trainer, Polyrhythm). That tab also has the **Built-in sound** switch (same `synthOn` parameter as in
   MIDI / Sound settings): on to practise with Guitar Lab's own sound, off when the MIDI plays another instrument.
 - `COMPANY_NAME` is `Kursat` (the vendor name DAWs show), the same as the owner's stream-bridge plugin.
 - Keep `PLUGIN_MANUFACTURER_CODE Kuzu` and `PLUGIN_CODE GtLb` unchanged: together they are the plugin's ID.
@@ -156,10 +196,10 @@ Inno Setup 6.7.3 is installed for the owner's user only (`%LOCALAPPDATA%\Program
 | Folder | What | Depends on JUCE? |
 |---|---|---|
 | `Source/Theory/` | Notes, instrument + tunings, chords + Roman numerals, reharm engine, voicing search (`findVoicings`, `findShapes` for any note set), trainer logic, `ChordFinder` (notes -> chord names, chord symbol -> notes), `ChordSuggest` (key guess, next-chord ideas, scales), `Tonnetz` (P/L/R moves, the grid) | **No** |
-| `Source/Midi/` | `Phrase` (the note/technique model), `MidiRenderer` (phrase -> MIDI events), `PhraseRecorder` (tracked MIDI -> phrase notes), `TabExport` (tab text for a note; text tab, PDF, MusicXML and GP3 files), `ChordTimeline` (phrase -> chord names over time), `Notation` (phrase -> standard notation), `SheetMusic` (the sheet music PDF), `MusicGlyphs` (clef, notes, rests... as PDF paths), `PdfWriter` | **No** |
+| `Source/Midi/` | `Phrase` (the note/technique model), `MidiRenderer` (phrase -> MIDI events), `PhraseRecorder` (tracked MIDI -> phrase notes), `TabExport` (tab text for a note; text tab, PDF, MusicXML and GP3 files), `ChordTimeline` (phrase -> chord names over time), `Notation` (phrase -> standard notation), `SheetMusic` (the sheet music PDF), `MusicGlyphs` (clef, notes, rests... as PDF paths), `PdfWriter`, `Polyrhythm` (the Polyrhythm tab's layers, line-ups, counting grid, lessons, writing into a phrase) | **No** |
 | `Source/Tracking/` | `PitchDetector` (YIN on a downsampled copy), `Spectrum` (FFT, tone colour, chroma), `Calibration` + `CalibrationSession` (wizard logic), `GuitarTracker` (audio -> notes/bends/velocity/chords; runs `PolyTracker` in poly mode) | **No** |
-| `Source/Audio/` | `PluckSynth`: small built-in plucked-string sound (one voice per MIDI channel) | Yes |
-| `Source/UI/` | Fretboard, piano, top bar, the five tab panels (`ShapesPanel` = Chord Shapes), `IntonationView`, theme + tooltip look, `Tooltip.h` (tooltips wait 1 s), `UiMemory.h` (panel state that survives closing the window). The top bar's **Manual** button opens `Manual/index.html` next to the app, else the latest GitHub release | Yes |
+| `Source/Audio/` | `PluckSynth`: small built-in plucked-string sound (one voice per MIDI channel); `PercussionVoices`: the Polyrhythm tab's hits (sine + noise, no samples) | Yes |
+| `Source/UI/` | Fretboard, piano, top bar, the six tab panels (`ShapesPanel` = Chord Shapes, `PolyrhythmPanel`), `IntonationView`, theme + tooltip look, `Tooltip.h` (tooltips wait 1 s), `UiMemory.h` (panel state that survives closing the window). The top bar's **Manual** button opens `Manual/index.html` next to the app, else the latest GitHub release | Yes |
 | `Source/PluginProcessor.*` | Parameters, state save/load, playback in sync with the host, live notes | Yes |
 | `Source/PluginEditor.*` | Lays out the window and routes fretboard/piano clicks to the open tab | Yes |
 | `Tests/CoreTests.cpp` | Plain asserts for `Theory/`, `Midi/` and `Tracking/` (no framework) | No |
@@ -178,6 +218,14 @@ Keep `Theory/`, `Midi/` and `Tracking/` free of JUCE, so they stay testable and 
   Tuning boxes in the top bar are shown low-to-high, so they map `box i -> string (count - 1 - i)`.
 - **One MIDI channel per string.** Highest string = `firstChannel` (default 2), next string = next channel.
   With MPE on, channel 1 is the master channel. Never put two strings on one channel: pitch bend is per channel.
+- **Palm mute is a switch, not a technique** (`NoteEvent::palmMute`, like `letRing`), so it goes with any technique (a
+  palm-muted hammer-on). `Technique::PalmMute` stays only for old phrases (loads as Normal + palmMute) and as the palm
+  mute keyswitch's index (it wins over the technique's keyswitch). Tab view, text tab and PDF tab show palm mute and let
+  ring as sections above the strings (`markSections`: marked notes within a beat, an unmarked note in between ends it;
+  `Notation`'s P.M. / let ring spans use the same rule); `noteTabText` never writes them. A palm-muted note still rings
+  into a legato note written right after it (`MidiRenderer`).
+- **Built-in sound (`PluckSynth`)**: a note-on glides (no new pluck) only while the voice's note is still HELD (no note-off
+  yet) and ringing, and its velocity is 90 or less; after a note-off it is always a new pluck (palm mutes, soft picks).
 - **Strummed chords** (`Phrase::addChord`) are written with every note on the chord's spot; the strum is `NoteEvent::strumDelay`,
   added only by `renderPhrase` (the note sounds that much later and ends at the same place). Older phrases (notes written
   apart) are put back on one spot when loaded.
@@ -392,17 +440,45 @@ Keep `Theory/`, `Midi/` and `Tracking/` free of JUCE, so they stay testable and 
   Tuplet (N, "in x beats") makes each written note one tuplet note (`markTuplet`: joins the group of the same kind that
   holds the place, else starts one); copy / paste / move carry `tupletFrom` along. There are no triplet Steps:
   triplets are Tuplet 3.
-- **Time signature (`Phrase::beatsPerBar` / `beatUnit`, Time box):** positions stay in quarter notes; a bar is
-  `Phrase::barBeats()` quarter notes (7/8 = 3.5). Use it, never 4, for bars: tab view, Length, Step "1 bar", chord
-  lengths, loop, count-in, recorder (`Settings::barBeats`), chord timeline (2-beat windows inside each bar), all exports.
-  The processor keeps `barBeats` / `clickBeats` atomics (set in `phraseChanged`) for the metronome: 6/8 clicks dotted
-  quarters, 7/8 8ths. Saved in the phrase text (`M`, `K` lines, pick at the end of `N`; old phrases still load).
+- **Time signatures per part (`Phrase::beatsPerBar` / `beatUnit` = bar 1, `Phrase::meters` = changes from a bar on,
+  Time box at the cursor's bar):** positions stay in quarter notes and bars can have different lengths (7/8 = 3.5).
+  Never use a fixed bar: `barStart (bar)`, `barAt (beat)`, `barBeats (bar)`, `meterAt (bar)`, `barCount()` (the panel's
+  `barStartAt` / `barLengthAt` / `growToHold` / `addBar` / `growInPowersOfTwo` helpers). Used by the tab view (grid
+  counted from each bar start, "7/8" in the ruler), Length, Step "1 bar", chord lengths, loop, count-in, recorder
+  (`Settings::barStartOf`), chord timeline (2-beat windows inside each bar), all exports (sheet music / MusicXML: `Bar::
+  beatsPerBar / beatUnit / ticks / meterChange`; GP3 measure headers; text / PDF tab "5 (7/8)"). `setMeterFrom` (Time box):
+  the part's notes keep their time (it gets more bars when they no longer fit), later parts move along and keep their
+  bars (with their meter and key changes); a change equal to the meter before it is dropped. Metronome: `phraseChanged`
+  fills `meterParts` under `meterLock`, the audio thread copies them with a try-lock (`addPhraseClicks`; past the phrase
+  end they repeat like playback); count-in uses `barBeats` / `clickBeats` of the start bar (`startCountIn`). 6/8 clicks
+  dotted quarters, 7/8 8ths. Saved in the phrase text (`M` = bar 1, `T bar beats unit` = changes, `K` lines, pick at the
+  end of `N`; old phrases still load, older versions ignore `T`).
+  Meters: x/4 (1..9), x/2, x/8 (2..15), x/16; **groups** (`MeterChange::groups`, `Phrase::beatGroups` for bar 1; empty =
+  usual, `beatGroups()` = in force; Groups box) set `Notation`'s Meter beats, the metronome clicks (`meterPartOf`: click
+  patterns, accent on the first) and MusicXML `<beats>3+2+2</beats>`; written after the units on `M` / `T` lines.
+  **Pickup** (`Phrase::pickupBeats`, `P` line, Pickup box, `setPickup` moves every note): bar 0 is only its end;
+  `barStart` / `barAt` / `barBeats` know it; shown as "Pickup" / numbered 0 (`barNumber`); `Notation` builds bar 0 from
+  where the full bar would start, then shifts it (`Bar::pickup`); MusicXML measure 0 implicit; GP3 a short bar; the
+  metronome's first part starts before 0.
+  **Tempo per section** (`Phrase::tempos`, `B bar bpm` lines, `bpmAt` / `setTempoFrom`; bar 1 = the internalBpm parameter):
+  the tempo box / Tap set it at the cursor's bar; the processor copies `tempoParts` with the meters and its own Play uses
+  `tempoAt` per audio block (the DAW's tempo when it plays with Sync on); the count-in uses the start bar's tempo; the
+  renderer uses each note's tempo for vibrato Hz; ruler "Tempo 140" (orange); MIDI file, MusicXML and sheet music get the
+  changes (GP3 does not).
 - **Practice tools in the processor:** `setInternalPlaying (play, fromBeat)` starts Play there (Play & Write's "From cursor" switch:
   the cursor, else 0); Play & Write's tempo box (`tempoBox`, digits only) and **Tap** button / key T (`tapTempo`) sets `internalBpm` to the rounded average of the last
   taps (whole BPM, 40..300; a 2 s pause starts again); `loopStart` / `loopEnd` (beats, atomics) loop Guitar Lab's own Play;
   `startCountIn()` plays one bar of clicks, then starts Play at the given bar and (for Record guitar) sets
   `recordingGuitar` in the same block, so the recording uses the transport clock. The metronome is the
   `metronome` parameter; clicks are mixed into the audio output only (never MIDI).
+- **Polyrhythm playback** runs on the audio thread with its own clock in cycles (`renderPolyrhythm`, every hit on its exact
+  sample): each hit is a MIDI note (the layer's note) on `Polyrhythm::midiChannel` (default 10, 0 = off; note-off half a
+  step later, `polyOffs`; the strings' channels are never used by default), and with the Built-in sound (`synthOn`) on, a
+  `PercussionVoices` hit in the audio. Follow tempo (`followTempo`): Play & Write's / the DAW's tempo, and while either
+  transport plays, cycles = its beat position / cycle length. The UI edits `proc.polyrhythm` (plain fixed-size data, saved as `polyrhythm` text
+  in the project) and calls `proc.polyChanged()`; the audio thread copies it with a try-lock. The panel reads
+  `polyPosition` / `polyPositionMs` / `polyCyclesPerMs` and moves on smoothly between blocks (`VBlankAttachment`).
+  Play stops when the tab is hidden or the window is closed (like the Reharm Lab's Play).
 - Ear quizzes (`QuizMode::Ear*`) hide every dot until answered. "Play it back" is answered by
   `TrainerPanel::heard()` (the editor passes the sounding notes each tick while the Trainer tab is open);
   `ignoreUntil` skips the question's own notes.

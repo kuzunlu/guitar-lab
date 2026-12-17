@@ -14,7 +14,7 @@ namespace gl
         HammerOn,        // legato: no new pick attack, softer
         PullOff,         // legato: no new pick attack, softer
         Tap,             // legato, but strong
-        PalmMute,        // short and a bit softer
+        PalmMute,        // old phrases only: loads as Normal + NoteEvent::palmMute (the number also keeps its keyswitch)
         DeadNote,        // muted "chk" sound: very short, quiet
         NaturalHarmonic, // pitch comes from the harmonic node (12th = +12, 7th = +19, 5th = +24 ...)
         PinchHarmonic,   // fretted note + 19 semitones (octave + fifth)
@@ -82,6 +82,7 @@ namespace gl
         int    tremolo = 0;            // tremolo picking: picks per beat (4 = 16ths, 6 = 16th triplets, 8 = 32nds); 0 = off
 
         bool   letRing = false;        // ring until the next note on the same string
+        bool   palmMute = false;       // short and a bit softer; goes with any technique (a palm-muted hammer-on)
 
         int    group = -1;             // notes of the same chord share a group number
         double strumDelay = 0.0;       // a strummed chord's note is written with the chord but sounds this many beats later
@@ -98,16 +99,56 @@ namespace gl
         bool automatic = true;
     };
 
+    // A time signature from a bar on, until the next change (bar 0 = Phrase::beatsPerBar / beatUnit).
+    struct MeterChange
+    {
+        int bar = 0;
+        int beatsPerBar = 4;
+        int beatUnit = 4;                 // 2, 4, 8 or 16
+        std::vector<int> groups;          // how the bar is grouped, in beat units (7/8: 3 2 2); empty = the usual
+        double barBeats() const { return beatsPerBar * 4.0 / beatUnit; }   // quarter notes per bar
+        // The groups in force: as set, or the usual (x/8, x/16: threes when it divides by 3, else twos ending with a
+        // three, 7/8 = 2 2 3; x/4, x/2: every beat).
+        std::vector<int> beatGroups() const;
+        bool sameAs (const MeterChange& o) const { return beatsPerBar == o.beatsPerBar && beatUnit == o.beatUnit && groups == o.groups; }
+        std::string name() const;         // "7/8", "7/8 (3+2+2)"
+    };
+
     struct Phrase
     {
         std::vector<NoteEvent> notes;
         double lengthBeats = 16.0;     // loop length in quarter notes (4 bars of 4/4)
         int    nextGroup = 0;
 
-        // Time signature: beatsPerBar / beatUnit (4/4, 3/4, 6/8, 7/8 ...). Positions stay in quarter notes.
+        // Time signature of the first bar: beatsPerBar / beatUnit (4/4, 3/4, 6/8, 7/8 ...); later parts can have their
+        // own (meters). Positions stay in quarter notes, so bars can have different lengths: use these, never a fixed bar.
         int    beatsPerBar = 4;
         int    beatUnit = 4;
-        double barBeats() const { return beatsPerBar * 4.0 / beatUnit; }   // quarter notes per bar
+        std::vector<int> beatGroups;       // bar 1's grouping (see MeterChange::groups)
+        std::vector<MeterChange> meters;   // changes from a later bar on (bar >= 1), sorted by bar
+        // A pickup (upbeat): bar index 0 is only its last pickupBeats quarter notes (0 = no pickup, a full bar). It is
+        // numbered 0 where bars are shown; the first full bar is "bar 1" (barNumber).
+        double pickupBeats = 0.0;
+        MeterChange meterAt (int bar) const;                    // the time signature of a bar
+        double barBeats (int bar) const;                        // quarter notes in that bar (a pickup: pickupBeats)
+        int    barNumber (int bar) const { return pickupBeats > 0.0 ? bar : bar + 1; }   // as shown: a pickup is bar 0
+        // A pickup of this many quarter notes (0 = none). Every note moves along by how much bar 0 got shorter or longer,
+        // so the music stays in its bars; false (and nothing changes) when notes would have to start before 0.
+        bool   setPickup (double beats);
+        double barStart (int bar) const;                        // where a bar starts, in beats
+        int    barAt (double beat) const;                       // the bar a beat is in
+        int    barCount() const;                                // bars in the phrase (lengthBeats, rounded up)
+        // A new time signature from a bar on, until the next change. The notes of that part keep their place in time
+        // (it gets more bars when they no longer fit); the parts after it move along, so they keep their bars.
+        void   setMeterFrom (int bar, int beatsPerBar, int beatUnit, std::vector<int> groups = {});
+
+        // Tempos from a bar on, until the next change (bar >= 1, sorted). Bar 1's tempo is the Tempo setting, not stored here.
+        struct TempoChange { int bar = 1; double bpm = 120.0; };
+        std::vector<TempoChange> tempos;
+        double bpmAt (int bar, double firstBpm) const;            // the tempo of a bar (firstBpm before the first change)
+        // A tempo from a bar on (bar 0: only tidies up; the caller sets the Tempo setting to bpm). A change to the tempo
+        // already in force is no change.
+        void   setTempoFrom (int bar, double bpm, double firstBpm);
 
         std::vector<KeyChange> keys;   // sorted by bar; none = the key is guessed for the whole phrase
 

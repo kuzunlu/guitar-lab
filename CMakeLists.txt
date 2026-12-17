@@ -62,6 +62,7 @@ add_library(GuitarLabCore STATIC
     Source/Midi/Notation.cpp
     Source/Midi/MusicGlyphs.cpp
     Source/Midi/SheetMusic.cpp
+    Source/Midi/Polyrhythm.cpp
     Source/Tracking/PitchDetector.cpp
     Source/Tracking/Spectrum.cpp
     Source/Tracking/Calibration.cpp
@@ -94,6 +95,7 @@ target_sources(GuitarLab PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
     Source/Audio/PluckSynth.cpp
+    Source/Audio/PercussionVoices.cpp
     Source/UI/FretboardComponent.cpp
     Source/UI/PianoComponent.cpp
     Source/UI/InstrumentBar.cpp
@@ -105,6 +107,7 @@ target_sources(GuitarLab PRIVATE
     Source/UI/IntonationView.cpp
     Source/UI/LighthouseTuner.cpp
     Source/UI/TonnetzView.cpp
+    Source/UI/PolyrhythmPanel.cpp
 )
 
 target_compile_definitions(GuitarLab PUBLIC

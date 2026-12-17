@@ -17,6 +17,7 @@ namespace gl
         {
             std::fill (v.line.begin(), v.line.end(), 0.0f);
             v.note = -1;
+            v.held = false;
             v.level = 0.0f;
             v.bendSemis = 0.0;
         }
@@ -31,7 +32,10 @@ namespace gl
 
         if (m.isNoteOn())
         {
-            const bool legato = v.note >= 0 && v.level > 0.01f; // a note still ringing: glide, no new pluck
+            // A note still held and ringing: glide, no new pluck. After its note-off it is a new pick
+            // (a palm mute right after a note is soft, but picked).
+            const bool legato = v.held && v.note >= 0 && v.level > 0.01f;
+            v.held = true;
             v.note = m.getNoteNumber();
             v.baseFreq = juce::MidiMessage::getMidiNoteInHertz (v.note);
             // Loss per trip round the string loop, so a held note fades by 60 dB in about 20 s at any pitch
@@ -57,7 +61,10 @@ namespace gl
         else if (m.isNoteOff())
         {
             if (m.getNoteNumber() == v.note)
+            {
                 v.decay = 0.90f; // fingers damp the string
+                v.held = false;
+            }
         }
         else if (m.isPitchWheel())
         {
@@ -71,7 +78,7 @@ namespace gl
             if (num == 6 && v.rpnMsb == 0 && v.rpnLsb == 0)
                 v.bendRange = juce::jmax (1, val); // pitch bend sensitivity
             if (num == 123 || num == 120)
-                for (auto& each : voices) each.decay = 0.90f;
+                for (auto& each : voices) { each.decay = 0.90f; each.held = false; }
         }
     }
 
