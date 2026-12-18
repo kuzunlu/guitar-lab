@@ -4138,9 +4138,22 @@ namespace gl
         return now;
     }
 
+    double CurveStrip::playBeat() const
+    {
+        const double played = owner.proc.playheadBeat.load();
+        if (played < 0.0) return -1.0;
+        // The playhead of the last audio block plus the time since then (at most 0.2 s), at the tempo there.
+        const double bpm = owner.proc.phrase.bpmAt (owner.proc.phrase.barAt (played), owner.proc.currentBpm());
+        const double ms = juce::jlimit (0.0, 200.0, juce::Time::getMillisecondCounterHiRes() - owner.proc.playheadMs.load());
+        return played + ms / 60000.0 * bpm;
+    }
+
     void CurveStrip::update()
     {
-        if (signature() != shown) repaint();
+        // While playing, the playhead moves through the strip (and is cleared once when Play stops).
+        const bool playing = owner.proc.playheadBeat.load() >= 0.0;
+        if (signature() != shown || playing || wasPlaying) repaint();
+        wasPlaying = playing;
     }
 
     void CurveStrip::paint (juce::Graphics& g)
@@ -4223,6 +4236,16 @@ namespace gl
         }
         g.setColour (theme::accent);
         g.strokePath (path, juce::PathStrokeType (2.2f));
+
+        // The playhead while Play passes through the note: a line, and a dot on the curve at the pitch sounding now.
+        if (const double play = playBeat(); play >= n->start && play < n->start + n->length)
+        {
+            const double pos = (play - n->start) / n->length;
+            const float x = xOf (pos);
+            g.setColour (theme::sounding);
+            g.fillRect (x - 1.0f, r.getY(), 2.0f, r.getHeight());
+            g.fillEllipse (juce::Rectangle<float> (9.0f, 9.0f).withCentre ({ x, yOf (bendSlideAt (*n, pos, n->length), rg) }));
+        }
 
         // Bend points.
         for (int k = 0; k < (int) n->bend.size(); ++k)

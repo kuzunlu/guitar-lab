@@ -373,6 +373,15 @@ namespace
                     pump (40);
                     writePng (strip->createComponentSnapshot (strip->getLocalBounds()), which == 0 ? "curve-bend.jpg" : "curve-slide.jpg");
                 }
+                // While playing: the playhead passes through the selected note (here 0.6 beats into the bend).
+                view->selected = 0;
+                view->selection = { 0 };
+                proc.playheadBeat = 0.6;
+                proc.playheadMs = juce::Time::getMillisecondCounterHiRes() + 1.0e6;   // no time added since the block
+                pump (40);
+                writePng (strip->createComponentSnapshot (strip->getLocalBounds()), "curve-playing.jpg");
+                proc.playheadBeat = -1.0;
+                pump (20);
                 view->selected = -1;
                 view->selection.clear();
             }

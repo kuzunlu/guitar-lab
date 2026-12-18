@@ -35,6 +35,7 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    right-click = remove / `BendPoint::shape` (into that point, `curveAt`: 0 smooth, 1 straight, 2 slow start, 3 fast
    start); slides: drag start / end (`slideStart`, `slideEnd`, slide in = `slideInLength`), `slideShape`. `slideSpan`
    is the one place that knows a slide's usual start and end (renderer and strip). Saved at the end of the N line.
+   While playing, the strip repaints each timer tick and draws the playhead (`playBeat`: `playheadBeat` + time since the block, at most 0.2 s) and a dot on the curve.
    Write mode off: Slide edits the slide into the selected note, Bend removes its bend. A press + drag on the neck in Write mode
    (`dragWrite`, `FretboardComponent::setDragHint` shows the dot and "bend full" / "slide to 12") writes on release: every
    turn of the drag is one move, one Step each, picked once (`Turns`, 0.6 back = a turn; `dragSlides` = the kind it made;

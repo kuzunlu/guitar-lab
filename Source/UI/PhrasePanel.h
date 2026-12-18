@@ -133,6 +133,8 @@ namespace gl
         Range dragRange;            // kept while dragging (the strip does not rescale under the mouse)
         juce::String shown;         // what was drawn last (update repaints when it changes)
         juce::String signature() const;   // the selected note's place and curve, as text
+        double playBeat() const;          // where Play is now (smooth, between audio blocks); -1 = stopped
+        bool wasPlaying = false;
     };
 
     class PhrasePanel : public juce::Component
