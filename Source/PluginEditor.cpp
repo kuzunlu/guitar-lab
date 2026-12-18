@@ -140,6 +140,15 @@ GuitarLabEditor::GuitarLabEditor (GuitarLabProcessor& p)
         phrasePanel.writePolyrhythm (proc.polyrhythm, cycles);
         tabs.setCurrentTabIndex (PlayTab);
     };
+    polyPanel.onRetime            = [this] (int cycles)
+    {
+        phrasePanel.retimeSelection (proc.polyrhythm, cycles);
+        tabs.setCurrentTabIndex (PlayTab);
+    };
+    polyPanel.selectedNotes       = [this] { return phrasePanel.selectedNotes(); };
+    setWantsKeyboardFocus (true);   // a click on empty space keeps Ctrl + Z / Ctrl + Y working
+    phrasePanel.onUndo = polyPanel.onUndo = reharmPanel.onUndo = [this] { undoStep(); };
+    phrasePanel.onRedo = polyPanel.onRedo = [this] { redoStep(); };
     reharmPanel.onWriteToPhrase   = [this] (const std::vector<std::pair<gl::Voicing, double>>& chords, bool replace)
     {
         phrasePanel.writeChords (chords, replace);
@@ -305,6 +314,54 @@ void GuitarLabEditor::updateDisplay()
     piano.setNoteMarks (pianoMarks);
     piano.setPreferFlats (instrumentBar.preferFlats());
     shapesPanel.setPreferFlats (instrumentBar.preferFlats());
+}
+
+void GuitarLabEditor::undoStep()
+{
+    auto& w = proc.work;
+    if (w.undoSteps.empty()) return;
+    const auto step = w.undoSteps.back();
+    w.undoSteps.pop_back();
+    w.redoSteps.push_back (proc.currentStep (step.tab));
+    applyStep (step);
+}
+
+void GuitarLabEditor::redoStep()
+{
+    auto& w = proc.work;
+    if (w.redoSteps.empty()) return;
+    const auto step = w.redoSteps.back();
+    w.redoSteps.pop_back();
+    w.undoSteps.push_back (proc.currentStep (step.tab));
+    applyStep (step);
+}
+
+void GuitarLabEditor::applyStep (const GuitarLabProcessor::PanelWork::AppStep& step)
+{
+    // Only what differs is put back (each tab refreshes itself); then the tab the change was made on opens.
+    if (gl::phraseToText (proc.phrase) != step.phrase)
+        phrasePanel.restorePhrase (step.phrase);
+    if (gl::polyToText (proc.polyrhythm) != step.poly)
+        polyPanel.restoreState (step.poly);
+    const auto now = proc.currentStep (step.tab);
+    if (now.reharm.input != step.reharm.input || now.reharm.keyTonic != step.reharm.keyTonic || now.reharm.keyMinor != step.reharm.keyMinor
+        || now.reharm.voicings != step.reharm.voicings || now.reharm.result.size() != step.reharm.result.size()
+        || ! std::equal (now.reharm.result.begin(), now.reharm.result.end(), step.reharm.result.begin(),
+                         [] (const gl::TimedChord& x, const gl::TimedChord& y) { return x.chord == y.chord && x.beats == y.beats && x.substituted == y.substituted; }))
+        reharmPanel.restore (step.reharm);
+    if (step.tab >= 0 && step.tab < tabs.getNumTabs() && step.tab != currentTab())
+        tabs.setCurrentTabIndex (step.tab);
+    updateDisplay();
+}
+
+bool GuitarLabEditor::keyPressed (const juce::KeyPress& k)
+{
+    const auto mods = k.getModifiers();
+    if (! mods.isCommandDown()) return false;
+    const int key = juce::CharacterFunctions::toLowerCase ((juce::juce_wchar) k.getKeyCode());
+    if (key == 'z' && ! mods.isShiftDown()) { undoStep(); return true; }
+    if (key == 'y' || (key == 'z' && mods.isShiftDown())) { redoStep(); return true; }
+    return false;
 }
 
 void GuitarLabEditor::timerCallback()

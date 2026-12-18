@@ -24,6 +24,7 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    bool keyPressed (const juce::KeyPress&) override;   // Ctrl + Z / Ctrl + Y (Ctrl + Shift + Z) on every tab
 
 private:
     enum Tab { TrackerTab = 0, PlayTab = 1, ShapesTab = 2, ReharmTab = 3, TrainerTab = 4, PolyTab = 5 };
@@ -43,6 +44,10 @@ private:
     void updateChordName (const std::set<gl::MidiNote>& sounding);
     int  currentTab() const { return tabs.getCurrentTabIndex(); }
     void layoutPage();             // sizes the page; it scrolls when the open tab needs more height than the window
+    // The app's Undo / Redo: the phrase, polyrhythm and Reharm Lab as they were, and the tab the change was made on.
+    void undoStep();
+    void redoStep();
+    void applyStep (const GuitarLabProcessor::PanelWork::AppStep& step);
     int  panelHeight (int width);  // height the open tab's panel needs
 
     GuitarLabProcessor& proc;

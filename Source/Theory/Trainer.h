@@ -45,7 +45,12 @@ namespace gl
         int  minFret = 0;
         int  maxFret = kNumFrets;
         bool naturalsOnly = false; // only C D E F G A B
+        // Ear: chord type: the ways a chord may be played (one is picked per question; none = top to bottom)
+        bool chordTogether = false, chordTopDown = true, chordBottomUp = false;
     };
+
+    enum class ChordStrum { Together, TopDown, BottomUp }; // TopDown = the highest note first
+    std::string earChordPrompt (ChordStrum strum);         // "Listen: what kind of chord is it? (all notes at once)"...
 
     struct Question
     {
@@ -55,6 +60,7 @@ namespace gl
         Chord chord;                 // for arpeggio questions
         int interval = 0;            // for interval questions (0..11; ear: 1..12, 12 = octave)
         bool playTogether = true;    // ear: strum the shown spots together (chord) or one after another (interval)
+        ChordStrum strum = ChordStrum::TopDown; // ear chord: how the chord is played (shown is always highest note first)
         std::string prompt;
     };
 

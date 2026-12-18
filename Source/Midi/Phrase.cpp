@@ -208,7 +208,10 @@ namespace gl
             out << ' ' << n.pick << ' ' << n.slideInLength << ' ' << (int) n.slidePicked
                 << ' ' << n.tuplet << ' ' << n.tupletSpan << ' ' << n.tupletFrom
                 << ' ' << n.vibratoShape << ' ' << n.vibratoPerBeat << ' ' << n.tremolo << ' ' << n.strumDelay
-                << ' ' << (int) n.palmMute << '\n';   // added later: older phrases end before them
+                << ' ' << (int) n.palmMute << ' ' << n.slideEnd << ' ' << n.slideShape;   // added later: older phrases end before them
+            for (const auto& b : n.bend)
+                out << ' ' << b.shape;
+            out << '\n';
         }
         return out.str();
     }
@@ -227,6 +230,18 @@ namespace gl
             int x = 0, sum = 0;
             while (ls >> x && x >= 1 && x <= 16) { g.push_back (x); sum += x; }
             return sum == beats ? g : std::vector<int> {};
+        }
+    }
+
+    double curveAt (int shape, double t)
+    {
+        t = std::clamp (t, 0.0, 1.0);
+        switch (shape)
+        {
+            case 1:  return t;
+            case 2:  return t * t;
+            case 3:  return 1.0 - (1.0 - t) * (1.0 - t);
+            default: return t * t * (3.0 - 2.0 * t);
         }
     }
 
@@ -335,6 +350,10 @@ namespace gl
                 if (double delay = 0.0; ls >> delay) n.strumDelay = std::clamp (delay, 0.0, 1.0);
                 else strummedApart.push_back (p.notes.size());
                 if (int pm = 0; ls >> pm) n.palmMute = n.palmMute || pm != 0;
+                if (double end = 0.0; ls >> end) n.slideEnd = std::clamp (end, 0.0, 1.0);
+                if (int shape = 1; ls >> shape) n.slideShape = std::clamp (shape, 0, 3);
+                for (auto& b : n.bend)
+                    if (int shape = 0; ls >> shape) b.shape = std::clamp (shape, 0, 3);
                 p.notes.push_back (n);
             }
         }

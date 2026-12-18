@@ -44,7 +44,9 @@ namespace gl
 
             if (! legato || m.getVelocity() > 90)
             {
-                // Fill the delay line with a burst of noise. Softer = darker.
+                // Fill the delay line with a burst of noise. Softer = darker. The same noise for the same note on the
+                // same string, so a note (and a chord) sounds the same every time it is played.
+                std::minstd_rand rng ((unsigned) (v.note * 16 + ch));
                 std::uniform_real_distribution<float> noise (-1.0f, 1.0f);
                 const float vel = m.getFloatVelocity();
                 const float smooth = 1.0f - (0.25f + 0.7f * brightness * vel);
@@ -55,6 +57,8 @@ namespace gl
                     prev = prev * smooth + x * (1.0f - smooth);
                     s = prev;
                 }
+                v.writePos = 0;   // the string reads the same part of the noise each time (not where the last note left off)
+                v.last = 0.0f;
             }
             v.level = 1.0f;
         }

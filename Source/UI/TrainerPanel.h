@@ -39,6 +39,11 @@ namespace gl
         QuizMode mode() const { return (QuizMode) (modeBox.getSelectedId() - 1); }
         void applyFocus();
         void nextQuestion();
+        void previousQuestion();
+        void saveShown();             // the question shown (with its answer) back into the history
+        void showPast (int index);    // a question from the history
+        void showPrompt();            // the question's text, "(2 back)" when it is an earlier one
+        void fitStrumToTicks();       // Ear: chord type: the open question follows the ticked ways
         void answerName (PitchClass pc);
         void answerInterval (int semitones);
         void answerChord (int index);
@@ -52,12 +57,15 @@ namespace gl
 
         GuitarLabProcessor& proc;
 
-        juce::Label modeLabel, stringsLabel, fretsLabel, promptLabel, feedbackLabel, scoreLabel;
+        juce::Label modeLabel, stringsLabel, fretsLabel, promptLabel, feedbackLabel, scoreLabel, strumLabel;
         juce::ComboBox modeBox;
         juce::OwnedArray<juce::ToggleButton> stringToggles;
         juce::Slider minFret, maxFret;
         juce::ToggleButton naturalsToggle { "Natural notes only" }, adaptiveToggle { "Drill my weak spots" },
                            heatToggle { "Show heat map" };
+        // Ear: chord type only: how the chord may be played
+        juce::ToggleButton togetherToggle { "All at once" }, topDownToggle { "Top to bottom" }, bottomUpToggle { "Bottom to top" };
+        juce::TextButton backButton { "Back" };
         juce::TextButton nextButton { "Start" }, checkButton { "Check" }, resetButton { "Reset stats" }, replayButton { "Play again" };
         juce::OwnedArray<juce::TextButton> answerButtons; // 12 notes or 12 intervals
 
@@ -67,9 +75,10 @@ namespace gl
         std::vector<FretPos>& missed = proc.work.missed;
         std::vector<FretPos>& wrong = proc.work.wrong;
         bool& answered = proc.work.answered;
+        std::vector<GuitarLabProcessor::PanelWork::PastQuestion>& history = proc.work.trainerHistory;
+        int& historyAt = proc.work.trainerAt;
         double askedAt = 0.0;
         int liveString = -1;
-        int playToken = 0;
         juce::Rectangle<int> practiceArea;
         double ignoreUntil = 0.0;          // the question's own notes are not an answer
         std::set<MidiNote> lastHeard;

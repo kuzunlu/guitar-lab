@@ -773,7 +773,7 @@ namespace gl
 
         // --- Step ---
         label (stepLabel, "Step", "Step length\nHow long each written note is, and how far the cursor moves after each note "
-                                  "(the next note starts where this one ends). Also the size of Longer / Shorter, < > and Backspace.\n"
+                                  "(the next note starts where this one ends). Also how far Backspace goes back. (Longer / Shorter and < > go by the grid you see.)\n"
                                   "1/8 = half a beat. 1/32 and 1/64 = very fast runs and trills. 1 bar = a whole bar of the time signature.\n"
                                   "Triplets, 5s, 7s ...: use the Tuplet box (it sets the length while it is on).\n"
                                   "With notes selected in the tab view (box drag, Ctrl + click, Ctrl + A): changing the Step "
@@ -863,7 +863,7 @@ namespace gl
             pushUndo();
             if (! proc.phrase.setPickup (beats))
             {
-                undoStack.pop_back();
+                proc.dropLastStep();
                 refresh();
                 statusLabel.setText ("Pickup: the first bar has notes before where that pickup would start. Move or delete them first.",
                                      juce::dontSendNotification);
@@ -1417,6 +1417,24 @@ namespace gl
         zoomOutButton.setTooltip ("Zoom out\nSee more bars at once.");
         zoomInButton.setTooltip ("Zoom in\nWider notes, easier to read and click.");
         zoomFitButton.setTooltip ("Fit\nShow the whole phrase in the window.");
+
+        curveToggle.setToggleState (true, juce::dontSendNotification);
+        curveToggle.setTooltip ("Curve\nShows the curve strip under the tab: the selected note's pitch over its length, to shape "
+                                "its bend or slide by hand.\n"
+                                "Bend: drag a point (left / right = when, up / down = how far; it snaps to the beat grid and "
+                                "quarter steps, hold Shift for fine moves). Double-click adds a point (on a note without a bend: "
+                                "a bend up to there). Right-click a point: remove it, or how the move into it goes (smooth, "
+                                "straight, slow start, fast start).\n"
+                                "Slide: drag its start and end marks at the bottom; right-click for the slide's shape.\n"
+                                "Off: more room for the tab.");
+        curveToggle.onClick = [this]
+        {
+            resized();
+            if (onHeightChanged) onHeightChanged();
+        };
+        addAndMakeVisible (curveToggle);
+        memory.remember (curveToggle, "curveStrip");
+        addAndMakeVisible (curve);
         zoomOutButton.onClick = [this] { setZoom (zoom / 1.5f); };
         zoomInButton.onClick  = [this] { setZoom (zoom * 1.5f); };
         zoomFitButton.onClick = [this] { setZoom (0.0f); };
@@ -1567,7 +1585,7 @@ namespace gl
             proc.loopStart = tapping.loopStart;
             proc.loopEnd = tapping.loopEnd;
             proc.phrase = tapping.before;
-            if (! undoStack.empty()) undoStack.pop_back();
+            proc.dropLastStep();
             proc.phraseChanged();
         }
         // The host can destroy the editor mid-take. Keep the notes and the usual single Undo.
@@ -1705,7 +1723,7 @@ namespace gl
         if (! keep)
         {
             proc.phrase = tapping.before;
-            if (! undoStack.empty()) undoStack.pop_back();   // nothing changed: no Undo step
+            proc.dropLastStep();   // nothing changed: no Undo step
             commit();
             statusLabel.setText ("Tap rhythm stopped: nothing was changed.", juce::dontSendNotification);
             return;
@@ -1935,30 +1953,22 @@ namespace gl
 
     void PhrasePanel::pushUndo()
     {
-        undoStack.push_back (phraseToText (proc.phrase));
-        if (undoStack.size() > 100)
-            undoStack.erase (undoStack.begin());
-        redoStack.clear();
+        proc.rememberStep (1);   // Play & Write's place in the tab row
     }
 
     void PhrasePanel::undo()
     {
-        if (undoStack.empty()) return;
-        redoStack.push_back (phraseToText (proc.phrase));
-        proc.phrase = phraseFromText (undoStack.back());
-        undoStack.pop_back();
-        tab.selected = -1;
-        tab.selection.clear();
-        insertMode = false;
-        commit();
+        if (onUndo) onUndo();
     }
 
     void PhrasePanel::redo()
     {
-        if (redoStack.empty()) return;
-        undoStack.push_back (phraseToText (proc.phrase));
-        proc.phrase = phraseFromText (redoStack.back());
-        redoStack.pop_back();
+        if (onRedo) onRedo();
+    }
+
+    void PhrasePanel::restorePhrase (const std::string& text)
+    {
+        proc.phrase = phraseFromText (text);
         tab.selected = -1;
         tab.selection.clear();
         insertMode = false;
@@ -2886,13 +2896,43 @@ namespace gl
         statusLabel.setText (status, juce::dontSendNotification);
     }
 
+    void PhrasePanel::retimeSelection (const Polyrhythm& poly, int cycles)
+    {
+        const auto selection = selectedIndices();
+        if (selection.empty())
+        {
+            statusLabel.setText ("Re-time selection: select the notes first (click, Ctrl + click or drag a box), then press it "
+                                 "again in the Polyrhythm tab.", juce::dontSendNotification);
+            return;
+        }
+        Phrase changed = proc.phrase;
+        std::vector<NoteEvent> written;
+        const int count = polyRetimeNotes (changed, selection, poly, cycles, &written);
+        if (count == 0)
+        {
+            statusLabel.setText ("Re-time selection: no layer is aimed at these notes (see 'To tab' in the Polyrhythm tab), "
+                                 "or the layers have no hits.", juce::dontSendNotification);
+            return;
+        }
+        pushUndo();
+        proc.phrase = changed;
+        double end = 0.0;
+        for (const auto& n : written) end = std::max (end, n.start + n.length);
+        growToHold (proc.phrase, end);
+        commit();
+        selectMatching (written);
+        statusLabel.setText (juce::String (count) + " notes re-timed to " + juce::String (polyName (poly)) + " ("
+                             + juce::String (cycles) + (cycles == 1 ? " cycle" : " cycles") + "). Undo takes it back.",
+                             juce::dontSendNotification);
+    }
+
     int PhrasePanel::heightFor (int width)
     {
         // Tab view, command bar, the rows of settings (as many as this width needs), the ideas, the Tonnetz.
         const int commandRows = layoutCommands ({ 12, 0, width - 24, 1000 }, false);
         const int rows = layoutSettings ({ 6, 0, width - 12, 1000 }, false);
         return 12 + kTabViewHeight + 6 + (commandRows * 30 + 4) + 6 + rows * 30 + kIdeasHeight + 4
-             + (tonnetzToggle.getToggleState() ? kTonnetzHeight + 4 : 0);
+             + (tonnetzToggle.getToggleState() ? kTonnetzHeight + 4 : 0) + (curveToggle.getToggleState() ? kCurveHeight + 6 : 0);
     }
 
     // -----------------------------------------------------------------------
@@ -3172,6 +3212,7 @@ namespace gl
 
     void PhrasePanel::timerTick()
     {
+        if (curve.isVisible()) curve.update();
         playButton.setButtonText (proc.isInternalPlaying() ? "Stop" : "Play");
         if (! tempoBox.isBeingEdited())
             tempoBox.setText (juce::String ((int) std::lround (proc.phrase.bpmAt (proc.phrase.barAt (tab.cursor),   // the tempo at the cursor
@@ -3932,7 +3973,7 @@ namespace gl
             { { &deleteButton, 90 }, { &cutButton, 44 }, { &copyButton, 50 }, { &pasteButton, 52 } },
             { { &editLabel, 66 }, { &earlierButton, 28 }, { &laterButton, 28 }, { &pitchUpButton, 32 }, { &pitchDownButton, 32 },
               { &shorterButton, 62 }, { &longerButton, 58 }, { &tapRhythmButton, 86 } },
-            { { &zoomLabel, 44 }, { &zoomOutButton, 28 }, { &zoomInButton, 28 }, { &zoomFitButton, 40 } },
+            { { &zoomLabel, 44 }, { &zoomOutButton, 28 }, { &zoomInButton, 28 }, { &zoomFitButton, 40 }, { &curveToggle, 70 } },
             { { &statusLabel, 260 } },
         }, area, apply, 16, &statusLabel);
     }
@@ -3944,10 +3985,17 @@ namespace gl
         // The tab view comes first (right under the fretboard); it gets what the rest below does not need.
         const int commandRows = layoutCommands ({ r.getX() + 6, 0, r.getWidth() - 12, 1000 }, false);
         const int rows = layoutSettings ({ r.getX(), 0, r.getWidth(), 1000 }, false);
+        const int curveHeight = curveToggle.getToggleState() ? kCurveHeight + 6 : 0;
         const int below = 6 + (commandRows * 30 + 4) + 6 + rows * 30 + kIdeasHeight + 4
-                        + (tonnetzToggle.getToggleState() ? kTonnetzHeight + 4 : 0);
+                        + (tonnetzToggle.getToggleState() ? kTonnetzHeight + 4 : 0) + curveHeight;
         tabViewport.setBounds (r.removeFromTop (std::max (kTabViewHeight, r.getHeight() - below)));
         r.removeFromTop (6);
+        curve.setVisible (curveToggle.getToggleState());
+        if (curveToggle.getToggleState())
+        {
+            curve.setBounds (r.removeFromTop (kCurveHeight));
+            r.removeFromTop (6);
+        }
 
         // The command bar, on a strip of its own (drawn in paint); it flows into as many rows as the width needs.
         commandArea = r.removeFromTop (commandRows * 30 + 4);
@@ -3993,5 +4041,385 @@ namespace gl
             tabViewport.setViewPosition (restoreViewX, 0);
             restoreViewX = -1;
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Curve strip
+    // -----------------------------------------------------------------------
+    namespace
+    {
+        const char* const kShapeNames[] { "Smooth (slow start and end)", "Straight", "Slow start", "Fast start" };
+    }
+
+    NoteEvent* CurveStrip::note() const
+    {
+        const int i = owner.tab.selected;
+        return i >= 0 && i < (int) owner.proc.phrase.notes.size() ? &owner.proc.phrase.notes[(size_t) i] : nullptr;
+    }
+
+    juce::Rectangle<float> CurveStrip::plot() const
+    {
+        return getLocalBounds().toFloat().withTrimmedLeft (46.0f).withTrimmedRight (14.0f).withTrimmedTop (24.0f).withTrimmedBottom (16.0f);
+    }
+
+    CurveStrip::Range CurveStrip::range (const NoteEvent& n) const
+    {
+        if (dragging != -1) return dragRange;
+        double low = 0.0, high = 0.0;
+        for (int k = 0; k <= 200; ++k)
+        {
+            const double st = bendSlideAt (n, k / 200.0, n.length);
+            low = std::min (low, st);
+            high = std::max (high, st);
+        }
+        for (const auto& b : n.bend) { low = std::min (low, b.semitones); high = std::max (high, b.semitones); }
+        low = std::floor (low) - 0.5;
+        high = std::ceil (high) + 0.5;
+        if (high - low < 3.0) high = low + 3.0;   // room to bend up
+        return { low, high };
+    }
+
+    float CurveStrip::xOf (double pos) const
+    {
+        const auto r = plot();
+        return r.getX() + (float) pos * r.getWidth();
+    }
+
+    float CurveStrip::yOf (double semitones, const Range& rg) const
+    {
+        const auto r = plot();
+        return r.getBottom() - (float) ((semitones - rg.low) / (rg.high - rg.low)) * r.getHeight();
+    }
+
+    double CurveStrip::posAt (float x, const NoteEvent& n, bool fine) const
+    {
+        const auto r = plot();
+        const double pos = juce::jlimit (0.0, 1.0, (double) (x - r.getX()) / std::max (1.0f, r.getWidth()));
+        if (fine) return pos;
+        const double grid = n.length >= 1.0 ? 1.0 / 16.0 : 1.0 / 32.0;   // beats: 64ths of a whole note, or finer for short notes
+        const double beats = std::round (pos * n.length / grid) * grid;
+        return juce::jlimit (0.0, 1.0, beats / std::max (1.0e-6, n.length));
+    }
+
+    double CurveStrip::semitonesAt (float y, const Range& rg, bool fine) const
+    {
+        const auto r = plot();
+        const double st = rg.low + (double) (r.getBottom() - y) / std::max (1.0f, r.getHeight()) * (rg.high - rg.low);
+        return fine ? std::round (st * 100.0) / 100.0 : std::round (st * 4.0) / 4.0;
+    }
+
+    int CurveStrip::hitAt (juce::Point<float> p) const
+    {
+        const auto* n = note();
+        if (n == nullptr) return -1;
+        const auto rg = range (*n);
+        for (int k = (int) n->bend.size() - 1; k >= 0; --k)
+            if (p.getDistanceFrom ({ xOf (n->bend[(size_t) k].position), yOf (n->bend[(size_t) k].semitones, rg) }) < 9.0f) return k;
+        if (n->slide != SlideType::None && p.y > plot().getBottom() - 18.0f)
+        {
+            const auto [from, to] = slideSpan (*n, n->length);
+            const bool slideIn = n->slide == SlideType::SlideInBelow || n->slide == SlideType::SlideInAbove;
+            if (std::abs (p.x - xOf (to)) < 8.0f) return -3;
+            if (! slideIn && std::abs (p.x - xOf (from)) < 8.0f) return -2;
+        }
+        return -1;
+    }
+
+    juce::String CurveStrip::signature() const
+    {
+        juce::String now;
+        if (const auto* n = note())
+        {
+            now << owner.tab.selected << ' ' << n->string << ' ' << n->fret << ' ' << n->start << ' ' << n->length << ' ' << (int) n->slide
+                << ' ' << n->slideStart << ' ' << n->slideEnd << ' ' << n->slideInLength << ' ' << n->slideToFret << ' '
+                << n->slideDistance << ' ' << n->slideShape;
+            for (const auto& b : n->bend) now << ' ' << b.position << ' ' << b.semitones << ' ' << b.shape;
+        }
+        return now;
+    }
+
+    void CurveStrip::update()
+    {
+        if (signature() != shown) repaint();
+    }
+
+    void CurveStrip::paint (juce::Graphics& g)
+    {
+        g.setColour (theme::panel);
+        g.fillRoundedRectangle (getLocalBounds().toFloat(), 6.0f);
+        const auto* n = note();
+        shown = {};
+        g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+        if (n == nullptr)
+        {
+            g.setColour (theme::textDim);
+            g.drawText ("Curve: select a note to shape its bend or slide (double-click in here to add a bend point).",
+                        getLocalBounds().reduced (12, 0), juce::Justification::centredLeft);
+            return;
+        }
+        shown = signature();
+        const auto r = plot();
+        const auto rg = range (*n);
+
+        // Title: which note, how long.
+        g.setColour (theme::text);
+        juce::String title ("Curve: string " + juce::String (n->string + 1) + ", fret " + juce::String (n->fret) + ", "
+                            + juce::String (n->length, 3).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " beats");
+        if (n->slide != SlideType::None) title << "  |  " << juce::String (slideTypeName (n->slide)).toLowerCase();
+        if (! n->bend.empty()) title << "  |  bend";
+        g.drawText (title, juce::Rectangle<float> (12.0f, 3.0f, (float) getWidth() - 24.0f, 18.0f), juce::Justification::centredLeft);
+
+        // Pitch lines (half steps) and their names, the beat grid inside the note.
+        g.setFont (juce::FontOptions (11.0f));
+        const double step = rg.high - rg.low > 14.0 ? 2.0 : 1.0;
+        for (double st = std::ceil (rg.low); st <= rg.high; st += step)
+        {
+            const float y = yOf (st, rg);
+            g.setColour (st == 0.0 ? theme::textDim.withAlpha (0.6f) : theme::textDim.withAlpha (0.18f));
+            g.drawHorizontalLine (juce::roundToInt (y), r.getX(), r.getRight());
+            g.setColour (theme::textDim);
+            g.drawText (st == 0.0 ? juce::String ("0") : (st > 0 ? "+" : "") + juce::String ((int) st),
+                        juce::Rectangle<float> (4.0f, y - 7.0f, 38.0f, 14.0f), juce::Justification::centredRight);
+        }
+        const double grid = n->length >= 1.0 ? 0.25 : 1.0 / 32.0 * 4.0;
+        const float gridPx = (float) (grid / std::max (1.0e-6, n->length)) * r.getWidth();
+        if (gridPx >= 5.0f)
+            for (double b = 0.0; b <= n->length + 1.0e-9; b += grid)
+            {
+                const double atBeat = n->start + b;
+                const bool onBeat = std::abs (atBeat - std::round (atBeat)) < 1.0e-6;
+                g.setColour (theme::textDim.withAlpha (onBeat ? 0.35f : 0.1f));
+                g.drawVerticalLine (juce::roundToInt (xOf (b / n->length)), r.getY(), r.getBottom());
+            }
+
+        // The slide: its glide shaded, start and end marks at the bottom.
+        if (n->slide != SlideType::None)
+        {
+            const auto [from, to] = slideSpan (*n, n->length);
+            const auto slideColour = juce::Colour (0xff4fc3c8);
+            g.setColour (slideColour.withAlpha (0.12f));
+            g.fillRect (juce::Rectangle<float> (xOf (from), r.getY(), xOf (to) - xOf (from), r.getHeight()));
+            const bool slideIn = n->slide == SlideType::SlideInBelow || n->slide == SlideType::SlideInAbove;
+            for (int which : { -2, -3 })
+            {
+                if (which == -2 && slideIn) continue;
+                const float x = xOf (which == -2 ? from : to);
+                g.setColour (slideColour.withAlpha (hover == which || dragging == which ? 1.0f : 0.8f));
+                g.drawVerticalLine (juce::roundToInt (x), r.getY(), r.getBottom());
+                juce::Path mark;
+                mark.addTriangle (x - 6.0f, r.getBottom() + 12.0f, x + 6.0f, r.getBottom() + 12.0f, x, r.getBottom() + 2.0f);
+                g.fillPath (mark);
+            }
+        }
+
+        // The curve, as it sounds (bends and slides; vibrato is not drawn).
+        juce::Path path;
+        for (int k = 0; k <= 240; ++k)
+        {
+            const double pos = k / 240.0;
+            const juce::Point<float> pt { xOf (pos), yOf (bendSlideAt (*n, pos, n->length), rg) };
+            if (k == 0) path.startNewSubPath (pt);
+            else path.lineTo (pt);
+        }
+        g.setColour (theme::accent);
+        g.strokePath (path, juce::PathStrokeType (2.2f));
+
+        // Bend points.
+        for (int k = 0; k < (int) n->bend.size(); ++k)
+        {
+            const auto& b = n->bend[(size_t) k];
+            const float size = hover == k || dragging == k ? 13.0f : 10.0f;
+            const auto dot = juce::Rectangle<float> (size, size).withCentre ({ xOf (b.position), yOf (b.semitones, rg) });
+            g.setColour (theme::accent);
+            g.fillEllipse (dot);
+            g.setColour (theme::background);
+            g.drawEllipse (dot, 1.5f);
+        }
+        if (dragging >= 0 && dragging < (int) n->bend.size())
+        {
+            const auto& b = n->bend[(size_t) dragging];
+            g.setColour (theme::text);
+            g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+            g.drawText ((b.semitones > 0 ? "+" : "") + juce::String (b.semitones, 2) + " at beat " + juce::String (b.position * n->length, 3),
+                        juce::Rectangle<float> (xOf (b.position) + 10.0f, yOf (b.semitones, rg) - 20.0f, 170.0f, 16.0f),
+                        juce::Justification::centredLeft);
+        }
+    }
+
+    void CurveStrip::edited (bool final)
+    {
+        if (final)
+        {
+            const auto* n = note();
+            const NoteEvent copy = n != nullptr ? *n : NoteEvent();
+            owner.commit();
+            if (n != nullptr) owner.selectMatching ({ copy });
+        }
+        else
+        {
+            owner.proc.phraseChanged();
+            owner.tab.repaint();
+        }
+        repaint();
+    }
+
+    void CurveStrip::mouseDown (const juce::MouseEvent& e)
+    {
+        auto* n = note();
+        if (n == nullptr) return;
+        const int hit = hitAt (e.position);
+        if (e.mods.isPopupMenu())
+        {
+            shapeMenu (hit);
+            return;
+        }
+        dragging = hit;
+        dragRange = range (*n);
+        undoPushed = false;
+    }
+
+    void CurveStrip::mouseDrag (const juce::MouseEvent& e)
+    {
+        auto* n = note();
+        if (n == nullptr || dragging == -1) return;
+        if (! undoPushed)
+        {
+            owner.pushUndo();
+            undoPushed = true;
+        }
+        const bool fine = e.mods.isShiftDown();
+        if (dragging >= 0 && dragging < (int) n->bend.size())
+        {
+            const double lowPos = dragging > 0 ? n->bend[(size_t) dragging - 1].position + 0.001 : 0.0;
+            const double highPos = dragging + 1 < (int) n->bend.size() ? n->bend[(size_t) dragging + 1].position - 0.001 : 1.0;
+            auto& b = n->bend[(size_t) dragging];
+            b.position = juce::jlimit (lowPos, highPos, posAt (e.position.x, *n, fine));
+            b.semitones = juce::jlimit (-12.0, 12.0, semitonesAt (e.position.y, dragRange, fine));
+        }
+        else if (dragging == -2 || dragging == -3)
+        {
+            const double pos = posAt (e.position.x, *n, fine);
+            const auto [from, to] = slideSpan (*n, n->length);
+            if (n->slide == SlideType::SlideInBelow || n->slide == SlideType::SlideInAbove)
+                n->slideInLength = juce::jlimit (0.02, 1.0, pos);
+            else if (dragging == -2)
+            {
+                n->slideStart = juce::jlimit (0.0, to - 0.02, pos);
+                n->slideEnd = to;   // the end stays where it is
+            }
+            else
+                n->slideEnd = juce::jlimit (from + 0.02, 1.0, pos);
+        }
+        edited (false);
+    }
+
+    void CurveStrip::mouseUp (const juce::MouseEvent&)
+    {
+        const bool changed = undoPushed;
+        dragging = -1;
+        undoPushed = false;
+        if (changed) edited (true);
+        else repaint();
+    }
+
+    void CurveStrip::mouseDoubleClick (const juce::MouseEvent& e)
+    {
+        auto* n = note();
+        if (n == nullptr || hitAt (e.position) != -1) return;
+        const bool fine = e.mods.isShiftDown();
+        const auto rg = range (*n);
+        BendPoint p { posAt (e.position.x, *n, fine), juce::jlimit (-12.0, 12.0, semitonesAt (e.position.y, rg, fine)), 0 };
+        owner.pushUndo();
+        if (n->bend.empty())
+        {
+            if (p.position <= 0.0) p.position = 0.25;
+            n->bend = { { 0.0, 0.0, 0 }, p };   // a bend from the note up (or down) to here
+        }
+        else
+        {
+            auto at = std::find_if (n->bend.begin(), n->bend.end(), [&p] (const BendPoint& b) { return b.position > p.position; });
+            n->bend.insert (at, p);
+        }
+        edited (true);
+    }
+
+    void CurveStrip::mouseMove (const juce::MouseEvent& e)
+    {
+        const int now = hitAt (e.position);
+        setMouseCursor (now >= 0 ? juce::MouseCursor::DraggingHandCursor
+                                 : now < -1 ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
+        if (now != hover)
+        {
+            hover = now;
+            repaint();
+        }
+    }
+
+    void CurveStrip::mouseExit (const juce::MouseEvent&)
+    {
+        hover = -1;
+        repaint();
+    }
+
+    void CurveStrip::shapeMenu (int point)
+    {
+        auto* n = note();
+        if (n == nullptr) return;
+        juce::PopupMenu menu;
+        if (point >= 0)
+        {
+            menu.addItem (1, n->bend.size() > 2 ? "Remove this point" : "Remove the bend");
+            if (point > 0)
+            {
+                menu.addSectionHeader ("The move into this point");
+                for (int s = 0; s < 4; ++s) menu.addItem (10 + s, kShapeNames[s], true, n->bend[(size_t) point].shape == s);
+            }
+        }
+        else
+        {
+            if (n->slide != SlideType::None)
+            {
+                menu.addSectionHeader ("Slide");
+                for (int s = 0; s < 4; ++s) menu.addItem (20 + s, kShapeNames[s], true, n->slideShape == s);
+                menu.addItem (30, "Usual start and end");
+            }
+            if (! n->bend.empty()) menu.addItem (2, "Remove the bend");
+            if (menu.getNumItems() == 0) return;
+        }
+        juce::Component::SafePointer<CurveStrip> safe (this);
+        const int selected = owner.tab.selected;
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea ({ juce::Desktop::getMousePosition(), juce::Desktop::getMousePosition() }),
+                            [safe, point, selected] (int id)
+        {
+            if (safe == nullptr || id == 0 || safe->owner.tab.selected != selected) return;
+            auto* m = safe->note();
+            if (m == nullptr) return;
+            safe->owner.pushUndo();
+            if (id == 1 && m->bend.size() > 2) m->bend.erase (m->bend.begin() + point);
+            else if (id == 1 || id == 2) m->bend.clear();
+            else if (id >= 10 && id < 14 && point > 0 && point < (int) m->bend.size()) m->bend[(size_t) point].shape = id - 10;
+            else if (id >= 20 && id < 24) m->slideShape = id - 20;
+            else if (id == 30)
+            {
+                m->slideEnd = 0.0;
+                m->slideShape = 1;
+            }
+            safe->edited (true);
+        });
+    }
+
+    juce::String CurveStrip::getTooltip()
+    {
+        const auto* n = note();
+        const juce::String how ("Curve\nThe selected note's pitch over its length (0 = its own pitch, +2 = a whole step up). ");
+        if (n == nullptr) return how + "Select a note in the tab first.";
+        if (hover >= 0)
+            return "Bend point\nDrag: left / right = when, up / down = how far (snaps to the beat grid and quarter steps; Shift = fine). "
+                   "Right-click: remove it, or how the move into it goes (smooth, straight, slow start, fast start).";
+        if (hover < -1)
+            return juce::String ("Slide ") + (hover == -2 ? "start" : "end") + "\nDrag left / right: where the glide "
+                   + (hover == -2 ? "starts" : "ends") + ". Right-click: the slide's shape (straight, smooth, slow or fast start).";
+        return how + "Double-click to add a bend point (on a note without a bend: a bend from its start up to there). "
+                     "Drag the points; right-click for shapes. A slide shows its glide shaded, with marks at the bottom to drag.";
     }
 }

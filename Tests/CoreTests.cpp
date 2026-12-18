@@ -713,6 +713,33 @@ static void testNotation()
         in.slideInLength = 0.6;
         si.notes.push_back (in);
         check (std::abs (phraseFromText (phraseToText (si)).notes[0].slideInLength - 0.6) < 1e-9, "phrase: a slow slide in is saved");
+
+        // Curves: a bend part's shape, a slide's end and shape are saved and change the pitch.
+        check (curveAt (0, 0.5) == 0.5 && curveAt (1, 0.25) == 0.25 && curveAt (2, 0.5) == 0.25 && curveAt (3, 0.5) == 0.75
+               && curveAt (2, 1.0) == 1.0 && curveAt (3, 0.0) == 0.0 && curveAt (0, 2.0) == 1.0, "curve shapes");
+        Phrase cv;
+        auto b = note (1, 7, 0, 2);
+        b.bend = { { 0.0, 0.0 }, { 0.5, 2.0, 2 }, { 1.0, 2.0, 1 } };
+        auto sl = note (2, 5, 2, 2);
+        sl.slide = SlideType::SlideTo;
+        sl.slideToFret = 9;
+        sl.slideStart = 0.25;
+        sl.slideEnd = 0.75;
+        sl.slideShape = 3;
+        cv.notes = { b, sl };
+        const auto cvBack = phraseFromText (phraseToText (cv));
+        check (cvBack.notes[0].bend.size() == 3 && cvBack.notes[0].bend[1].shape == 2 && cvBack.notes[0].bend[2].shape == 1
+               && cvBack.notes[1].slideEnd == 0.75 && cvBack.notes[1].slideShape == 3, "phrase: bend shapes, slide end and shape are saved");
+        check (std::abs (bendSlideAt (b, 0.25, 2.0) - 0.5) < 1e-9, "bend: slow start = a quarter of the way at half the time");
+        check (std::abs (bendSlideAt (sl, 0.25, 2.0)) < 1e-9 && std::abs (bendSlideAt (sl, 0.5, 2.0) - 3.0) < 1e-9
+               && std::abs (bendSlideAt (sl, 0.8, 2.0) - 4.0) < 1e-9, "slide: starts, fast start shape, ends where set");
+        auto plain = sl;
+        plain.slideEnd = 0.0;
+        plain.slideShape = 1;
+        check (slideSpan (plain, 2.0).second == 0.25 + 0.75 * 0.8 && std::abs (bendSlideAt (plain, 0.625, 2.0) - 2.5) < 1e-9,
+               "slide: no end set = the usual glide, straight");
+        check (phraseFromText ("L 16 0\nN 1 3 0 1 100 0 1 5 0.5 3 0 0.4 5.5 0.3 0 -1 0\n").notes[0].slideShape == 1,
+               "phrase: an older slide loads straight");
     }
 
     // A slide whose target is its own note (Slide up / down, recorded slides): the target is written once.
@@ -1749,6 +1776,26 @@ static void testEarTraining()
         check (! t.answerChordQuality (q, q.chord.quality == ChordQuality::Major ? ChordQuality::Minor : ChordQuality::Major, 1.0),
                "ear chord: a wrong type does not count");
         seen += (int) heard.size();
+    }
+
+    // Ear chord: only the ticked ways of playing are asked; nothing ticked = top to bottom.
+    {
+        auto f = t.focus();
+        std::set<ChordStrum> ways;
+        f.chordTogether = false; f.chordTopDown = false; f.chordBottomUp = true;
+        t.setFocus (f);
+        for (int i = 0; i < 20; ++i) ways.insert (t.next (QuizMode::EarChord).strum);
+        check (ways == std::set<ChordStrum> { ChordStrum::BottomUp }, "ear chord: only bottom to top when only that is ticked");
+        ways.clear();
+        f.chordTogether = true; f.chordTopDown = true;
+        t.setFocus (f);
+        for (int i = 0; i < 60; ++i) ways.insert (t.next (QuizMode::EarChord).strum);
+        check (ways.size() == 3, "ear chord: all ticked ways are asked");
+        f.chordTogether = false; f.chordTopDown = false; f.chordBottomUp = false;
+        t.setFocus (f);
+        check (t.next (QuizMode::EarChord).strum == ChordStrum::TopDown, "ear chord: nothing ticked plays top to bottom");
+        f.chordTopDown = true;
+        t.setFocus (f);
     }
 
     const auto q = t.next (QuizMode::EarPlayBack);
@@ -3338,6 +3385,85 @@ static void testPolyrhythm()
            && back.rampOn && back.rampTo == 40.0 && back.bpm == 60.0 && back.followTempo && back.midiChannel == 11,
            "poly: text round trip");
     check (polyFromText ("").numLayers == 2, "poly: empty text = the default");
+    {
+        Polyrhythm aimed = p;
+        aimed.layers[1].target = 3;
+        aimed.layers[2].target = -1;
+        const auto t = polyFromText (polyToText (aimed));
+        check (t.layers[0].target == 0 && t.layers[1].target == 3 && t.layers[2].target == -1, "poly: To tab saved");
+    }
+
+    // Re-time selection: a riff's pitches onto a rhythm's hits; a string layer takes only its string's notes.
+    {
+        Phrase riff;
+        auto add = [&riff] (int string, int fret, double start)
+        {
+            NoteEvent n;
+            n.string = string; n.fret = fret; n.start = start; n.length = 0.5;
+            riff.notes.push_back (n);
+        };
+        add (5, 3, 2.0);   // low string: three notes
+        add (5, 5, 2.5);
+        add (5, 7, 3.0);
+        add (1, 1, 2.0);   // a C chord on strings 1 and 2 ...
+        add (0, 0, 2.0);
+        add (1, 3, 3.0);   // ... and a D chord
+        add (0, 2, 3.0);
+        Polyrhythm r;
+        polySetPulses (r, { 4, 3 });   // cycle 4 beats
+        r.layers[0].target = 6;        // the 4 on string 6 (index 5)
+        r.layers[1].target = 0;        // the 3 on the chords
+        std::vector<int> all { 0, 1, 2, 3, 4, 5, 6 };
+        std::vector<NoteEvent> written;
+        checkEq (polyRetimeNotes (riff, all, r, 1, &written), 4 + 3 * 2, "poly re-time: 4 single notes + 3 chords of 2");
+        std::vector<std::pair<double, int>> low, high;
+        for (const auto& n : riff.notes)
+            (n.string == 5 ? low : high).push_back ({ n.start, n.fret });
+        std::sort (low.begin(), low.end());
+        std::sort (high.begin(), high.end());
+        check (low.size() == 4 && low[0] == std::make_pair (2.0, 3) && low[1] == std::make_pair (3.0, 5)
+               && low[2] == std::make_pair (4.0, 7) && low[3] == std::make_pair (5.0, 3), "poly re-time: string 6 on the 4, its notes in order, looping");
+        check (high.size() == 6 && std::abs (high[2].first - (2.0 + 4.0 / 3.0)) < 1.0e-9 && std::abs (high[4].first - (2.0 + 8.0 / 3.0)) < 1.0e-9
+               && (high[4].second == 0 || high[4].second == 1), "poly re-time: the chords on the 3, the C again on the 3rd hit");
+        bool rings = true;
+        for (const auto& n : riff.notes) rings = rings && (n.string == 5 ? std::abs (n.length - 1.0) < 1.0e-9 : std::abs (n.length - 4.0 / 3.0) < 1.0e-9);
+        check (rings, "poly re-time: each note rings until the next hit");
+        const int g = written[4].group;
+        check (g >= 0 && written[5].group == g, "poly re-time: a chord's notes share a group");
+
+        // And back: the low string's timings as a new layer (quarter notes over 4 beats = 4 steps of a beat).
+        Polyrhythm back2;
+        polySetPulses (back2, { 3 });
+        std::vector<int> lows;
+        for (int i = 0; i < (int) riff.notes.size(); ++i) if (riff.notes[(size_t) i].string == 5) lows.push_back (i);
+        std::string why2;
+        check (polyLayerFromNotes (back2, riff, lows, &why2) && back2.numLayers == 2 && back2.layers[1].length == 4.0
+               && back2.layers[1].pulses == 4 && back2.layers[1].patternText() == "1 2 3 4", "poly from notes: four quarter notes");
+        Polyrhythm odd;
+        polySetPulses (odd, { 3 });
+        Phrase swing;
+        NoteEvent a; a.start = 0.0; a.length = 0.25; swing.notes.push_back (a);
+        NoteEvent b; b.start = 2.0 / 3.0; b.length = 0.25; swing.notes.push_back (b);
+        NoteEvent c; c.start = 1.75; c.length = 0.25; swing.notes.push_back (c);
+        check (polyLayerFromNotes (odd, swing, { 0, 1, 2 }) && odd.layers[1].lengthUnit == 140 && odd.layers[1].pulses == 24
+               && odd.layers[1].length == 2.0, "poly from notes: triplets and 16ths together = 32nd-triplet grid");
+        check (! polyLayerFromNotes (odd, swing, {}, &why2) && ! why2.empty(), "poly from notes: nothing selected = why");
+
+        // One layer per string: the low string's 4 and the chords' 3 stay apart, each aimed at its string, same length.
+        Polyrhythm split;
+        polySetPulses (split, { 3 });
+        std::vector<int> everything;
+        for (int i = 0; i < (int) riff.notes.size(); ++i) everything.push_back (i);
+        check (polyLayerFromNotes (split, riff, everything, &why2, true) && split.numLayers == 4, "poly from notes per string: 3 strings = 3 layers");
+        const auto& top = split.layers[1];
+        const auto& lowLayer = split.layers[3];
+        check (top.target == 1 && split.layers[2].target == 2 && lowLayer.target == 6 && top.length == 4.0 && lowLayer.length == 4.0
+               && lowLayer.patternText() == "1 2 3 4" && top.pulses == 12 && top.patternText() == "1 - - - 5 - - - 9 - - -",
+               "poly from notes per string: each string's rhythm, aimed back at it");
+        Polyrhythm full16;
+        polySetPulses (full16, { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 });
+        check (! polyLayerFromNotes (full16, riff, everything, &why2, true) && full16.numLayers == 14, "poly from notes per string: too many layers = nothing added");
+    }
 
     // Writing 3:2 (one 4/4 bar): the 3 as a tuplet (3 in 4 beats) on one string, the 2 as half notes on another.
     Instrument guitar;
@@ -3386,8 +3512,12 @@ static void testPolyrhythm()
            "poly pattern: groups in groups, rests and x");
     checkEq (nested.patternText(), std::string ("1 (2 (3 4)) 5 - 7"), "poly pattern: rests keep their number");
     std::string why;
-    for (const char* bad : { "1 (2", "1 2)", "()", "", "(((((1 2)))))" })
+    for (const char* bad : { "1 (2", "1 2)", "()", "", "1 (2 (3 (4 (5 (6 (7 (8 (9 (10 11)))))))))" })
         check (! polySetPattern (nested, bad, &why) && ! why.empty() && nested.numHits == 7, std::string ("poly pattern: refused ") + bad);
+    {
+        PolyLayer deep = l;   // 8 brackets inside each other are fine
+        check (polySetPattern (deep, "1 (2 (3 (4 (5 (6 (7 (8 (9 10))))))))") && deep.numHits == 10, "poly pattern: 8 levels of groups");
+    }
 
     // Steps, splitting by hand, brackets.
     PolyLayer grown = l;
@@ -3440,6 +3570,84 @@ static void testPolyrhythm()
     check (meter.numLayers == 3 && meter.layers[0].length == 1.25 && meter.layers[1].length == 1.75
            && meter.layers[0].patternText() == "1 - - - -", "polymeter: the preset");
     check (polyLayerBeats (meter, 2) == 4.0 && polyLayerBeats (meter, 0) == 1.25, "polymeter: each layer's loop");
+    {
+        auto withUnit = meter;   // "6 sixteenths" keeps its unit (not "3 eighths")
+        withUnit.layers[0].length = 1.5;
+        withUnit.layers[0].lengthUnit = 420;
+        const auto back = polyFromText (polyToText (withUnit));
+        check (back.layers[0].length == 1.5 && back.layers[0].lengthUnit == 420, "polymeter: the length's unit is saved");
+    }
+    {
+        // Only the layers you hear count for the full period; 5s and 7s in a beat fit the grid.
+        auto alone = meter;
+        alone.layers[2].muted = true;
+        check (std::abs (polyPeriod (alone) - 8.75) < 1.0e-9, "polymeter: 5 against 7 sixteenths alone = 35 sixteenths");
+        alone.layers[0].length = 3.0 / 5.0;   // 3 16th quintuplets
+        alone.layers[1].length = 1.0;
+        check (std::abs (polyPeriod (alone) - 3.0) < 1.0e-9, "polymeter: quintuplet lengths have a period");
+    }
+    {
+        // A hit with a chance: "3?50" plays half the time; the text keeps it.
+        PolyLayer maybe;
+        check (polySetPattern (maybe, "1 2?50 3 (4 5?25)") && maybe.hitChance[1] == 50 && maybe.hitChance[4] == 25
+               && maybe.hitChance[0] == 100 && maybe.patternText() == "1 2?50 3 (4 5?25)", "poly pattern: a chance per hit");
+        std::string why;
+        check (! polySetPattern (maybe, "1 2?x", &why) && ! why.empty(), "poly pattern: a bad chance is refused");
+        // Rolled once: the same answer each time; about half of 400 loops play a 50 % hit; the seed is saved.
+        Polyrhythm dice;
+        polySetPattern (dice.layers[0], "1?50");
+        dice.rollOnce = true;
+        dice.rollSeed = 77;
+        int plays = 0;
+        for (int loop = 0; loop < 400; ++loop) plays += polyRolledIn (dice, 0, 0, loop) ? 1 : 0;
+        check (plays > 150 && plays < 250 && polyRolledIn (dice, 0, 0, 5) == polyRolledIn (dice, 0, 0, 5), "poly dice: rolled once, about half");
+        const auto again = polyFromText (polyToText (dice));
+        check (again.rollOnce && again.rollSeed == 77, "poly dice: the mode and seed are saved");
+    }
+    {
+        // Loops: a phrase of 4 loops, each can differ; the layer's loop is 4 times as long.
+        auto phrase = meter;   // layer 0 = a hit every 5 sixteenths
+        check (polySetLoops (phrase.layers[0], 4) && phrase.layers[0].loops == 4 && phrase.layers[0].pulses == 4
+               && polyLoopSteps (phrase.layers[0]) == 5 && std::abs (polyLayerBeats (phrase, 0) - 5.0) < 1.0e-9,
+               "poly loops: 4 loops of 5 steps, 5 beats long");
+        checkEq (phrase.layers[0].patternText(), std::string ("(1 - - - -) (6 - - - -) (11 - - - -) (16 - - - -)"), "poly loops: copies of loop 1");
+        polyToggleRest (phrase.layers[0], 18);   // loop 4, 3rd step: a hit there
+        check (! phrase.layers[0].hitRest[18] && phrase.layers[0].hitRest[13], "poly loops: one loop changes alone");
+        polySetSteps (phrase.layers[0], 3);
+        check (phrase.layers[0].loops == 4 && polyLoopSteps (phrase.layers[0]) == 3 && phrase.layers[0].numHits == 12,
+               "poly loops: Steps sets every loop");
+        const auto saved = polyFromText (polyToText (phrase));
+        check (saved.layers[0].loops == 4 && saved.layers[0].patternText() == phrase.layers[0].patternText(), "poly loops: saved");
+        // Changing meters: 7/8 then 9/8; a "Cycle" layer of 3 steps spreads over each bar; a beat layer keeps going.
+        Polyrhythm bars;
+        std::vector<double> list;
+        check (polyParseBars ("7/8 9/8", list) && list.size() == 2 && list[0] == 3.5 && list[1] == 4.5, "poly bars: read 7/8 9/8");
+        std::string barsWhy;
+        check (! polyParseBars ("7/7", list, &barsWhy) && ! barsWhy.empty(), "poly bars: a bad unit is refused");
+        bars.numBars = 2;
+        bars.bars[0] = 3.5;
+        bars.bars[1] = 4.5;
+        polySetSteps (bars.layers[0], 3);
+        polySetSteps (bars.layers[1], 1);
+        bars.layers[1].length = 1.0;   // the beat
+        check (polyBarsText (bars) == "7/8 9/8" && polySequenceBeats (bars) == 8.0, "poly bars: text and length");
+        check (polyBarAt (bars, 3.4) == 0 && polyBarAt (bars, 3.5) == 1 && polyBarAt (bars, 8.0) == 2 && polyBarStart (bars, 3) == 11.5,
+               "poly bars: which bar");
+        std::vector<double> times;
+        polyForEachHit (bars, 0, 0.0, 8.0, [&] (double t, int, long long, double) { times.push_back (t); });
+        std::sort (times.begin(), times.end());
+        check (times.size() == 6 && std::abs (times[1] - 3.5 / 3.0) < 1.0e-9 && times[3] == 3.5 && std::abs (times[4] - 5.0) < 1.0e-9,
+               "poly bars: a Cycle layer spreads over each bar");
+        check (std::abs (polyPeriod (bars) - 8.0) < 1.0e-9, "poly bars: the period is the whole list");
+        const auto barUps = polyLineUps (bars, 3.5);
+        check (barUps.size() == 1 && std::abs (barUps[0].beat - 5.0) < 1.0e-9, "poly bars: in bar 2 (from 3.5) they meet on beat 5");
+        const auto barsBack = polyFromText (polyToText (bars));
+        check (barsBack.numBars == 2 && barsBack.bars[1] == 4.5, "poly bars: saved");
+
+        polyCopyLoop (phrase.layers[0], 0);
+        check (polySetLoops (phrase.layers[0], 1) && phrase.layers[0].loops == 1 && phrase.layers[0].pulses == 3,
+               "poly loops: back to one loop");
+    }
     check (std::abs (polyPeriod (meter) - 140.0) < 1.0e-9, "polymeter: everything starts together every 140 beats");
     auto first = polyLineUps (meter, 0.0), second = polyLineUps (meter, 4.0);
     check (first.size() == 1 && first[0].beat == 0.0 && first[0].layers.size() == 3, "polymeter: cycle 1 meets on the 1");

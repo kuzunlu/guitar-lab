@@ -28,7 +28,12 @@ namespace gl
     {
         double position  = 0.0; // 0 = note start, 1 = note end
         double semitones = 0.0; // 1 = half step, 2 = whole step
+        int    shape = 0;       // the curve from the point before to this one (curveAt): 0 = smooth, like a finger
     };
+
+    // Curve shapes for bends and slides, t = 0..1 of the move -> 0..1 of the way:
+    // 0 = smooth (slow start and end), 1 = straight, 2 = slow start (late), 3 = fast start (early).
+    double curveAt (int shape, double t);
 
     enum class BendPreset
     {
@@ -68,6 +73,8 @@ namespace gl
         int    slideDistance = 3;      // frets, for slide in/out
         double slideInLength = 0.0;    // slide in: share of the note (0..1) the glide takes; 0 = the short standard one
         bool   slidePicked = false;    // SlideTo: its target note is picked again ("shift slide"); off = it rings on into it
+        double slideEnd      = 0.0;    // where the glide ends (0..1), SlideTo / SlideOut; 0 = the usual (see slideSpan)
+        int    slideShape    = 1;      // the glide's curve (curveAt), straight by default
         int    tuplet = 0;             // written as a tuplet: one of `tuplet` notes filling tupletSpan beats (0 = no tuplet)
         double tupletSpan = 0.0;       // beats the group fills (1 .. 4)
         double tupletFrom = 0.0;       // where its group starts (beats from the phrase start)

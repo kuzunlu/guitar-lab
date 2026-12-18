@@ -30,7 +30,13 @@ namespace gl
         modeBox.addItem ("Ear: play it back", 7);
         modeBox.setSelectedId (1, juce::dontSendNotification);
         modeBox.setTooltip (modeLabel.getTooltip());
-        modeBox.onChange = [this] { updateAnswerButtons(); nextQuestion(); };
+        modeBox.onChange = [this]
+        {
+            history.clear();   // Back goes through the questions of this mode
+            historyAt = -1;
+            updateAnswerButtons();
+            nextQuestion();
+        };
         addAndMakeVisible (modeBox);
 
         label (stringsLabel, "Strings", "Strings to practise\nOnly the ticked strings are used in questions.\n"
@@ -66,6 +72,25 @@ namespace gl
         adaptiveToggle.onClick = [this] { proc.trainer.setAdaptive (adaptiveToggle.getToggleState()); };
         addAndMakeVisible (adaptiveToggle);
 
+        label (strumLabel, "Play as", "How the chord is played (Ear: chord type)\n"
+                                      "Each question picks one of the ticked ways. Tick more than one to mix them.\n"
+                                      "At least one stays ticked.");
+        togetherToggle.setTooltip ("All at once\nEvery note of the chord starts at the same moment, like a piano chord.");
+        topDownToggle.setTooltip ("Top to bottom\nStrummed from the highest string (string 1) down to the lowest: the highest note first.");
+        bottomUpToggle.setTooltip ("Bottom to top\nStrummed from the lowest string up to the highest: the lowest note first, like a down strum.");
+        topDownToggle.setToggleState (true, juce::dontSendNotification);
+        for (auto* t : { &togetherToggle, &topDownToggle, &bottomUpToggle })
+        {
+            t->onClick = [this, t]
+            {
+                if (! togetherToggle.getToggleState() && ! topDownToggle.getToggleState() && ! bottomUpToggle.getToggleState())
+                    t->setToggleState (true, juce::dontSendNotification);
+                applyFocus();
+                fitStrumToTicks();
+            };
+            addAndMakeVisible (*t);
+        }
+
         heatToggle.setTooltip ("Heat map\nColours every spot you have been asked about: green = you know it, red = you miss it.\n"
                                "Your scores are saved with the project / plugin state.");
         heatToggle.onClick = [this] { if (onDisplayChanged) onDisplayChanged(); };
@@ -75,6 +100,12 @@ namespace gl
         nextButton.setTooltip ("Next question\nAsks a new question. Answer speed is measured from this moment.");
         nextButton.onClick = [this] { nextQuestion(); };
         addAndMakeVisible (nextButton);
+
+        backButton.setTooltip ("Back\nShows the question before this one again (up to 50 back) and plays it (ear quizzes).\n"
+                               "A question you already answered keeps its answer and does not count again. "
+                               "Next then goes forward through them, then asks new ones. Changing the quiz starts a new list.");
+        backButton.onClick = [this] { previousQuestion(); };
+        addAndMakeVisible (backButton);
 
         checkButton.setTooltip ("Check\nFor 'Find the note' and 'Arpeggio tones': checks the spots you clicked.\n"
                                 "Green = right, red dot = wrong click, red ring = a spot you missed.");
@@ -97,8 +128,9 @@ namespace gl
         };
         addAndMakeVisible (resetButton);
 
-        replayButton.setTooltip ("Play again\nPlays the question once more (ear training).");
-        replayButton.onClick = [this] { playQuestion(); };
+        replayButton.setTooltip ("Play again\nPlays the question once more (ear training).\n"
+                                 "Ear: chord type: it follows the 'Play as' boxes. Untick the way it was played and it plays in a ticked way.");
+        replayButton.onClick = [this] { fitStrumToTicks(); playQuestion(); };
         addAndMakeVisible (replayButton);
 
         for (int i = 0; i < 12; ++i)
@@ -131,12 +163,15 @@ namespace gl
         memory.remember (naturalsToggle, "naturals");
         memory.remember (adaptiveToggle, "adaptive");
         memory.remember (heatToggle, "heatMap");
+        memory.remember (togetherToggle, "chordTogether");
+        memory.remember (topDownToggle, "chordTopDown");
+        memory.remember (bottomUpToggle, "chordBottomUp");
         proc.trainer.setAdaptive (adaptiveToggle.getToggleState());
 
         // A question that was open when the window closed comes back (without playing it again).
         if (question)
         {
-            promptLabel.setText (juce::String (question->prompt), juce::dontSendNotification);
+            showPrompt();
             feedbackLabel.setColour (juce::Label::textColourId, proc.work.trainerFeedbackGood ? theme::good : theme::bad);
             feedbackLabel.setText (proc.work.trainerFeedback, juce::dontSendNotification);
             nextButton.setButtonText ("Next");
@@ -199,6 +234,9 @@ namespace gl
         f.minFret = (int) minFret.getValue();
         f.maxFret = (int) maxFret.getValue();
         f.naturalsOnly = naturalsToggle.getToggleState();
+        f.chordTogether = togetherToggle.getToggleState();
+        f.chordTopDown = topDownToggle.getToggleState();
+        f.chordBottomUp = bottomUpToggle.getToggleState();
         proc.trainer.setFocus (f);
 
         if (onDisplayChanged) onDisplayChanged();
@@ -242,33 +280,31 @@ namespace gl
         }
         checkButton.setVisible (! intervals && ! names && ! chords);
         replayButton.setVisible (isEarQuiz (mode()));
+        for (juce::Component* c : { (juce::Component*) &strumLabel, (juce::Component*) &togetherToggle,
+                                    (juce::Component*) &topDownToggle, (juce::Component*) &bottomUpToggle })
+            c->setVisible (chords);
         resized();
     }
 
     void TrainerPanel::playQuestion()
     {
         if (! question) return;
-        // Chords are strummed (40 ms between strings), intervals are played one note after the other.
-        const int token = ++playToken;
-        proc.allLiveNotesOff(); // the old token's note-offs will not run
-        juce::Component::SafePointer<TrainerPanel> safe (this);
+        // Chords are strummed (40 ms between strings) or all at once, intervals are played one note after the other.
+        // The audio thread plays them at exact times, so the strum sounds the same every time.
+        proc.allLiveNotesOff();
         const bool together = question->playTogether;
-        const auto spots = question->shown;
+        const auto strum = question->mode == QuizMode::EarChord ? question->strum : ChordStrum::TopDown;
+        auto spots = question->shown; // highest note first
+        if (strum == ChordStrum::BottomUp) std::reverse (spots.begin(), spots.end());
         int delay = 0;
-        for (size_t i = 0; i < spots.size(); ++i)
+        std::vector<GuitarLabProcessor::TimedSpot> timed;
+        for (const auto p : spots)
         {
-            const auto p = spots[i];
-            juce::Timer::callAfterDelay (delay, [safe, token, p]
-            {
-                if (safe != nullptr && safe->playToken == token) safe->proc.liveNoteOn (p.string, p.fret);
-            });
             const int length = together ? 1400 : 650;
-            juce::Timer::callAfterDelay (delay + length, [safe, token, p]
-            {
-                if (safe != nullptr && safe->playToken == token) safe->proc.liveNoteOff (p.string);
-            });
-            delay += together ? 40 : 700;
+            timed.push_back ({ p, (double) delay, (double) (delay + length) });
+            delay += together ? (strum == ChordStrum::Together ? 0 : 40) : 700;
         }
+        proc.playTimed (timed);
         ignoreUntil = juce::Time::getMillisecondCounterHiRes() + delay + (together ? 1500 : 700);
     }
 
@@ -288,17 +324,86 @@ namespace gl
         return (juce::Time::getMillisecondCounterHiRes() - askedAt) / 1000.0;
     }
 
+    void TrainerPanel::fitStrumToTicks()
+    {
+        if (! question || question->mode != QuizMode::EarChord) return;
+        std::vector<ChordStrum> ways;
+        if (togetherToggle.getToggleState()) ways.push_back (ChordStrum::Together);
+        if (topDownToggle.getToggleState())  ways.push_back (ChordStrum::TopDown);
+        if (bottomUpToggle.getToggleState()) ways.push_back (ChordStrum::BottomUp);
+        if (ways.empty() || std::find (ways.begin(), ways.end(), question->strum) != ways.end()) return;
+        question->strum = ways[(size_t) juce::Random::getSystemRandom().nextInt ((int) ways.size())];
+        question->prompt = earChordPrompt (question->strum);
+        showPrompt();
+    }
+
+    void TrainerPanel::showPrompt()
+    {
+        if (! question) return;
+        const int back = (int) history.size() - 1 - historyAt;
+        promptLabel.setText (juce::String (question->prompt) + (historyAt >= 0 && back > 0 ? "   (" + juce::String (back) + " back)" : juce::String()),
+                             juce::dontSendNotification);
+        backButton.setEnabled (historyAt > 0);
+    }
+
+    void TrainerPanel::saveShown()
+    {
+        if (! question || historyAt < 0 || historyAt >= (int) history.size()) return;
+        history[(size_t) historyAt] = { *question, clicked, missed, wrong, answered, proc.work.trainerFeedback, proc.work.trainerFeedbackGood };
+    }
+
+    void TrainerPanel::previousQuestion()
+    {
+        if (historyAt <= 0 || historyAt >= (int) history.size()) return;
+        saveShown();
+        showPast (historyAt - 1);
+    }
+
+    void TrainerPanel::showPast (int index)
+    {
+        historyAt = index;
+        const auto& past = history[(size_t) index];
+        question = past.question;
+        clicked = past.clicked;
+        missed = past.missed;
+        wrong = past.wrong;
+        answered = past.answered;
+        proc.work.trainerFeedback = past.feedback;
+        proc.work.trainerFeedbackGood = past.good;
+        askedAt = juce::Time::getMillisecondCounterHiRes();
+        showPrompt();
+        feedbackLabel.setColour (juce::Label::textColourId, past.good ? theme::good : theme::bad);
+        feedbackLabel.setText (past.feedback, juce::dontSendNotification);
+        nextButton.setButtonText ("Next");
+        if (isEarQuiz (question->mode))
+        {
+            fitStrumToTicks();
+            playQuestion();
+        }
+        if (onDisplayChanged) onDisplayChanged();
+    }
+
     void TrainerPanel::nextQuestion()
     {
+        // Back was used: Next goes forward through the questions already asked first.
+        saveShown();
+        if (historyAt >= 0 && historyAt + 1 < (int) history.size())
+        {
+            showPast (historyAt + 1);
+            return;
+        }
         applyFocus();
         question = proc.trainer.next (mode());
+        history.push_back ({ *question });
+        if (history.size() > 50) history.erase (history.begin());
+        historyAt = (int) history.size() - 1;
         clicked.clear();
         missed.clear();
         wrong.clear();
         answered = false;
         askedAt = juce::Time::getMillisecondCounterHiRes();
 
-        promptLabel.setText (juce::String (question->prompt), juce::dontSendNotification);
+        showPrompt();
         feedbackLabel.setText ({}, juce::dontSendNotification);
         proc.work.trainerFeedback = {};
         nextButton.setButtonText ("Next");
@@ -465,6 +570,7 @@ namespace gl
         auto a = row();
         put (a, modeLabel, 36);
         put (a, modeBox, 160);
+        put (a, backButton, 60);
         put (a, nextButton, 80);
         if (checkButton.isVisible())  put (a, checkButton, 80);
         if (replayButton.isVisible()) put (a, replayButton, 90);
@@ -479,6 +585,15 @@ namespace gl
         put (b, fretsLabel, 40);
         put (b, minFret, 150);
         put (b, maxFret, 150);
+
+        if (strumLabel.isVisible())
+        {
+            auto s = row();
+            put (s, strumLabel, 50);
+            put (s, togetherToggle, 110);
+            put (s, topDownToggle, 120);
+            put (s, bottomUpToggle, 120);
+        }
 
         r.removeFromTop (8);
         practiceArea = r.removeFromTop (182);

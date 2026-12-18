@@ -59,7 +59,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout GuitarLabProcessor::createLa
                     AudioParameterIntAttributes().withLabel ("st")));
     layout.add (std::make_unique<AudioParameterInt>   (ParameterID { ParamIDs::firstChannel, 1 },   "First string channel", 1, 9, 2));
     layout.add (std::make_unique<AudioParameterBool>  (ParameterID { ParamIDs::sendMpe, 1 },        "Send MPE setup", true));
-    layout.add (std::make_unique<AudioParameterBool>  (ParameterID { ParamIDs::syncToHost, 1 },     "Sync to host", true));
+    layout.add (std::make_unique<AudioParameterBool>  (ParameterID { ParamIDs::syncToHost, 1 },     "Sync to host", false));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::internalBpm, 1 },    "Internal tempo",
                     NormalisableRange<float> (40.0f, 300.0f, 1.0f), 100.0f, AudioParameterFloatAttributes().withLabel ("bpm")));
     layout.add (std::make_unique<AudioParameterBool>  (ParameterID { ParamIDs::synthOn, 1 },        "Built-in sound", true));
@@ -324,6 +324,97 @@ void GuitarLabProcessor::liveNoteOff (int string)
     liveNotes[(size_t) string] = -1;
 }
 
+void GuitarLabProcessor::playTimed (const std::vector<TimedSpot>& spots)
+{
+    const int vel = (int) params.getRawParameterValue (ParamIDs::liveVelocity)->load();
+    const juce::SpinLock::ScopedLockType lock (timedLock);
+    numTimedWaiting = 0;
+    for (const auto& s : spots)
+        if (numTimedWaiting < kMaxTimed && instrument.isValid (s.pos))
+            timedWaiting[(size_t) numTimedWaiting++] = { midiSettings.channelForString (s.pos.string),
+                                                         juce::jlimit (0, 127, instrument.noteAt (s.pos)), vel, s.onMs, s.offMs };
+    timedNew = true;
+}
+
+void GuitarLabProcessor::renderTimed (juce::MidiBuffer& out, int numSamples)
+{
+    {
+        const juce::SpinLock::ScopedTryLockType lock (timedLock);
+        if (lock.isLocked() && timedNew)
+        {
+            for (int i = 0; i < numTimed; ++i)   // the notes of the list before stop
+                if (const auto& n = timedNotes[(size_t) i]; n.on && ! n.done)
+                    out.addEvent (juce::MidiMessage::noteOff (n.channel, n.note), 0);
+            timedNotes = timedWaiting;
+            numTimed = numTimedWaiting;
+            timedElapsedMs = 0.0;
+            timedNew = false;
+        }
+    }
+    if (numTimed == 0 || numSamples <= 0)
+        return;
+    const double msPerSample = 1000.0 / currentSampleRate, blockMs = numSamples * msPerSample;
+    auto sampleOf = [&] (double ms) { return juce::jlimit (0, numSamples - 1, juce::roundToInt ((ms - timedElapsedMs) / msPerSample)); };
+    bool waiting = false;
+    for (int i = 0; i < numTimed; ++i)
+    {
+        auto& n = timedNotes[(size_t) i];
+        if (! n.on && n.onMs < timedElapsedMs + blockMs)
+        {
+            out.addEvent (juce::MidiMessage::pitchWheel (n.channel, 8192), sampleOf (n.onMs));
+            out.addEvent (juce::MidiMessage::noteOn (n.channel, n.note, (juce::uint8) n.velocity), sampleOf (n.onMs));
+            n.on = true;
+        }
+        if (n.on && ! n.done && n.offMs < timedElapsedMs + blockMs)
+        {
+            out.addEvent (juce::MidiMessage::noteOff (n.channel, n.note), sampleOf (n.offMs));
+            n.done = true;
+        }
+        waiting = waiting || ! n.done;
+    }
+    timedElapsedMs += blockMs;
+    if (! waiting)
+        numTimed = 0;
+}
+
+GuitarLabProcessor::PanelWork::AppStep GuitarLabProcessor::currentStep (int tab, const std::string* polyBefore) const
+{
+    PanelWork::AppStep s;
+    s.phrase = gl::phraseToText (phrase);
+    s.poly = polyBefore != nullptr ? *polyBefore : gl::polyToText (polyrhythm);
+    s.reharm = { reharmInput, reharmKeyTonic, reharmKeyMinor, work.reharmResult, work.reharmVoicings, work.reharmVoicingChoice };
+    s.tab = tab;
+    return s;
+}
+
+namespace
+{
+    bool sameReharm (const GuitarLabProcessor::PanelWork::ReharmState& a, const GuitarLabProcessor::PanelWork::ReharmState& b)
+    {
+        return a.input == b.input && a.keyTonic == b.keyTonic && a.keyMinor == b.keyMinor && a.voicings == b.voicings
+            && std::equal (a.result.begin(), a.result.end(), b.result.begin(), b.result.end(), [] (const gl::TimedChord& x, const gl::TimedChord& y)
+               { return x.chord == y.chord && x.beats == y.beats && x.substituted == y.substituted; });
+    }
+}
+
+void GuitarLabProcessor::rememberStep (int tab, const std::string* polyBefore)
+{
+    auto s = currentStep (tab, polyBefore);
+    auto& steps = work.undoSteps;
+    if (! steps.empty() && steps.back().phrase == s.phrase && steps.back().poly == s.poly && sameReharm (steps.back().reharm, s.reharm))
+        return;   // nothing changed since the last step
+    steps.push_back (std::move (s));
+    if (steps.size() > 200)
+        steps.erase (steps.begin());
+    work.redoSteps.clear();
+}
+
+void GuitarLabProcessor::dropLastStep()
+{
+    if (! work.undoSteps.empty())
+        work.undoSteps.pop_back();
+}
+
 void GuitarLabProcessor::allLiveNotesOff()
 {
     for (int s = 0; s < gl::kMaxStrings; ++s)
@@ -530,8 +621,8 @@ void GuitarLabProcessor::renderPolyrhythm (juce::AudioBuffer<float>& audio, juce
         // Follow: the tempo of Play & Write / the DAW, and its beat position while it plays. Else the tab's own clock.
         // The clock counts beats: each layer loops at its own length (the cycle, or its own), the cycle number is for
         // Speed up and Gaps.
-        const double cycleBeats = std::max (0.25, p.cycleBeats);
-        const double tempo = p.followTempo ? bpm : gl::polyBpmAt (p, (long long) std::floor (polyClock / cycleBeats));
+        // Cycles are bars: with a bar list (7/8 9/8) they have different lengths.
+        const double tempo = p.followTempo ? bpm : gl::polyBpmAt (p, gl::polyBarAt (p, polyClock));
         const double beatsPerSample = tempo / 60.0 / currentSampleRate;
         const double c0 = p.followTempo && transport ? ppqStart : polyClock;
         const double c1 = c0 + numSamples * beatsPerSample;
@@ -544,23 +635,26 @@ void GuitarLabProcessor::renderPolyrhythm (juce::AudioBuffer<float>& audio, juce
         {
             if (! gl::polyAudible (p, i)) continue;
             const auto& l = p.layers[(size_t) i];
-            const double loop = gl::polyLayerBeats (p, i);
-            for (int k = 0; k < l.numHits; ++k)
+            gl::polyForEachHit (p, i, c0, c1, [&] (double t, int k, long long loop, double)
             {
-                if (l.hitRest[(size_t) k]) continue;
-                const double in = gl::polyHitPhase (p, i, k) * loop;   // beats into its loop
-                for (double m = std::floor ((c0 - in) / loop); ; m += 1.0)
+                if (l.hitRest[(size_t) k] || ! gl::polyCycleSounds (p, i, gl::polyBarAt (p, t)) || count >= (int) hits.size()) return;
+                if (l.hitChance[(size_t) k] < 100)
                 {
-                    const double t = m * loop + in;
-                    if (t >= c1) break;
-                    if (t < c0 || ! gl::polyCycleSounds (p, i, (long long) std::floor (t / cycleBeats + 1.0e-9))
-                        || count >= (int) hits.size()) continue;
-                    const int at = juce::jlimit (0, numSamples - 1, (int) ((t - c0) / beatsPerSample));
-                    int j = count++;
-                    for (; j > 0 && hits[(size_t) j - 1].sample > at; --j) hits[(size_t) j] = hits[(size_t) j - 1];
-                    hits[(size_t) j] = { at, i, k, p.accentFirst && k == 0 };
+                    if (p.rollOnce)   // rolled once: the same variation every time round
+                    {
+                        if (! gl::polyRolledIn (p, i, k, loop)) return;
+                    }
+                    else
+                    {
+                        polyDice = polyDice * 1664525u + 1013904223u;   // a new roll for every time it comes round
+                        if ((int) ((polyDice >> 8) % 100u) >= (int) l.hitChance[(size_t) k]) return;
+                    }
                 }
-            }
+                const int at = juce::jlimit (0, numSamples - 1, (int) ((t - c0) / beatsPerSample));
+                int j = count++;
+                for (; j > 0 && hits[(size_t) j - 1].sample > at; --j) hits[(size_t) j] = hits[(size_t) j - 1];
+                hits[(size_t) j] = { at, i, k, p.accentFirst && k == 0 };
+            });
         }
 
         int done = 0;
@@ -862,6 +956,7 @@ void GuitarLabProcessor::processPart (juce::AudioBuffer<float>& audio, juce::Mid
     // --- Live notes from the UI ---
     if (numSamples > 0)
         liveCollector.removeNextBlockOfMessages (out, numSamples);
+    renderTimed (out, numSamples);
 
     // --- Guitar-to-MIDI tracking ---
     {

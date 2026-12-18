@@ -350,6 +350,36 @@ namespace
         tabs->setCurrentTabIndex (1);
         picture ("write");
         {
+            // The curve strip: a bend up and back (fast start into the top), then a slide that ends early.
+            auto* writePanel = dynamic_cast<PhrasePanel*> (tabs->getCurrentContentComponent());
+            gl::NoteEvent bent;
+            bent.string = 1; bent.fret = 8; bent.start = 0.0; bent.length = 2.0;
+            bent.bend = { { 0.0, 0.0 }, { 0.375, 2.0, 3 }, { 0.75, 2.0, 1 }, { 1.0, 0.0, 2 } };
+            gl::NoteEvent slid;
+            slid.string = 2; slid.fret = 5; slid.start = 2.0; slid.length = 2.0;
+            slid.slide = gl::SlideType::SlideTo; slid.slideToFret = 9; slid.slideStart = 0.25; slid.slideEnd = 0.6;
+            const auto before = proc.phrase;
+            proc.phrase.notes = { bent, slid };
+            writePanel->refresh();
+            auto* view = findComp<gl::TabView> (root, [] (auto&) { return true; });
+            auto* strip = findComp<gl::CurveStrip> (root, [] (auto&) { return true; });
+            check (view != nullptr && strip != nullptr && strip->isVisible() && strip->getHeight() > 100, "the curve strip is under the tab");
+            if (view != nullptr && strip != nullptr)
+            {
+                for (int which : { 0, 1 })
+                {
+                    view->selected = which;
+                    view->selection = { which };
+                    pump (40);
+                    writePng (strip->createComponentSnapshot (strip->getLocalBounds()), which == 0 ? "curve-bend.jpg" : "curve-slide.jpg");
+                }
+                view->selected = -1;
+                view->selection.clear();
+            }
+            proc.phrase = before;
+            writePanel->refresh();
+        }
+        {
             // The writing settings flow into rows: at any width no control is squeezed or lies on another.
             auto* write = tabs->getCurrentContentComponent();
             for (int w : { 1100, 1500, 2000 })
@@ -371,6 +401,52 @@ namespace
             }
             ed->setSize (1100, 560);
             pump (40);
+        }
+        {
+            // Tap rhythm: the count-in follows the Tempo (one bar of 4/4 = 4 beats).
+            auto* tabView = findComp<TabView> (tabs->getCurrentContentComponent(), [] (auto&) { return true; });
+            const auto oldPhrase = proc.phrase;
+            proc.phrase.notes.clear();
+            for (int i = 0; i < 4; ++i)
+            {
+                NoteEvent n;
+                n.string = 0; n.fret = 3; n.start = 4.0 + i; n.length = 0.5;
+                proc.phrase.notes.push_back (n);
+            }
+            proc.phraseChanged();
+            juce::AudioBuffer<float> tapAudio (2, 512);
+            juce::MidiBuffer tapMidi;
+            for (int bpm : { 60, 180 })
+            {
+                setParam (proc, ParamIDs::internalBpm, (float) bpm);
+                tabView->selection = { 0, 1, 2, 3 };
+                tabView->selected = 0;
+                click (button (root, "Tap rhythm"), "Tap rhythm");
+                int blocks = 0;
+                while (! proc.isInternalPlaying() && blocks < 2000) { tapAudio.clear(); tapMidi.clear(); proc.processBlock (tapAudio, tapMidi); ++blocks; }
+                const double expected = 4.0 * 60.0 / bpm * 48000.0 / 512.0;
+                check (std::abs (blocks - expected) < 3.0, "tap rhythm count-in follows the tempo");
+                click (button (root, "Tap rhythm"), "Tap rhythm");
+                pump (40);
+            }
+            // A new tempo typed while tapping plays at once.
+            auto* tempoLabel = findComp<juce::Label> (tabs->getCurrentContentComponent(),
+                                                      [] (juce::Label& l) { return l.getTooltip().startsWith ("Tempo (BPM)"); });
+            tabView->cursor = 0.0;
+            tempoLabel->setText ("60", juce::sendNotificationSync);
+            tabView->selection = { 0, 1, 2, 3 };
+            tabView->selected = 0;
+            click (button (root, "Tap rhythm"), "Tap rhythm");
+            for (int i = 0; i < 400; ++i) { tapAudio.clear(); tapMidi.clear(); proc.processBlock (tapAudio, tapMidi); }
+            const double before = proc.playheadBeat.load();
+            tempoLabel->setText ("180", juce::sendNotificationSync);
+            for (int i = 0; i < 100; ++i) { tapAudio.clear(); tapMidi.clear(); proc.processBlock (tapAudio, tapMidi); }
+            check (proc.isInternalPlaying() && std::abs (proc.playheadBeat.load() - before - 100 * 512 / 48000.0 * 3.0) < 0.1,
+                   "tap rhythm: a tempo typed while tapping plays at once");
+            click (button (root, "Tap rhythm"), "Tap rhythm");
+            pump (40);
+            proc.phrase = oldPhrase;
+            proc.phraseChanged();
         }
         tabs->setCurrentTabIndex (2);
         picture ("shapes");
@@ -494,6 +570,70 @@ namespace
                 juce::ignoreUnused (before);
                 tree->zoomTo ({});
                 check (tree->zoomed().empty(), "step editor: zoom out");
+
+                // Random clicks (plain, Shift / Alt, left / right, Ctrl) anywhere on the step editor never crash it.
+                {
+                    juce::Random rng (7);
+                    const juce::ModifierKeys mods[] = {
+                        {}, juce::ModifierKeys (juce::ModifierKeys::shiftModifier | juce::ModifierKeys::leftButtonModifier),
+                        juce::ModifierKeys (juce::ModifierKeys::altModifier | juce::ModifierKeys::leftButtonModifier),
+                        juce::ModifierKeys (juce::ModifierKeys::shiftModifier | juce::ModifierKeys::rightButtonModifier),
+                        juce::ModifierKeys (juce::ModifierKeys::altModifier | juce::ModifierKeys::rightButtonModifier),
+                        juce::ModifierKeys (juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::leftButtonModifier) };
+                    auto source = juce::Desktop::getInstance().getMainMouseSource();
+                    for (int n = 0; n < 1500; ++n)
+                    {
+                        const juce::Point<float> at (rng.nextFloat() * (float) tree->getWidth(), 30.0f + 38.0f * (float) rng.nextInt (5) + 10.0f);
+                        const int pick = rng.nextInt (10); const auto m = mods[pick < 4 ? 1 + (pick & 1) : pick < 6 ? 0 : pick - 3 < 6 ? pick - 3 : 5];
+                        const auto now = juce::Time::getCurrentTime();
+                        juce::MouseEvent e (source, at, m, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, tree, tree, now, at, now, 1, false);
+                        tree->mouseMove (e);
+                        tree->mouseDown (e);
+                        if (rng.nextInt (20) == 0) tree->zoomTo ({});
+                        pump (1);
+                        tree->setSize (tree->getWidth(), tree->heightFor());
+                        juce::Image img (juce::Image::ARGB, tree->getWidth(), std::max (1, tree->getHeight()), true);
+                        juce::Graphics g (img);
+                        tree->paintEntireComponent (g, false);
+                        juce::ignoreUnused (tree->getTooltip());
+                    }
+                    // Then the pattern changes under the zoom (a preset): the step editor must not read the old path.
+                    tree->zoomTo ({ 0 });
+                    selectItem (comboWithItem (root, "3:2"), "3:2");
+                    const juce::Point<float> p0 (40.0f, 50.0f);
+                    tree->mouseMove (juce::MouseEvent (source, p0, {}, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, tree, tree,
+                                                       juce::Time::getCurrentTime(), p0, juce::Time::getCurrentTime(), 1, false));
+                    juce::ignoreUnused (tree->heightFor(), tree->getTooltip());
+                    {
+                        juce::Image img (juce::Image::ARGB, tree->getWidth(), std::max (1, tree->getHeight()), true);
+                        juce::Graphics g (img);
+                        tree->paintEntireComponent (g, false);
+                    }
+                    check (tree->zoomed().empty(), "step editor: a preset under the zoom goes back to the whole cycle");
+
+                    // Every layer removed (the last one too): the tab still paints, plays, writes and saves; + Layer = 1 step.
+                    auto* panelP = dynamic_cast<PolyrhythmPanel*> (polyPanel);
+                    while (proc.polyrhythm.numLayers > 0) { panelP->removeLayer (0); pump (20); }
+                    writePng (polyPanel->createComponentSnapshot (polyPanel->getLocalBounds()), "polyrhythm-empty.jpg");
+                    {
+                        juce::AudioBuffer<float> ea (2, 512);
+                        juce::MidiBuffer em;
+                        proc.setPolyPlaying (true);
+                        for (int k = 0; k < 50; ++k) { ea.clear(); em.clear(); proc.processBlock (ea, em); }
+                        proc.setPolyPlaying (false);
+                    }
+                    check (gl::polyFromText (gl::polyToText (proc.polyrhythm)).numLayers == 0, "no layers: saved and loaded as none");
+                    click (button (polyPanel, "+ Layer"), "+ Layer");
+                    pump (20);
+                    check (proc.polyrhythm.numLayers == 1 && proc.polyrhythm.layers[0].pulses == 1, "+ Layer adds a layer with one step");
+                    panelP->keyPressed (juce::KeyPress ('d', juce::ModifierKeys::commandModifier, 0));
+                    pump (10);
+                    check (proc.polyrhythm.numLayers == 2 && proc.polyrhythm.layers[1].patternText() == proc.polyrhythm.layers[0].patternText()
+                           && proc.polyrhythm.layers[1].colour != proc.polyrhythm.layers[0].colour, "Ctrl + D copies the selected layer");
+                    panelP->undo();
+                    panelP->undo();
+                    panelP->undo();
+                }
             }
             // A polymeter: 5 against 7 on 16ths over the beat, seen in its 2nd cycle (the groups have moved).
             selectItem (comboWithItem (root, "5 vs 7 on 16ths (own lengths)"), "5 vs 7 on 16ths (own lengths)");
@@ -505,6 +645,108 @@ namespace
                 for (int i = 0; i < 300; ++i) { meterAudio.clear(); meterMidi.clear(); proc.processBlock (meterAudio, meterMidi); }
                 pump (40);
                 writePng (polyPanel->createComponentSnapshot (polyPanel->getLocalBounds()), "polymeter.jpg");
+                if (auto* full = findComp<juce::ToggleButton> (polyPanel, [] (juce::ToggleButton& t) { return t.getButtonText() == "Full period"; }))
+                {
+                    full->setToggleState (true, juce::sendNotificationSync);
+                    pump (40);
+                    writePng (polyPanel->createComponentSnapshot (polyPanel->getLocalBounds()), "polymeter-full.jpg");
+                    // Only the own lengths heard (the beat muted): the ruler counts 1 to 35 sixteenths, not cycles.
+                    proc.polyrhythm.layers[2].muted = true;
+                    dynamic_cast<PolyrhythmPanel*> (polyPanel)->refresh();
+                    pump (40);
+                    check (gl::polyPeriod (proc.polyrhythm) == 8.75, "5 and 7 sixteenths line up after 35 sixteenths");
+                    writePng (polyPanel->createComponentSnapshot (polyPanel->getLocalBounds()), "polymeter-count.jpg");
+                    proc.polyrhythm.layers[2].muted = false;
+                    dynamic_cast<PolyrhythmPanel*> (polyPanel)->refresh();
+                    pump (20);
+                    // Own presets: a snapshot saved, the tab changed, the snapshot loaded = everything back (a test folder).
+                    {
+                        auto* panel = dynamic_cast<PolyrhythmPanel*> (polyPanel);
+                        panel->snapshotFolder = outDir.getChildFile ("rhythm-presets-test");
+                        panel->snapshotFolder.deleteRecursively();
+                        const auto before = gl::polyToText (proc.polyrhythm);
+                        check (panel->saveSnapshot ("Test 5 vs 7") && comboWithItem (root, "Test 5 vs 7") != nullptr
+                               && comboWithItem (root, "Save as preset...") != nullptr, "a rhythm preset is saved and listed");
+                        proc.polyrhythm.bpm = 133.0;
+                        proc.polyrhythm.layers[0].pulses = 3;
+                        full->setToggleState (false, juce::sendNotificationSync);
+                        panel->refresh();
+                        pump (10);
+                        check (panel->loadSnapshot (panel->snapshotFolder.getChildFile ("Test 5 vs 7.glpoly"))
+                               && gl::polyToText (proc.polyrhythm) == before && full->getToggleState(),
+                               "loading a rhythm preset brings everything back");
+                        panel->snapshotFolder.deleteRecursively();
+                        panel->refreshPresetBox();
+                        pump (10);
+
+                        // One Undo for the whole app: a rhythm change, then a write into Play & Write; Ctrl + Z takes back
+                        // the write (Play & Write opens), then the rhythm change (the Polyrhythm tab opens); Ctrl + Y redoes.
+                        const auto rhythm0 = gl::polyToText (proc.polyrhythm);
+                        const auto phrase0 = gl::phraseToText (proc.phrase);
+                        panel->duplicateLayer (0);
+                        const auto rhythm1 = gl::polyToText (proc.polyrhythm);
+                        click (button (root, "Write to Play & Write"), "Write to Play & Write");
+                        pump (10);
+                        const auto phrase1 = gl::phraseToText (proc.phrase);
+                        const juce::KeyPress undoKey ('z', juce::ModifierKeys::commandModifier, 0), redoKey ('y', juce::ModifierKeys::commandModifier, 0);
+                        ed->keyPressed (undoKey);
+                        pump (10);
+                        check (gl::phraseToText (proc.phrase) == phrase0 && gl::polyToText (proc.polyrhythm) == rhythm1 && tabs->getCurrentTabIndex() == 1,
+                               "Ctrl + Z takes back the write (Play & Write opens)");
+                        ed->keyPressed (undoKey);
+                        pump (10);
+                        check (gl::polyToText (proc.polyrhythm) == rhythm0 && tabs->getCurrentTabIndex() == 5, "Ctrl + Z then takes back the rhythm change");
+                        ed->keyPressed (redoKey);
+                        ed->keyPressed (redoKey);
+                        pump (10);
+                        check (gl::polyToText (proc.polyrhythm) == rhythm1 && gl::phraseToText (proc.phrase) == phrase1 && tabs->getCurrentTabIndex() == 1,
+                               "Ctrl + Y redoes both");
+                        ed->keyPressed (undoKey);
+                        ed->keyPressed (undoKey);
+                        pump (10);
+                        tabs->setCurrentTabIndex (5);
+                        pump (10);
+                    }
+                    // Loops: layer 1 gets 4 loops (the loops box acts on the selected layer); loop 4 gets a fill.
+                    dynamic_cast<PolyrhythmPanel*> (polyPanel)->selectLayer (0);
+                    if (auto* loops = findComp<juce::Slider> (polyPanel, [] (juce::Slider& s) { return s.getTooltip().startsWith ("Loops"); }))
+                    {
+                        loops->setValue (4.0, juce::sendNotificationSync);
+                        pump (40);
+                        check (proc.polyrhythm.layers[0].loops == 4 && proc.polyrhythm.layers[0].pulses == 4, "the Loops box sets the selected layer's loops");
+                        gl::polySetParts (proc.polyrhythm.layers[0], 15, 4, true);   // loop 4's first step: 4 fast hits
+                        dynamic_cast<PolyrhythmPanel*> (polyPanel)->refresh();
+                        pump (40);
+                        writePng (polyPanel->createComponentSnapshot (polyPanel->getLocalBounds()), "polymeter-loops.jpg");
+                        loops->setValue (1.0, juce::sendNotificationSync);
+                        pump (20);
+                    }
+                    else check (false, "the Loops box is there");
+                    // Changing meters: 7/8 then 9/8 (the hi-hat layer is on "Cycle": it spreads over each bar).
+                    if (auto* barsBox = findComp<juce::TextEditor> (polyPanel, [] (juce::TextEditor& t) { return t.getTooltip().startsWith ("Bars"); }))
+                    {
+                        barsBox->setText ("7/8 9/8", juce::dontSendNotification);
+                        barsBox->onReturnKey();
+                        pump (40);
+                        check (proc.polyrhythm.numBars == 2 && proc.polyrhythm.bars[1] == 4.5, "the Bars box sets 7/8 9/8");
+                        {
+                            juce::AudioBuffer<float> ba (2, 512);
+                            juce::MidiBuffer bm;
+                            proc.setPolyPlaying (true);
+                            for (int k = 0; k < 120; ++k) { ba.clear(); bm.clear(); proc.processBlock (ba, bm); }
+                            pump (40);
+                            writePng (polyPanel->createComponentSnapshot (polyPanel->getLocalBounds()), "polymeter-bars.jpg");
+                            proc.setPolyPlaying (false);
+                        }
+                        barsBox->setText ({}, juce::dontSendNotification);
+                        barsBox->onReturnKey();
+                        pump (20);
+                        check (proc.polyrhythm.numBars == 0, "an empty Bars box = no bar list");
+                    }
+                    else check (false, "the Bars box is there");
+                    full->setToggleState (false, juce::sendNotificationSync);
+                }
+                else check (false, "the Full period switch is there");
                 proc.setPolyPlaying (false);
             }
             // Moving a layer: the 5-sixteenth layer from the top to the bottom, then Undo puts it back.
@@ -620,6 +862,69 @@ namespace
         check (proc.trainer.totalAsked() == asked && asked > 0, "one click must not erase practice history");
         click (button (root, "Confirm reset"), "confirm reset");
         check (proc.trainer.totalAsked() == 0, "confirmed reset clears history");
+
+        // Back: the question before comes back ("1 back"); Next goes forward through it before asking a new one.
+        {
+            auto prompt = [&] { auto* l = findComp<juce::Label> (root, [] (juce::Label& x) { return x.getText().startsWith ("Listen"); });
+                                return l != nullptr ? l->getText() : juce::String(); };
+            click (button (root, "Next"), "Next");
+            const auto first = proc.work.question->shown;
+            click (button (root, "Next"), "Next");
+            const auto second = proc.work.question->shown;
+            click (button (root, "Back"), "Back");
+            check (proc.work.question->shown == first && prompt().contains ("(1 back)"), "Back shows the question before");
+            click (button (root, "Next"), "Next");
+            check (proc.work.question->shown == second && ! prompt().contains ("back"), "Next goes forward to the newest question");
+            // Play again follows the "Play as" boxes: only "All at once" ticked = the open question is played all at once.
+            auto setTick = [&] (const char* name, bool on) { if (auto* t = toggle (root, name)) { t->setToggleState (on, juce::dontSendNotification); t->onClick(); } };
+            setTick ("All at once", true);
+            setTick ("Top to bottom", false);
+            setTick ("Bottom to top", false);
+            check (proc.work.question->strum == gl::ChordStrum::Together && prompt().contains ("all notes at once"),
+                   "unticking the way it was played changes the open chord question");
+            setTick ("Top to bottom", true);
+            setTick ("All at once", false);
+            // The strum is timed on the audio thread: 40 ms between strings, the same every time.
+            click (button (root, "Play again"), "Play again");
+            std::vector<long long> ons;
+            juce::AudioBuffer<float> strumAudio (2, 512);
+            juce::MidiBuffer strumMidi;
+            for (long long at = 0; at < 512 * 100; at += 512)
+            {
+                strumAudio.clear();
+                strumMidi.clear();
+                proc.processBlock (strumAudio, strumMidi);
+                for (const auto meta : strumMidi)
+                    if (meta.getMessage().isNoteOn()) ons.push_back (at + meta.samplePosition);
+            }
+            // (the tool's sample rate is not known here: every gap must be the same, 40 ms at 44.1 to 96 kHz)
+            bool even = ons.size() >= 3 && ons.size() == proc.work.question->shown.size() && ons[1] - ons[0] >= 1764 && ons[1] - ons[0] <= 3840;
+            for (size_t i = 1; i < ons.size(); ++i)
+                even = even && ons[i] - ons[i - 1] == ons[1] - ons[0];
+            check (even, "the trainer's strum is 40 ms between strings, to the sample");
+            // The built-in sound: the same note picked again (after a different wait) sounds exactly the same.
+            {
+                gl::PluckSynth pluck;
+                pluck.prepare (48000.0);
+                auto pick = [&pluck] (int waitSamples)
+                {
+                    juce::AudioBuffer<float> wait (2, waitSamples), out (2, 4096);
+                    juce::MidiBuffer off, on;
+                    off.addEvent (juce::MidiMessage::noteOff (2, 52), 0);
+                    on.addEvent (juce::MidiMessage::noteOn (2, 52, (juce::uint8) 100), 0);
+                    wait.clear();
+                    pluck.render (wait, off);
+                    out.clear();
+                    pluck.render (out, on);
+                    return out;
+                };
+                const auto first = pick (100);
+                const auto second = pick (1234);
+                bool same = true;
+                for (int i = 0; i < 4096; ++i) same = same && std::abs (first.getSample (0, i) - second.getSample (0, i)) < 1.0e-6f;
+                check (same, "the built-in sound: a note picked again sounds exactly the same");
+            }
+        }
         clearSounding (proc);
         tabs->setCurrentTabIndex (0);
         proc.liveNoteOn (0, 3);
@@ -818,6 +1123,7 @@ namespace
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
+    std::setvbuf (stdout, nullptr, _IONBF, 0);
     outDir = juce::File (argc > 1 ? juce::String (argv[1]) : juce::File::getCurrentWorkingDirectory().getFullPathName());
     outDir.createDirectory();
 

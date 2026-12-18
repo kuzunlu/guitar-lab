@@ -42,7 +42,7 @@ namespace gl
             out.push_back (cc (0, ch, 100, 127));
         }
 
-        // Linear interpolation of the bend curve at position 0..1.
+        // The bend curve at position 0..1: each part shaped as its end point says (smooth by default).
         double bendAt (const std::vector<BendPoint>& pts, double pos)
         {
             if (pts.empty())             return 0.0;
@@ -55,8 +55,7 @@ namespace gl
                     const auto& b = pts[i];
                     const double span = b.position - a.position;
                     double t = span <= 0 ? 1.0 : (pos - a.position) / span;
-                    t = t * t * (3.0 - 2.0 * t); // smooth start and end, like a real finger
-                    return a.semitones + (b.semitones - a.semitones) * t;
+                    return a.semitones + (b.semitones - a.semitones) * curveAt (b.shape, t);
                 }
             }
             return pts.back().semitones;
@@ -75,42 +74,7 @@ namespace gl
         // Pitch offset (semitones) at "pos" (0..1) of the note. secondsPerBeat = the tempo (vibrato speed in Hz).
         double pitchOffset (const NoteEvent& n, double pos, double secondsPerBeat, double lengthBeats)
         {
-            double st = bendAt (n.bend, pos);
-
-            switch (n.slide)
-            {
-                case SlideType::SlideTo:
-                {
-                    const double from = n.slideStart;
-                    const double to   = from + (1.0 - from) * 0.8; // arrive a bit before the end
-                    if (pos > from)
-                    {
-                        const double t = std::min (1.0, (pos - from) / std::max (0.001, to - from));
-                        st += (n.slideToFret - n.fret) * t;
-                    }
-                    break;
-                }
-                case SlideType::SlideInBelow:
-                case SlideType::SlideInAbove:
-                {
-                    const double inLen = n.slideInLength > 0.0 ? n.slideInLength                     // set by the Slide buttons
-                                                               : std::min (0.25, 0.5 / std::max (0.25, lengthBeats)); // about half a beat max
-                    const double sign  = n.slide == SlideType::SlideInBelow ? -1.0 : 1.0;
-                    if (pos < inLen)
-                        st += sign * n.slideDistance * (1.0 - pos / inLen);
-                    break;
-                }
-                case SlideType::SlideOutDown:
-                case SlideType::SlideOutUp:
-                {
-                    const double sign = n.slide == SlideType::SlideOutDown ? -1.0 : 1.0;
-                    if (pos > n.slideStart)
-                        st += sign * n.slideDistance * (pos - n.slideStart) / std::max (0.001, 1.0 - n.slideStart);
-                    break;
-                }
-                case SlideType::None:
-                    break;
-            }
+            double st = bendSlideAt (n, pos, lengthBeats);
 
             if (n.vibrato && pos > n.vibratoDelay)
             {
@@ -132,6 +96,42 @@ namespace gl
 
             return st;
         }
+    }
+
+    std::pair<double, double> slideSpan (const NoteEvent& n, double lengthBeats)
+    {
+        switch (n.slide)
+        {
+            case SlideType::SlideTo:   // the usual: arrive a bit before the end
+                return { n.slideStart, n.slideEnd > n.slideStart ? n.slideEnd : n.slideStart + (1.0 - n.slideStart) * 0.8 };
+            case SlideType::SlideOutDown:
+            case SlideType::SlideOutUp:
+                return { n.slideStart, n.slideEnd > n.slideStart ? n.slideEnd : 1.0 };
+            case SlideType::SlideInBelow:
+            case SlideType::SlideInAbove:   // set by the Slide buttons, else about half a beat at most
+                return { 0.0, n.slideInLength > 0.0 ? n.slideInLength : std::min (0.25, 0.5 / std::max (0.25, lengthBeats)) };
+            case SlideType::None:
+                break;
+        }
+        return { 0.0, 0.0 };
+    }
+
+    double bendSlideAt (const NoteEvent& n, double pos, double lengthBeats)
+    {
+        double st = bendAt (n.bend, pos);
+        if (n.slide == SlideType::None) return st;
+        const auto [from, to] = slideSpan (n, lengthBeats);
+        const double t = curveAt (n.slideShape, (pos - from) / std::max (0.001, to - from));   // 0 before, 1 after
+        switch (n.slide)
+        {
+            case SlideType::SlideTo:      st += (n.slideToFret - n.fret) * t; break;
+            case SlideType::SlideInBelow: st -= n.slideDistance * (1.0 - t); break;
+            case SlideType::SlideInAbove: st += n.slideDistance * (1.0 - t); break;
+            case SlideType::SlideOutDown: st -= n.slideDistance * t; break;
+            case SlideType::SlideOutUp:   st += n.slideDistance * t; break;
+            case SlideType::None:         break;
+        }
+        return st;
     }
 
     int pitchBendValue (double semitones, int bendRange)

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace gl
@@ -63,4 +64,9 @@ namespace gl
 
     // Pitch bend value (0..16383) for a number of semitones.
     int pitchBendValue (double semitones, int bendRange);
+
+    // Where a note's slide glides (0..1 of the note): its start and end. Slide in: from 0; none: { 0, 0 }.
+    std::pair<double, double> slideSpan (const NoteEvent& n, double lengthBeats);
+    // The note's bends and slides at pos (0..1), in semitones; no vibrato (the curve strip draws this).
+    double bendSlideAt (const NoteEvent& n, double pos, double lengthBeats);
 }

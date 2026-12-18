@@ -131,7 +131,6 @@ public:
             std::vector<gl::Voicing> voicings;
             std::vector<int> voicingChoice;
         };
-        std::vector<ReharmState> reharmUndo;
 
         // Trainer
         std::optional<gl::Question> question;
@@ -139,6 +138,17 @@ public:
         bool answered = false;
         juce::String trainerFeedback;
         bool trainerFeedbackGood = true;
+        // Questions asked before (the Trainer's Back button), oldest first, at most 50; trainerAt = the one shown.
+        struct PastQuestion
+        {
+            gl::Question question;
+            std::vector<gl::FretPos> clicked, missed, wrong;
+            bool answered = false;
+            juce::String feedback;
+            bool good = true;
+        };
+        std::vector<PastQuestion> trainerHistory;
+        int trainerAt = -1;
 
         // Calibration wizard (paused while the window is closed: it waits for Listen again)
         gl::CalibrationSession calSession;
@@ -160,8 +170,6 @@ public:
         bool calConfirmed = false;               // the player said the last step was right (Finish): learning may start
 
         // Play & Write
-        std::vector<std::string> phraseUndo;
-        std::vector<std::string> phraseRedo;     // what Undo took back (Ctrl + Y); a new change clears it
         std::vector<gl::NoteEvent> clipboard;
         double phraseCursor = 0.0;
         int phraseSelected = -1;
@@ -173,11 +181,16 @@ public:
         unsigned phraseIdeaRound = 0;
         gl::Key phraseIdeaKey;
 
-        // Polyrhythm: Undo / Redo (the whole tab as polyToText). polyCurrent = the state after the last change; a change
-        // after a pause (or a checkpoint) starts a new step, so one slider drag is one step.
-        std::vector<std::string> polyUndo, polyRedo;
+        // Polyrhythm: polyCurrent = the tab after its last change (polyToText); a change after a pause (or a checkpoint)
+        // starts a new Undo step, so one slider drag is one step.
         std::string polyCurrent;
         double polyLastChange = 0.0;
+
+        // The whole app's Undo / Redo (Ctrl + Z / Ctrl + Y, and the Undo buttons). A step is how the work was before a
+        // change: the phrase, the polyrhythm and the Reharm Lab together, and the tab it was made on, so a change that
+        // crosses tabs (Re-time selection, Write to Play & Write, To Reharm Lab...) comes back in one step.
+        struct AppStep { std::string phrase, poly; ReharmState reharm; int tab = 0; };
+        std::vector<AppStep> undoSteps, redoSteps;
     } work;
     int  reharmKeyTonic = 0;
     bool reharmKeyMinor = false;
@@ -190,8 +203,21 @@ public:
     void liveNoteOn  (int string, int fret);
     void liveNoteOff (int string);
     void allLiveNotesOff();              // stops every string (before a new chord is played)
+
+    // Undo (message thread): the work as it is now, as a step made on `tab` (polyBefore: the polyrhythm as it was before
+    // a change already made); rememberStep adds it (Redo is cleared; nothing is added when nothing changed since the last
+    // step); dropLastStep takes back the step just added when the change did not happen.
+    PanelWork::AppStep currentStep (int tab, const std::string* polyBefore = nullptr) const;
+    void rememberStep (int tab, const std::string* polyBefore = nullptr);
+    void dropLastStep();
     void liveBend    (int string, double semitones);
     void liveRaw     (const juce::MidiMessage& m);
+
+    // Notes at exact times from now (the Trainer's chords and intervals): the audio thread starts and stops them, so a
+    // strum's spacing is the same every time (message-thread timers can be 10-15 ms late). A new call replaces what is
+    // still waiting and stops the notes it started; an empty list just stops.
+    struct TimedSpot { gl::FretPos pos; double onMs = 0.0, offMs = 0.0; };
+    void playTimed (const std::vector<TimedSpot>& spots);
 
     // Internal transport (used when "sync to host" is off or the host is stopped).
     void setInternalPlaying (bool shouldPlay, double fromBeat = 0.0);   // fromBeat: where Play starts (beats)
@@ -331,6 +357,7 @@ private:
     int audioPolyVersion = -1;
     std::atomic<bool> polyPlaying { false }, polyRestart { false };
     double polyClock = 0.0;               // beats since Play
+    uint32_t polyDice = 0x9e3779b9u;      // the dice for hits that play only sometimes (a small fixed generator)
     gl::PercussionVoices percussion;
     std::vector<float> polyMix;           // one block of the hits (mono), sized in prepareToPlay
     void allNotesOff (juce::MidiBuffer& out, int samplePos);
@@ -338,6 +365,18 @@ private:
 
     gl::PluckSynth synth;
     juce::MidiMessageCollector liveCollector;
+
+    // playTimed: the list waiting for the audio thread (under timedLock), and the one it plays (audio thread only).
+    struct TimedNote { int channel = 1, note = 60, velocity = 100; double onMs = 0.0, offMs = 0.0; bool on = false, done = false; };
+    static constexpr int kMaxTimed = 16;
+    juce::SpinLock timedLock;
+    std::array<TimedNote, kMaxTimed> timedWaiting;
+    int numTimedWaiting = 0;
+    bool timedNew = false;
+    std::array<TimedNote, kMaxTimed> timedNotes;
+    int numTimed = 0;
+    double timedElapsedMs = 0.0;
+    void renderTimed (juce::MidiBuffer& out, int numSamples);
     juce::MidiBuffer midiOutput;
     juce::MidiBuffer partMidi, wholeMidi; // only for a block bigger than prepareToPlay said (processBlock)
 

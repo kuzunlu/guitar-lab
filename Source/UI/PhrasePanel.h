@@ -94,8 +94,50 @@ namespace gl
         bool dragging = false;
     };
 
+    class PhrasePanel;
+
+    // Under the tab view: the selected note's pitch over its length. Bend points to drag (double-click adds one, right-click:
+    // remove it or the shape of the move into it); a slide's start and end to drag, and its shape (right-click).
+    class CurveStrip : public juce::Component, public juce::TooltipClient
+    {
+    public:
+        explicit CurveStrip (PhrasePanel& o) : owner (o) {}
+        void update();   // the panel's timer: repaints when the selected note changed
+        void paint (juce::Graphics&) override;
+        void mouseDown (const juce::MouseEvent&) override;
+        void mouseDrag (const juce::MouseEvent&) override;
+        void mouseUp (const juce::MouseEvent&) override;
+        void mouseDoubleClick (const juce::MouseEvent&) override;
+        void mouseMove (const juce::MouseEvent&) override;
+        void mouseExit (const juce::MouseEvent&) override;
+        juce::String getTooltip() override;
+
+    private:
+        PhrasePanel& owner;
+        NoteEvent* note() const;                 // the selected note (the one the controls show); nullptr = none
+        juce::Rectangle<float> plot() const;     // where the curve is drawn
+        struct Range { double low = -0.5, high = 2.5; };
+        Range range (const NoteEvent& n) const;  // semitones shown
+        float xOf (double pos) const;
+        float yOf (double semitones, const Range& r) const;
+        double posAt (float x, const NoteEvent& n, bool fine) const;          // snapped to the beat grid unless fine
+        double semitonesAt (float y, const Range& r, bool fine) const;        // snapped to quarter steps unless fine
+        // What is under the mouse: a bend point (index), or a slide handle (-2 = start, -3 = end); -1 = nothing.
+        int hitAt (juce::Point<float> p) const;
+        void edited (bool final);   // the note changed: heard / redrawn; final = one Undo step done, the panel updated
+        void shapeMenu (int point);  // right-click
+
+        int dragging = -1;          // as hitAt
+        bool undoPushed = false;
+        int hover = -1;
+        Range dragRange;            // kept while dragging (the strip does not rescale under the mouse)
+        juce::String shown;         // what was drawn last (update repaints when it changes)
+        juce::String signature() const;   // the selected note's place and curve, as text
+    };
+
     class PhrasePanel : public juce::Component
     {
+        friend class CurveStrip;
     public:
         PhrasePanel (GuitarLabProcessor& p, FretboardComponent& board);
         ~PhrasePanel() override;
@@ -123,6 +165,12 @@ namespace gl
         void writeChords (const std::vector<std::pair<Voicing, double>>& chords, bool replace);
         // The Polyrhythm tab's layers, `cycles` cycles at the cursor (the cursor moves after them). One Undo step.
         void writePolyrhythm (const Polyrhythm& poly, int cycles);
+        // The selected notes onto the Polyrhythm tab's hits (polyRetimeNotes). One Undo step.
+        void retimeSelection (const Polyrhythm& poly, int cycles);
+        // The app's Undo / Redo (the editor runs them for every tab), and a phrase from an Undo step put back.
+        std::function<void()> onUndo, onRedo;
+        void restorePhrase (const std::string& text);
+        std::vector<int> selectedNotes() const { return selectedIndices(); }
         std::function<void()> onHeightChanged;
 
         void resized() override;
@@ -218,6 +266,9 @@ namespace gl
 
         TabView tab;
         juce::Viewport tabViewport;
+        CurveStrip curve { *this };
+        juce::ToggleButton curveToggle { "Curve" };   // the curve strip under the tab view
+        static constexpr int kCurveHeight = 132;
 
         juce::ToggleButton writeToggle { "Write mode" };
         juce::ComboBox directionBox;                     // Guitar: melody (one after another) / chord (stacked)
@@ -335,8 +386,6 @@ namespace gl
         juce::String tapKeys() const;          // the keys from tapKeysBox (upper case, at most 2), "J" if empty
 
         std::vector<FretPos> chordBuilder;
-        std::vector<std::string>& undoStack = proc.work.phraseUndo; // kept in the processor: survives closing the window
-        std::vector<std::string>& redoStack = proc.work.phraseRedo;
         int restoreViewX = -1;                 // scroll position to put back after the first layout
         juce::Rectangle<int> commandArea;      // the strip with play / record / edit / export (drawn in paint)
         static constexpr int kTabViewHeight = 240; // the tab view at least (it gets the extra height of a tall window)

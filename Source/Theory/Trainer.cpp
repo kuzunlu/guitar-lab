@@ -264,7 +264,13 @@ namespace gl
                 else
                     q.shown = { p };
                 q.playTogether = true;
-                q.prompt = "Listen: what kind of chord is it?";
+                std::vector<ChordStrum> ways;
+                if (focus_.chordTogether) ways.push_back (ChordStrum::Together);
+                if (focus_.chordTopDown)  ways.push_back (ChordStrum::TopDown);
+                if (focus_.chordBottomUp) ways.push_back (ChordStrum::BottomUp);
+                if (ways.empty()) ways.push_back (ChordStrum::TopDown);
+                q.strum = ways[std::uniform_int_distribution<size_t> (0, ways.size() - 1) (rng)];
+                q.prompt = earChordPrompt (q.strum);
                 break;
             }
 
@@ -287,6 +293,13 @@ namespace gl
         if (! q.shown.empty())
             record (q.shown.front(), ok, seconds);
         return ok;
+    }
+
+    std::string earChordPrompt (ChordStrum strum)
+    {
+        return strum == ChordStrum::Together ? "Listen: what kind of chord is it? (all notes at once)"
+             : strum == ChordStrum::TopDown  ? "Listen: what kind of chord is it? (strummed top to bottom)"
+                                             : "Listen: what kind of chord is it? (strummed bottom to top)";
     }
 
     const std::vector<ChordQuality>& earChordQualities()

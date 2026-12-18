@@ -65,6 +65,9 @@ namespace gl
         void refresh();                 // after the instrument changed or a project was loaded
         void restoreUi();               // after a project was loaded: the controls come back
         void setProgression (const juce::String& text) { input.setText (text, juce::dontSendNotification); parseInput(); }
+        // The app's Undo (the editor runs it for every tab), and the Reharm Lab from an Undo step put back.
+        std::function<void()> onUndo;
+        void restore (const GuitarLabProcessor::PanelWork::ReharmState& s);
         std::vector<FretboardComponent::Mark> marks() const;
         std::map<PitchClass, juce::Colour> chordLayer() const; // for the piano
 
@@ -160,7 +163,6 @@ namespace gl
         juce::TextButton reharmButton { "Reharmonize" }, newIdeaButton { "New idea" }, resetButton { "Reset" },
                          nextVoicingButton { "Next voicing" }, applyButton { "Apply suggestion" }, sendButton { "Send to phrase" },
                          showAllButton { "Show all" }, undoButton { "Undo" }, playButton { "Play" }, sendAtCursorButton { "Add at cursor" };
-        std::vector<GuitarLabProcessor::PanelWork::ReharmState>& undoStack = proc.work.reharmUndo;
         // Play: when it started, the chord sounding (loop * 1000 + card), when that chord started, the strings still to strum
         double playStartMs = 0.0, chordStartMs = 0.0;
         int playingKey = -1;

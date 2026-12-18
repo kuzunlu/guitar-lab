@@ -584,31 +584,17 @@ namespace gl
     void ReharmPanel::pushUndo()
     {
         // The state before the change: the input as last read (the text box may already hold the new text).
-        GuitarLabProcessor::PanelWork::ReharmState s { proc.reharmInput, proc.reharmKeyTonic, proc.reharmKeyMinor, result, voicings, voicingChoice };
-        if (! undoStack.empty())
-        {
-            const auto& top = undoStack.back();
-            auto sameChords = [] (const std::vector<TimedChord>& a, const std::vector<TimedChord>& b)
-            {
-                return a.size() == b.size() && std::equal (a.begin(), a.end(), b.begin(), [] (const TimedChord& x, const TimedChord& y)
-                                                           { return x.chord == y.chord && x.beats == y.beats && x.substituted == y.substituted; });
-            };
-            if (top.input == s.input && top.keyTonic == s.keyTonic && top.keyMinor == s.keyMinor && sameChords (top.result, s.result)
-                && top.voicings == s.voicings)
-                return;   // nothing changed since the last one
-        }
-        undoStack.push_back (std::move (s));
-        if (undoStack.size() > 100)
-            undoStack.erase (undoStack.begin());
+        proc.rememberStep (3);   // the Reharm Lab's place in the tab row
         undoButton.setEnabled (true);
     }
 
     void ReharmPanel::undo()
     {
-        if (undoStack.empty())
-            return;
-        const auto s = undoStack.back();
-        undoStack.pop_back();
+        if (onUndo) onUndo();
+    }
+
+    void ReharmPanel::restore (const GuitarLabProcessor::PanelWork::ReharmState& s)
+    {
         input.setText (s.input, juce::dontSendNotification);
         keyRoot.setSelectedId (s.keyTonic + 1, juce::dontSendNotification);
         keyMode.setSelectedId (s.keyMinor ? 2 : 1, juce::dontSendNotification);
@@ -746,7 +732,7 @@ namespace gl
         tonnetz.repaint();
         shuffleButton.setEnabled (! ideas.empty());
         useIdeaButton.setEnabled (ideaSelected >= 0);
-        undoButton.setEnabled (! undoStack.empty());
+        undoButton.setEnabled (! proc.work.undoSteps.empty());
         updateKeyInfo();
 
         if (selectedInResult && selectedIndex >= 0 && selectedIndex < (int) voicings.size())

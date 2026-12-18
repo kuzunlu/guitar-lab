@@ -45,6 +45,5 @@ namespace gl
         double sr = 44100.0;
         float gain = 0.5f;
         float brightness = 0.6f;
-        std::mt19937 rng { 1234 };
     };
 }
