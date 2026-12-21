@@ -10,6 +10,7 @@ GuitarLabProcessor::GuitarLabProcessor()
 {
     for (auto& f : soundingFret) f = -1;
     for (auto& b : soundingBend) b = 0.0f;
+    for (auto& b : soundingSlide) b = 0.0f;
     for (auto& n : externalNotes) n = false;
 
     for (auto* id : listenedParams())
@@ -700,10 +701,15 @@ void GuitarLabProcessor::renderPolyrhythm (juce::AudioBuffer<float>& audio, juce
         audio.addFrom (ch, 0, polyMix.data(), numSamples);
 }
 
-void GuitarLabProcessor::setInternalPlaying (bool shouldPlay, double fromBeat)
+void GuitarLabProcessor::setInternalPlaying (bool shouldPlay, double fromBeat, double stopAt)
 {
     if (shouldPlay && ! internalPlaying.load())
+    {
         internalPpq = std::max (0.0, fromBeat); // set before the flag, so the audio thread sees the reset
+        playStopAt = stopAt;
+    }
+    if (! shouldPlay)
+        playStopAt = -1.0;
     internalPlaying = shouldPlay;
 }
 
@@ -732,7 +738,10 @@ void GuitarLabProcessor::track (const juce::MidiMessage& m)
     {
         const int fret = m.getNoteNumber() - tuningCopy[(size_t) s].load();
         if (soundingFret[(size_t) s].load() == fret)
+        {
             soundingFret[(size_t) s] = -1;
+            soundingSlide[(size_t) s] = 0.0f;
+        }
     }
     else if (m.isPitchWheel())
     {
@@ -776,6 +785,9 @@ void GuitarLabProcessor::emitPhrase (juce::MidiBuffer& out, double ppqStart, dou
         {
             const int pos = juce::jlimit (0, numSamples - 1, (int) ((base + it->beat - ppqStart) * samplesPerBeat));
             out.addEvent (juce::MidiMessage (it->data, it->size), pos);
+            if ((it->data[0] & 0xF0) == 0xE0)   // a pitch bend: its slide part, so the fretboard moves the dot along the string
+                if (const int s = (it->data[0] & 0x0F) + 1 - firstChannelCopy.load(); s >= 0 && s < gl::kMaxStrings)
+                    soundingSlide[(size_t) s] = it->slide;
         }
     }
 }
@@ -901,8 +913,17 @@ void GuitarLabProcessor::processPart (juce::AudioBuffer<float>& audio, juce::Mid
         }
     }
 
+    // --- Playing a selection once: Play stops at its end (Guitar Lab's own Play only) ---
+    double stopAt = sync && hostPlaying ? -1.0 : playStopAt.load();
+    if (internalPlaying.load() && stopAt >= 0.0 && internalPpq >= stopAt - 1e-9)
+    {
+        internalPlaying = false;
+        playStopAt = -1.0;
+        stopAt = -1.0;
+    }
+
     // --- Loop a section (Guitar Lab's own Play only; the DAW has its own loop) ---
-    if (internalPlaying.load() && ! (sync && hostPlaying))
+    if (internalPlaying.load() && ! (sync && hostPlaying) && stopAt < 0.0)
     {
         const double ls = loopStart.load(), le = loopEnd.load();
         if (le > ls + 1e-6 && (internalPpq >= le - 1e-9 || internalPpq < ls - 1e-9))
@@ -1016,7 +1037,8 @@ void GuitarLabProcessor::processPart (juce::AudioBuffer<float>& audio, juce::Mid
     // --- The phrase ---
     if (playing && lock.isLocked())
     {
-        emitPhrase (out, ppqStart, ppqEnd, samplesPerBeat, numSamples);
+        emitPhrase (out, ppqStart, stopAt >= 0.0 && playing && ! (sync && hostPlaying) ? std::min (ppqEnd, stopAt) : ppqEnd,
+                    samplesPerBeat, numSamples);
         playheadBeat = std::fmod (ppqStart, loopLength);
         playheadMs = juce::Time::getMillisecondCounterHiRes();
     }

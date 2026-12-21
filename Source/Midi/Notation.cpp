@@ -381,16 +381,41 @@ namespace gl::notation
             int block = -1;               // a tuplet group written with the Tuplet box (kept exactly)
         };
 
-        // A tuplet group written with the Tuplet box: n notes in span beats from `from`, written n in the time of m.
+        // A tuplet group written with the Tuplet box: n notes in span beats from `from`, written n in the time of m. A group
+        // inside another (parent) lies on the parent's places or their halves ...; its notes are inside both brackets.
         struct Block
         {
             double from = 0.0, span = 0.0;
             int n = 0, m = 0;
             bool ok = true;
+            int lane = 0;                 // its voice (0 = stems up); notes of another rhythm against it go to the other
             int fromTick = 0, endTick = 0;
+            int parent = -1, level = 0;   // the group it is in (-1 = none) and how deep (0 = outer)
+            double writtenPlace = 0.0;    // one place's written length (quarter notes): a triplet 8th = 0.5
+            int fine = 0;                 // its places may split in halves this often (to a written 64th at most)
+            long long nn = 1, mm = 1;     // written ticks = real ticks * nn / mm (its n's and m's and those around it)
             int place() const { return (endTick - fromTick) / n; }   // ticks of one tuplet note
-            int unit() const  { return (endTick - fromTick) / m; }   // its written length in ticks
+            int sub() const   { return place() >> fine; }            // ticks of its finest part of a place
+            int unit() const  { return (int) std::llround (writtenPlace * kBeat); }   // its written length in ticks
         };
+
+        // The denominator of x as a fraction (1/3 -> 3, 0.4 -> 5), up to a million; 0 when it is none.
+        long long denominatorOf (double x)
+        {
+            long long p0 = 0, q0 = 1, p1 = 1, q1 = 0;
+            double r = x;
+            for (int i = 0; i < 32; ++i)
+            {
+                const double a = std::floor (r);
+                const long long p2 = (long long) a * p1 + p0, q2 = (long long) a * q1 + q0;
+                if (q2 > 1000000) return 0;
+                if (std::abs (x - (double) p2 / (double) q2) < 1.0e-9 * std::max (1.0, std::abs (x))) return q2;
+                p0 = p1; q0 = q1; p1 = p2; q1 = q2;
+                if (r - a < 1.0e-12) return q2;
+                r = 1.0 / (r - a);
+            }
+            return 0;
+        }
 
         struct VoiceChord
         {
@@ -419,64 +444,207 @@ namespace gl::notation
         // bar, every note of it sits on one of its places, no other note starts or ends inside it, and it does not
         // overlap another group; the tick unit becomes fine enough for it. Other groups are quantised like any note.
         auto unitOf = [] (const MeterChange& m) { return m.beatUnit == 2 || m.beatUnit == 8 || m.beatUnit == 16 ? m.beatUnit : 4; };
-        std::vector<Block> blocks;
-        std::map<const NoteEvent*, int> blockOf;
+        std::vector<Block> blocks;                // outer groups and the groups inside them (parents first)
+        std::map<const NoteEvent*, int> blockOf;  // a note's outer group
+        std::map<const NoteEvent*, std::vector<int>> chainOf;   // all its groups, outer to inner
+        std::map<const NoteEvent*, int> laneOf;   // the voice a note must be in: a written tuplet and a rhythm against it
+        auto onGrid = [] (double t, double from, double step)
+        {
+            const double k = (t - from) / step;
+            return std::abs (k - std::round (k)) < 1.0e-6;
+        };
         {
             for (auto* n : source)
             {
-                if (n->tuplet < 2 || n->tupletSpan <= 0.0) continue;
-                int found = -1;
-                for (size_t b = 0; b < blocks.size(); ++b)
-                    if (blocks[b].n == n->tuplet && std::abs (blocks[b].span - n->tupletSpan) < 1.0e-6
-                        && std::abs (blocks[b].from - n->tupletFrom) < 1.0e-6)
-                        found = (int) b;
-                if (found < 0)
+                int parent = -1;
+                for (const auto& g : tupletChain (*n))
                 {
-                    Block b;
-                    b.from = n->tupletFrom;
-                    b.span = n->tupletSpan;
-                    b.n = n->tuplet;
-                    const int barOfBlock = phrase.barAt (b.from);
-                    const double beatsOfMeter = b.span * unitOf (phrase.meterAt (barOfBlock)) / 4.0;   // the span in beats of its bar's time signature
-                    const int x = (int) std::lround (beatsOfMeter);
-                    b.m = tupletNormal (b.n, x);
-                    b.ok = x >= 1 && std::abs (beatsOfMeter - x) < 1.0e-6 && b.m != b.n && b.span / b.m >= 1.0 / 16.0 - 1.0e-9
-                        && std::abs (b.from * 16.0 - std::round (b.from * 16.0)) < 1.0e-6
-                        && barOfBlock == phrase.barAt (b.from + b.span - 1.0e-6);
-                    blocks.push_back (b);
-                    found = (int) blocks.size() - 1;
+                    if (g.n < 2 || g.span <= 0.0) break;
+                    int found = -1;
+                    for (size_t b = 0; b < blocks.size(); ++b)
+                        if (blocks[b].parent == parent && blocks[b].n == g.n && std::abs (blocks[b].span - g.span) < 1.0e-6
+                            && std::abs (blocks[b].from - g.from) < 1.0e-6)
+                            found = (int) b;
+                    if (found < 0)
+                    {
+                        Block b;
+                        b.from = g.from;
+                        b.span = g.span;
+                        b.n = g.n;
+                        b.parent = parent;
+                        if (parent < 0)
+                        {
+                            const int barOfBlock = phrase.barAt (b.from);
+                            // The span in beats of its bar's time signature: whole beats, or halves, quarters ... of one.
+                            const double beatsOfMeter = b.span * unitOf (phrase.meterAt (barOfBlock)) / 4.0;
+                            b.m = tupletNormal (b.n, beatsOfMeter);
+                            b.writtenPlace = b.span / b.m;
+                            b.ok = onGrid (beatsOfMeter * 16.0, 0.0, 1.0) && b.m != b.n && b.writtenPlace >= 1.0 / 16.0 - 1.0e-9
+                                && onGrid (b.from, 0.0, 1.0 / 16.0) && barOfBlock == phrase.barAt (b.from + b.span - 1.0e-6);
+                        }
+                        else
+                        {
+                            // Inside its parent, on the parent's places or their parts; counted in the parent's written places.
+                            const auto& pa = blocks[(size_t) parent];
+                            b.level = pa.level + 1;
+                            const double above = (double) pa.nn * pa.n / ((double) pa.mm * pa.m);
+                            b.m = tupletNormal (b.n, b.span * above / pa.writtenPlace);
+                            b.writtenPlace = b.span * above / b.m;
+                            const double paSub = pa.span / pa.n / (1 << pa.fine);
+                            b.ok = pa.ok && b.m != b.n && b.writtenPlace >= 1.0 / 16.0 - 1.0e-9
+                                && b.from > pa.from - 1.0e-6 && b.from + b.span < pa.from + pa.span + 1.0e-6
+                                && onGrid (b.from, pa.from, paSub) && onGrid (b.from + b.span, pa.from, paSub);
+                            b.nn = pa.nn * pa.n;
+                            b.mm = pa.mm * pa.m;
+                            if (b.nn > 10000000 || b.mm > 10000000) b.ok = false;   // too deep to count in whole ticks
+                        }
+                        while (b.writtenPlace / (1 << (b.fine + 1)) >= 1.0 / 16.0 - 1.0e-9 && b.fine < 6) ++b.fine;
+                        blocks.push_back (b);
+                        found = (int) blocks.size() - 1;
+                    }
+                    if (parent < 0) blockOf[n] = found;
+                    chainOf[n].push_back (found);
+                    parent = found;
                 }
-                blockOf[n] = found;
             }
+            // A block's own nn / mm count the block itself too (written ticks inside it).
+            for (auto& b : blocks) { b.nn *= b.n; b.mm *= b.m; }
+            // An edge of another note inside a group: on one of its places (a note of another rhythm is not).
             auto onPlace = [] (const Block& b, double t)
             {
                 const double k = (t - b.from) / (b.span / b.n);
                 return std::abs (k - std::round (k)) < 1.0e-6;
             };
+            // An edge of one of its own notes: on a place or a part of one, or inside a group in it, on that one's.
+            std::function<bool (int, double)> fitsIn = [&] (int bi, double t)
+            {
+                for (size_t c = 0; c < blocks.size(); ++c)
+                    if (blocks[c].parent == bi && blocks[c].ok && t > blocks[c].from + 1.0e-6 && t < blocks[c].from + blocks[c].span - 1.0e-6)
+                        return fitsIn ((int) c, t);
+                const auto& b = blocks[(size_t) bi];
+                return onGrid (t, b.from, b.span / b.n / (1 << b.fine));
+            };
+            // Another rhythm against a group (straight 8ths on another string under a triplet, or a second group: 3
+            // against 5) goes to the other voice: the higher part stems up, the lower stems down. Two parts at most: a
+            // note that fits neither voice (a third rhythm, played timing off the 64th grid) makes the group rounded.
+            auto overlaps = [] (const Block& a, const Block& c)
+            {
+                return a.from < c.from + c.span - 1.0e-6 && c.from < a.from + a.span - 1.0e-6;
+            };
+            auto inside = [] (const Block& a, double t) { return t > a.from + 1.0e-6 && t < a.from + a.span - 1.0e-6; };
+            auto pitchOf = [&inst] (const std::vector<const NoteEvent*>& notes)
+            {
+                double sum = 0.0;
+                for (auto* n : notes) sum += inst.noteAt ({ n->string, n->fret });
+                return notes.empty() ? 0.0 : sum / (double) notes.size();
+            };
+            // A group may count on a later group's notes going to the other voice; when that later group fails after all,
+            // everything is decided again with it out (its notes are then plain notes).
+            std::vector<bool> okAtFirst, refused (blocks.size(), false);
+            for (const auto& b : blocks) okAtFirst.push_back (b.ok);
+            std::vector<std::vector<const NoteEvent*>> againstOf (blocks.size());
+            for (bool again = true; again;)
+            {
+            again = false;
+            laneOf.clear();
+            for (size_t bi = 0; bi < blocks.size(); ++bi)
+            {
+                blocks[bi].ok = okAtFirst[bi] && ! refused[bi];
+                blocks[bi].lane = 0;
+                againstOf[bi].clear();
+            }
             for (size_t bi = 0; bi < blocks.size(); ++bi)
             {
                 auto& b = blocks[bi];
-                if (! b.ok) continue;
-                const double end = b.from + b.span;
+                if (! b.ok || b.parent >= 0) continue;   // groups inside groups go with their outer group
+                std::vector<const NoteEvent*> members, against;
                 for (auto* n : source)
                 {
+                    const bool member = blockOf.count (n) && blockOf[n] == (int) bi;
                     const double s = writtenStart (phrase, *n), e = n->start + n->length;
-                    for (double t : { s, e })
-                        if (t > b.from + 1.0e-6 && t < end - 1.0e-6 && ! onPlace (b, t)) b.ok = false;
-                    if (blockOf.count (n) && blockOf[n] == (int) bi && (s < b.from - 1.0e-6 || s > end - 1.0e-6)) b.ok = false;
+                    bool off = false;
+                    // A note of the group may end between its places (a short note): its written end is rounded below.
+                    if (inside (b, s) && ! (member ? fitsIn ((int) bi, s) : onPlace (b, s))) off = true;
+                    if (inside (b, e) && ! member && ! onPlace (b, e)) off = true;
+                    if (member && (off || s < b.from - 1.0e-6 || s > b.from + b.span - 1.0e-6)) b.ok = false;
+                    if (member) members.push_back (n);
+                    else if (off) against.push_back (n);
                 }
-                for (size_t o = 0; o < bi; ++o)
-                    if (blocks[o].ok && blocks[o].from < end - 1.0e-6 && b.from < blocks[o].from + blocks[o].span - 1.0e-6) b.ok = false;
+                if (! b.ok) continue;
+                // A note against it on one of its strings would cut its notes (a string sounds one note at a time).
+                for (auto* n : against)
+                    for (auto* m : members)
+                        if (m->string == n->string) b.ok = false;
+                if (! b.ok) continue;
+                b.ok = false;
+                const int firstLane = ! against.empty() && pitchOf (members) < pitchOf (against) ? 1 : 0;
+                for (int lane : { firstLane, 1 - firstLane })
+                {
+                    bool fits = true;
+                    for (auto* n : members)
+                        if (laneOf.count (n) && laneOf[n] != lane) fits = false;
+                    for (size_t o = 0; o < bi; ++o)
+                        if (blocks[o].ok && blocks[o].parent < 0 && overlaps (blocks[o], b) && blocks[o].lane == lane) fits = false;
+                    for (auto* n : against)
+                    {
+                        if (! fits) break;
+                        if (laneOf.count (n) && laneOf[n] == lane) { fits = false; break; }
+                        const int nb = blockOf.count (n) ? blockOf[n] : -1;
+                        if (nb >= 0 && blocks[(size_t) nb].ok)
+                        {
+                            if (nb < (int) bi && blocks[(size_t) nb].lane == lane) fits = false;
+                            continue;   // a note of another group: that group is checked on its own
+                        }
+                        // A plain note in the other voice: its edges on the 64th grid, and on the places of a group there.
+                        const double s = writtenStart (phrase, *n), e = n->start + n->length;
+                        for (double t : { s, e })
+                        {
+                            bool there = false;
+                            for (size_t o = 0; o < bi; ++o)
+                                if (blocks[o].ok && blocks[o].parent < 0 && blocks[o].lane == 1 - lane && inside (blocks[o], t))
+                                {
+                                    there = true;
+                                    if (! onPlace (blocks[o], t)) fits = false;
+                                }
+                            if (! there && std::abs (t * 16.0 - std::round (t * 16.0)) > 1.0e-6) fits = false;
+                        }
+                    }
+                    if (! fits) continue;
+                    b.ok = true;
+                    b.lane = lane;
+                    for (auto* n : members) laneOf[n] = lane;
+                    for (auto* n : against) laneOf[n] = 1 - lane;
+                    againstOf[bi] = against;
+                    break;
+                }
             }
-            // The tick unit: 48 a beat, times what the groups need so that their places and written lengths are whole ticks.
+            for (size_t bi = 0; bi < blocks.size(); ++bi)
+                if (blocks[bi].ok)
+                    for (auto* n : againstOf[bi])
+                        if (const auto f = blockOf.find (n); f != blockOf.end() && f->second > (int) bi
+                            && ! blocks[(size_t) f->second].ok && ! refused[(size_t) f->second])
+                        {
+                            refused[(size_t) f->second] = true;   // counted on as a group, but it failed: a plain note
+                            again = true;
+                        }
+            }
+            // A group inside another is written when the outer one is, in the same voice.
+            for (auto& b : blocks)
+                if (b.parent >= 0)
+                {
+                    b.ok = b.ok && blocks[(size_t) b.parent].ok;
+                    b.lane = blocks[(size_t) b.parent].lane;
+                }
+            // The tick unit: 48 a beat, times what the groups need so that their places, the parts of them and their
+            // written lengths are whole ticks.
             long long ticks = 48;
             for (const auto& b : blocks)
                 if (b.ok)
-                {
-                    const long long halves = std::llround (b.span * 2.0);
-                    for (long long d : { 2LL * b.n, 2LL * b.m })
-                        ticks = std::lcm (ticks, d / std::gcd (halves, d));
-                }
+                    for (double d : { b.span / b.n / (1 << b.fine), b.writtenPlace / (1 << b.fine), b.span / b.m })
+                    {
+                        const long long q = denominatorOf (d);
+                        ticks = q > 0 && ticks < (1LL << 31) ? std::lcm (ticks, q) : 1LL << 40;   // no fraction: too fine (below)
+                    }
             const double lastBeat = std::max (phrase.lengthBeats, phrase.endBeat()) + 64.0;
             if ((double) ticks * lastBeat > 2.0e9)   // too fine for whole numbers: those tuplets are rounded instead
             {
@@ -542,17 +710,19 @@ namespace gl::notation
 
         // Inside a written tuplet every edge sits on one of its places (also edges of other notes, and where a slide or a
         // bend release splits a note), so the group can be written.
-        auto onPlace = [&] (int t)
+        // A note in a set voice (laneOf: a rhythm against a group) only goes by the groups of its own voice.
+        auto laneOfNote = [&laneOf] (const NoteEvent* n) { const auto f = laneOf.find (n); return f == laneOf.end() ? -1 : f->second; };
+        auto onPlace = [&] (int t, int lane)
         {
             for (const auto& b : blocks)
-                if (b.ok && t > b.fromTick && t < b.endTick)
+                if (b.ok && b.parent < 0 && (lane < 0 || b.lane == lane) && t > b.fromTick && t < b.endTick)
                     return b.fromTick + (int) std::lround ((double) (t - b.fromTick) / b.place()) * b.place();
             return t;
         };
-        auto inBlock = [&] (double beats)
+        auto inBlock = [&] (double beats, int lane)
         {
             for (const auto& b : blocks)
-                if (b.ok && beats > b.from + 1.0e-6 && beats < b.from + b.span - 1.0e-6) return true;
+                if (b.ok && b.parent < 0 && (lane < 0 || b.lane == lane) && beats > b.from + 1.0e-6 && beats < b.from + b.span - 1.0e-6) return true;
             return false;
         };
 
@@ -568,16 +738,28 @@ namespace gl::notation
             {
                 const auto& b = blocks[(size_t) bl->second];
                 x.block = bl->second;
+                for (int c : chainOf[n])   // the innermost group it is written in
+                    if (blocks[(size_t) c].ok) x.block = c;
                 x.start = (int) std::llround (writtenStart (phrase, *n) * kBeat);
                 const double end = n->start + n->length;
-                x.end = end <= b.from + b.span + 1.0e-6 ? (int) std::llround (end * kBeat) : std::max (q.tick (end), b.endTick);
-                x.end = std::max (x.end, x.start + b.place());
+                x.end = std::max (q.tick (end), b.endTick);
+                if (end <= b.from + b.span + 1.0e-6)
+                {
+                    // On the finest parts of the innermost group around its end (a short note ending between them: rounded).
+                    const Block* g = &b;
+                    for (int c : chainOf[n])
+                        if (const auto& cb = blocks[(size_t) c]; cb.ok && end > cb.from + 1.0e-6 && end <= cb.from + cb.span + 1.0e-6) g = &cb;
+                    const int sub = std::max (1, g->sub());
+                    x.end = g->fromTick + (int) std::lround ((end * kBeat - g->fromTick) / sub) * sub;
+                }
+                x.end = std::max (x.end, x.start + blocks[(size_t) x.block].sub());
             }
             else
             {
                 const double s = writtenStart (phrase, *n), e = n->start + n->length;
-                x.start = std::max (0, inBlock (s) ? (int) std::llround (s * kBeat) : q.tick (s));
-                x.end = inBlock (e) ? (int) std::llround (e * kBeat) : std::max (q.tick (e), onPlace (x.start + q.unitAt (x.start)));
+                const int lane = laneOfNote (n);
+                x.start = std::max (0, inBlock (s, lane) ? (int) std::llround (s * kBeat) : q.tick (s));
+                x.end = inBlock (e, lane) ? (int) std::llround (e * kBeat) : std::max (q.tick (e), onPlace (x.start + q.unitAt (x.start), lane));
                 if (x.end <= x.start) x.end = x.start + q.unitAt (x.start);
             }
             w.push_back (x);
@@ -621,7 +803,7 @@ namespace gl::notation
                 };
                 auto tickAt = [&] (double beats)
                 {
-                    if (x.block < 0 || beats * kBeat >= blocks[(size_t) x.block].endTick) return onPlace (q.tick (beats));
+                    if (x.block < 0 || beats * kBeat >= blocks[(size_t) x.block].endTick) return onPlace (q.tick (beats), laneOfNote (x.src));
                     const auto& b = blocks[(size_t) x.block];
                     return b.fromTick + (int) std::lround ((beats * kBeat - b.fromTick) / b.place()) * b.place();
                 };
@@ -751,8 +933,17 @@ namespace gl::notation
         };
 
         // ---- 3. Voices: a note that rings on under the next notes, all of them higher (a held bass under a melody),
-        // goes to a second voice with its stems down. Everything else is one voice.
+        // goes to a second voice with its stems down. Everything else is one voice. A written tuplet and a rhythm against
+        // it are in the voices step 0 gave them (and then no held note goes to voice 2 over them).
         {
+            for (auto& x : w)
+                if (const auto f = laneOf.find (x.src); f != laneOf.end()) x.voice = f->second;
+            auto voice2Busy = [&w, &laneOf] (int from, int to)
+            {
+                for (const auto& y : w)
+                    if (laneOf.count (y.src) && y.start < to && from < y.end) return true;
+                return false;
+            };
             int v2FreeAt = INT_MIN;
             for (size_t i = 0; i < w.size();)
             {
@@ -766,7 +957,7 @@ namespace gl::notation
                     for (size_t k = i; k < j; ++k)
                     {
                         auto& x = w[k];
-                        if (x.src->letRing || x.end < next + kBeat) continue;
+                        if (x.src->letRing || x.end < next + kBeat || laneOf.count (x.src) || voice2Busy (x.start, x.end)) continue;
                         bool under = true;
                         for (size_t m = j; m < w.size() && w[m].start < x.end && under; ++m)
                             under = w[m].midi > x.midi;
@@ -1032,8 +1223,9 @@ namespace gl::notation
                     if (s.start > 0) inner.insert (s.start);
                     if (s.end < meter.bar) inner.insert (s.end);
                 }
-                struct Region { int start, end, tuplet, written, normal, unit; bool exact; };
+                struct Region { int start, end, tuplet, written, normal, unit; bool exact; int block = -1; };
                 std::vector<Region> regions;
+                auto outerOf = [&] (int bi) { while (bi >= 0 && blocks[(size_t) bi].parent >= 0) bi = blocks[(size_t) bi].parent; return bi; };
                 {
                     // Tuplet groups written with the Tuplet box that have notes in this voice.
                     // (Also a group where this voice has an edge on one of its places that a straight grid has not, e.g. a
@@ -1042,9 +1234,17 @@ namespace gl::notation
                     for (const auto& s : local)
                         if (s.chord >= 0)
                             for (int i : chords[v][(size_t) s.chord].notes)
-                                if (w[(size_t) i].block >= 0) mine.insert (w[(size_t) i].block);
+                                if (w[(size_t) i].block >= 0) mine.insert (outerOf (w[(size_t) i].block));
+                    // (Not a group of the other voice where this voice has its own group: 3 against 5.)
+                    auto ownGroupOver = [&] (size_t bi)
+                    {
+                        for (size_t o = 0; o < blocks.size(); ++o)
+                            if (o != bi && blocks[o].ok && blocks[o].parent < 0 && blocks[o].lane == v && blocks[o].fromTick < blocks[bi].endTick
+                                && blocks[bi].fromTick < blocks[o].endTick) return true;
+                        return false;
+                    };
                     for (size_t bi = 0; bi < blocks.size(); ++bi)
-                        if (blocks[bi].ok)
+                        if (blocks[bi].ok && blocks[bi].parent < 0 && (blocks[bi].lane == v || ! ownGroupOver (bi)))
                             for (const auto& s : local)
                                 for (int t : { s.start + b0, s.end + b0 })
                                     if (t > blocks[bi].fromTick && t < blocks[bi].endTick && t % k64th != 0) mine.insert ((int) bi);
@@ -1054,7 +1254,7 @@ namespace gl::notation
                         if (bk.fromTick < b0 || bk.endTick > b1) continue;
                         const int spanTicks = bk.endTick - bk.fromTick;
                         regions.push_back ({ bk.fromTick - b0, bk.endTick - b0, bk.n, (int) ((long long) spanTicks * bk.n / bk.m),
-                                             bk.m, bk.unit(), true });
+                                             bk.m, bk.unit(), true, bi });
                     }
                 }
                 auto inWritten = [&] (int from, int to)
@@ -1116,8 +1316,46 @@ namespace gl::notation
                     const auto& seg = local[(size_t) s];
                     const bool rest = seg.chord < 0;
 
-                    struct Piece { int start, ticks, written, tuplet, normal; };
+                    struct Piece { int start, ticks, written; std::vector<std::pair<int, int>> levels; };   // levels: n, m outer to inner
                     std::vector<Piece> ps;
+                    // In a written group (and the groups inside it): cut at its inner groups; each stretch in written ticks
+                    // (N in the time of M of every group around it), any note value that fits, split first at its places.
+                    std::function<void (int, int, int, std::vector<std::pair<int, int>>&)> exactPieces =
+                        [&] (int bi, int a, int e, std::vector<std::pair<int, int>>& levels)
+                    {
+                        const auto& bk = blocks[(size_t) bi];
+                        levels.push_back ({ bk.n, bk.m });
+                        const int start = bk.fromTick - b0;
+                        std::vector<int> cuts { a, e };
+                        std::vector<int> inner;
+                        for (size_t c = 0; c < blocks.size(); ++c)
+                            if (blocks[c].parent == bi && blocks[c].ok)
+                            {
+                                inner.push_back ((int) c);
+                                for (int t : { blocks[c].fromTick - b0, blocks[c].endTick - b0 })
+                                    if (t > a && t < e) cuts.push_back (t);
+                            }
+                        std::sort (cuts.begin(), cuts.end());
+                        cuts.erase (std::unique (cuts.begin(), cuts.end()), cuts.end());
+                        for (size_t c = 0; c + 1 < cuts.size(); ++c)
+                        {
+                            const int x = cuts[c], y = cuts[c + 1];
+                            int child = -1;
+                            for (int ci : inner)
+                                if (blocks[(size_t) ci].fromTick - b0 <= x && y <= blocks[(size_t) ci].endTick - b0) child = ci;
+                            if (child >= 0) { exactPieces (child, x, y, levels); continue; }
+                            const long long nn = bk.nn, mm = bk.mm;
+                            const int place = bk.unit();
+                            std::vector<std::pair<int, int>> out;
+                            splitSpan ((int) ((x - start) * nn / mm), (int) ((y - start) * nn / mm), std::max (1, place >> bk.fine),
+                                       [place] (int t) { int lv = 1; for (int d = place; d > 0 && t % d != 0; d /= 2) ++lv; return t == 0 ? 0 : lv; },
+                                       [rest] (int, int d) { int value = 0, dots = 0; return noteValue (d, value, dots) && ! (rest && dots); },
+                                       out);
+                            for (auto [s0, d] : out)
+                                ps.push_back ({ start + (int) (s0 * mm / nn), (int) (d * mm / nn), d, levels });
+                        }
+                        levels.pop_back();
+                    };
                     std::vector<int> cuts { seg.start };
                     for (const auto& r : regions)
                         for (int c : { r.start, r.end })
@@ -1131,14 +1369,8 @@ namespace gl::notation
                         std::vector<std::pair<int, int>> out;
                         if (const auto* r = regionAt (a); r != nullptr && r->exact)
                         {
-                            // Written tuplet: lengths in written ticks (N in the time of M), any note value that fits.
-                            const long long nn = r->tuplet, mm = r->normal;
-                            splitSpan ((int) ((a - r->start) * nn / mm), (int) ((e - r->start) * nn / mm), r->unit,
-                                       [] (int t) { return t == 0 ? 0 : 3; },
-                                       [rest] (int, int d) { int value = 0, dots = 0; return noteValue (d, value, dots) && ! (rest && dots); },
-                                       out);
-                            for (auto [s0, d] : out)
-                                ps.push_back ({ r->start + (int) (s0 * mm / nn), (int) (d * mm / nn), d, r->tuplet, r->normal });
+                            std::vector<std::pair<int, int>> levels;
+                            exactPieces (r->block, a, e, levels);
                         }
                         else if (r != nullptr)
                         {
@@ -1146,13 +1378,13 @@ namespace gl::notation
                             splitSpan ((a - r->start) * 3 / 2, (e - r->start) * 3 / 2, k16th,
                                        [len] (int t) { return tripletLevel (t, len); },
                                        [rest, len] (int s0, int d) { return fitsTriplet (s0, d, rest, len); }, out);
-                            for (auto [s0, d] : out) ps.push_back ({ r->start + s0 * 2 / 3, d * 2 / 3, d, r->tuplet, r->normal });
+                            for (auto [s0, d] : out) ps.push_back ({ r->start + s0 * 2 / 3, d * 2 / 3, d, { { r->tuplet, r->normal } } });
                         }
                         else
                         {
                             splitSpan (a, e, k64th, [&meter] (int t) { return meter.level (t); },
                                        [&meter, rest] (int s0, int d) { return fitsStraight (meter, s0, d, rest); }, out);
-                            for (auto [s0, d] : out) ps.push_back ({ s0, d, d, 0, 0 });
+                            for (auto [s0, d] : out) ps.push_back ({ s0, d, d, {} });
                         }
                     }
 
@@ -1161,8 +1393,10 @@ namespace gl::notation
                         Event e;
                         e.start = ps[p].start;
                         e.ticks = ps[p].ticks;
-                        e.tuplet = ps[p].tuplet;
-                        e.tupletNormal = ps[p].normal;
+                        const auto& levels = ps[p].levels;
+                        e.tuplet = levels.empty() ? 0 : levels[0].first;
+                        e.tupletNormal = levels.empty() ? 0 : levels[0].second;
+                        for (size_t k = 1; k < levels.size(); ++k) e.innerTuplets.push_back ({ levels[k].first, levels[k].second });
                         if (! noteValue (ps[p].written, e.value, e.dots)) { e.value = 64; e.dots = 0; }
                         e.rest = rest;
                         e.hidden = rest && v == 1 && (s < firstChord || s > lastChord);
@@ -1199,6 +1433,26 @@ namespace gl::notation
                         if (e.start >= r.start && e.start < r.end) { if (a == nullptr) a = &e; z = &e; }
                     if (a != nullptr) { a->tupletStart = true; z->tupletStop = true; }
                 }
+                // The groups inside them: a bracket of their own, on their level.
+                for (const auto& r : regions)
+                    for (size_t c = 0; r.block >= 0 && c < blocks.size(); ++c)
+                    {
+                        const auto& bk = blocks[c];
+                        if (! bk.ok || bk.parent < 0 || outerOf ((int) c) != r.block) continue;
+                        Event* a = nullptr;
+                        Event* z = nullptr;
+                        for (auto& e : events)
+                            if (e.start >= bk.fromTick - b0 && e.start < bk.endTick - b0 && (int) e.innerTuplets.size() >= bk.level)
+                            {
+                                if (a == nullptr) a = &e;
+                                z = &e;
+                            }
+                        if (a != nullptr)
+                        {
+                            a->innerTuplets[(size_t) bk.level - 1].start = true;
+                            z->innerTuplets[(size_t) bk.level - 1].stop = true;
+                        }
+                    }
             }
         }
 

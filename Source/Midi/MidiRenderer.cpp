@@ -227,7 +227,10 @@ namespace gl
                     // A legato note that follows straight on (no gap) overlaps a little, so the synth glides.
                     // A palm-muted note still rings into a hammer-on written right after it (its written end counts).
                     const double heldTo = last.palmMute ? std::max (end, last.start + last.length) : end;
-                    if (nextLegato && s.legatoOverlap && heldTo >= next->start - 1e-6)
+                    // Not when the next note has this note-on's MIDI note (9 slid up to 10, then a pull-off to 9):
+                    // the late note-off would stop the new note.
+                    if (nextLegato && s.legatoOverlap && heldTo >= next->start - 1e-6
+                        && std::clamp (soundingNote (*next, inst), 0, 127) != std::clamp (soundingNote (n, inst), 0, 127))
                         end = next->start + s.legatoOverlapBeats;
                     else
                         end = std::min (end, next->start);
@@ -238,7 +241,7 @@ namespace gl
 
                 // --- Velocity ---
                 double vel = n.velocity;
-                if (isLegato (n.technique) && n.technique != Technique::Tap) vel *= s.legatoVelocityScale;
+                if (isLegato (n.technique)) vel *= s.legatoVelocityScale;   // hammer-on, pull-off and tap alike
                 if (n.palmMute) vel *= s.palmMuteVelocityScale;
                 if (n.technique == Technique::DeadNote) vel *= s.deadNoteVelocityScale;
 
@@ -271,12 +274,29 @@ namespace gl
                     const double pos = (b - m.start) / std::max (0.001, m.length); // shape follows the written length
                     return (m.fret - n.fret) + pitchOffset (m, std::min (pos, 1.0), 60.0 / phrase.bpmAt (phrase.barAt (m.start), bpm), segment);
                 };
+                // How much of it is along the string (the chain's frets and the slides; bends and vibrato are not).
+                auto slideAt = [&] (double b)
+                {
+                    size_t k = i;
+                    while (k < j && b >= notes[k + 1]->start) ++k;
+                    const NoteEvent& m = *notes[k];
+                    const double segment = k == j ? end - m.start : notes[k + 1]->start - m.start;
+                    const double pos = std::min (1.0, (b - m.start) / std::max (0.001, m.length));
+                    return (float) ((m.fret - n.fret) + bendSlideAt (m, pos, segment) - bendAt (m.bend, pos));
+                };
+                auto bendWithSlide = [&] (double b, int value)
+                {
+                    auto e = bendMsg (b, ch, value);
+                    const float range = (float) std::max (1, s.bendRange);   // as far as the pitch bend itself can go
+                    e.slide = std::clamp (slideAt (b), -range, range);
+                    return e;
+                };
 
                 // --- Pitch bend at the start (reset, or pre-bend) ---
                 const int startBend = pitchBendValue (offsetAt (n.start), s.bendRange);
                 if (startBend != lastBend)
                 {
-                    out.push_back (bendMsg (n.start, ch, startBend));
+                    out.push_back (bendWithSlide (n.start, startBend));
                     lastBend = startBend;
                 }
 
@@ -304,7 +324,7 @@ namespace gl
                         const int v = pitchBendValue (offsetAt (b), s.bendRange);
                         if (v != lastBend)
                         {
-                            out.push_back (bendMsg (b, ch, v));
+                            out.push_back (bendWithSlide (b, v));
                             lastBend = v;
                         }
                     }

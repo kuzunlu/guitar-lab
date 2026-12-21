@@ -907,8 +907,13 @@ namespace gl
                                 o << "<accidental" << (n->cautionary ? " cautionary=\"yes\" parentheses=\"yes\"" : "") << ">"
                                   << (n->accidental > 0 ? "sharp" : n->accidental < 0 ? "flat" : "natural") << "</accidental>";
                             if (ev.tuplet)
-                                o << "<time-modification><actual-notes>" << ev.tuplet << "</actual-notes><normal-notes>"
-                                  << ev.tupletNormal << "</normal-notes></time-modification>";
+                            {
+                                // Tuplets inside tuplets: the time changes by all of them (3:2 with 5:4 inside = 15:8).
+                                long long actual = ev.tuplet, normal = ev.tupletNormal;
+                                for (const auto& t : ev.innerTuplets) { actual *= t.n; normal *= t.normal; }
+                                o << "<time-modification><actual-notes>" << actual << "</actual-notes><normal-notes>"
+                                  << normal << "</normal-notes></time-modification>";
+                            }
                             if (n != nullptr && ev.value >= 2) o << "<stem>" << (ev.stemUp ? "up" : "down") << "</stem>";
                             if (n != nullptr && n->head == Head::Cross) o << "<notehead>x</notehead>";
                             if (n != nullptr && n->head == Head::Diamond && staff == 1)
@@ -922,8 +927,27 @@ namespace gl
                             }
 
                             std::string nt, tech, orn, art;
-                            if (i == 0 && ev.tupletStart) nt += "<tuplet type=\"start\"/>";
-                            if (i == 0 && ev.tupletStop) nt += "<tuplet type=\"stop\"/>";
+                            if (ev.innerTuplets.empty())
+                            {
+                                if (i == 0 && ev.tupletStart) nt += "<tuplet type=\"start\"/>";
+                                if (i == 0 && ev.tupletStop) nt += "<tuplet type=\"stop\"/>";
+                            }
+                            else if (i == 0)
+                            {
+                                // Each level its own bracket (number 1 = the outer one) with its own numbers.
+                                auto tupletXml = [] (int number, int n, int normal)
+                                {
+                                    return "<tuplet type=\"start\" number=\"" + std::to_string (number) + "\" bracket=\"yes\"><tuplet-actual><tuplet-number>"
+                                         + std::to_string (n) + "</tuplet-number></tuplet-actual><tuplet-normal><tuplet-number>"
+                                         + std::to_string (normal) + "</tuplet-number></tuplet-normal></tuplet>";
+                                };
+                                if (ev.tupletStart) nt += tupletXml (1, ev.tuplet, ev.tupletNormal);
+                                for (size_t k = 0; k < ev.innerTuplets.size(); ++k)
+                                    if (ev.innerTuplets[k].start) nt += tupletXml ((int) k + 2, ev.innerTuplets[k].n, ev.innerTuplets[k].normal);
+                                for (size_t k = ev.innerTuplets.size(); k-- > 0;)
+                                    if (ev.innerTuplets[k].stop) nt += "<tuplet type=\"stop\" number=\"" + std::to_string (k + 2) + "\"/>";
+                                if (ev.tupletStop) nt += "<tuplet type=\"stop\" number=\"1\"/>";
+                            }
                             if (n != nullptr)
                             {
                                 if (tieStop)  nt += "<tied type=\"stop\"/>";

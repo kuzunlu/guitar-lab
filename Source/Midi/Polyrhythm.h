@@ -19,10 +19,12 @@ namespace gl
     constexpr int kMaxPolyPulses = 64;     // steps in one layer
     constexpr int kMaxPolyHits = 128;      // hits in one layer, splits included
     constexpr int kMaxPolyPattern = 640;   // characters of a layer's pattern text
-    constexpr int kMaxPolyGroup = 16;      // parts in one bracket group
+    constexpr int kMaxPolyGroup = 31;      // parts in one bracket group (as many as a tuplet in Play & Write)
     constexpr int kMaxPolyDepth = 8;       // groups inside groups
-    // Lengths are counted in 1/1680 beat (48 x 35): 16ths, triplets, 32nds and 5s and 7s in a beat all fit exactly.
-    constexpr int kPolyGrid = 1680;
+    // Lengths are counted in 1/240240 beat (1680 x 11 x 13): 16ths, triplets, 32nds and 5s, 7s, 11s and 13s in a beat
+    // all fit exactly. Saved texts keep the older 1/1680 beat (a decimal for 11ths and 13ths), so old files read the same.
+    constexpr int kPolyGrid = 240240;
+    constexpr int kPolyGridSaved = 1680;
     constexpr int kMaxPolyBars = 16;       // bars in a changing-meter list (7/8 9/8 ...)
     constexpr int kMaxPolyLoops = 8;       // loops in a layer's phrase (each can be different: a fill in loop 4)
 
@@ -32,6 +34,9 @@ namespace gl
         bool rest = false;
         int  chance = 100;                // a hit plays this often (1..100 %); "5?50" in the text
         std::vector<PolyNode> parts;      // empty = a hit or rest
+        // Play & Write's step editor: the notes this block came from (RhythmSelection), copied into its parts when it is
+        // split. -1 = none (the Polyrhythm tab). Not in the pattern text.
+        int  tag = -1;
     };
     // Reads a pattern: numbers or x = hits, - . _ r = rests, ( ) or [ ] = a group sharing one step's time; spaces or
     // commas between. "1 (2,3) 4 (5,6,7,8)". A hit with ?NN plays only NN % of the time: "3?50". false (and why, in plain words) when it cannot.
@@ -57,7 +62,7 @@ namespace gl
         bool      muted = false;
         bool      solo = false;
         int       colour = 0;            // its colour (0..15), kept when the layer moves to another place
-        // The unit the own length was chosen in, in 1/kPolyGrid beat (420 = sixteenths, 336 = 16th quintuplets...; 0 = any), so
+        // The unit the own length was chosen in, in 1/kPolyGrid beat (kPolyGrid / 4 = sixteenths, / 5 = 16th quintuplets...; 0 = any), so
         // "6 sixteenths" stays "6 sixteenths" (not "3 eighths"). Only for showing it.
         int       lengthUnit = 0;
         // Loops in its phrase (1..kMaxPolyLoops). With 2 or more, the pattern is one top-level group per loop
@@ -262,8 +267,29 @@ namespace gl
     // octaves when it does not fit), one note per hit, as long as the hit, accents louder. Even groups that do not fit
     // the beat are marked as tuplets (a split step: when its step is a whole number of beats). Returns the notes added;
     // `skipped` gets the layers with no free string.
+    // Strings: each layer gets a free string of its own where its note fits (frets 0-15, then up to 24; moved by
+    // octaves if it must); when none is left, it shares a string with layers that never start a hit at the same moment
+    // (each note then ends where the next one on that string starts). `skipped` gets the layers still left out.
+    // asHeard: Gaps and hits that play only sometimes are written as they sound (a hit with a chance: as rolled with
+    // the seed, as with Roll once); else every hit of every cycle.
     int writePolyrhythm (Phrase& phrase, const Instrument& inst, const Polyrhythm& p, double startBeat, int cycles,
-                         std::vector<int>* skipped = nullptr);
+                         std::vector<int>* skipped = nullptr, bool asHeard = false);
+
+    // Write to Play & Write: from the start of the bar the cursor is in (bar 1 when it is in a pickup), each cycle (or bar
+    // of the bar list) becomes a bar of the phrase with its time signature (4 beats = 4/4, 3.5 = 7/8, 1.25 = 5/16), and
+    // the polyrhythm's own tempo and Speed up become the phrase's tempo changes (not when it follows the app's tempo).
+    // After the written bars, the time signature and tempo in force before come back. Then writePolyrhythm.
+    struct PolyWriteResult
+    {
+        int added = 0;
+        std::vector<int> skipped;             // layers left out (see writePolyrhythm)
+        double start = 0.0, end = 0.0;        // what was written (beats)
+        bool meters = false, tempos = false;  // time signatures / tempo changes were set
+        bool metersImpossible = false;        // a cycle is no time signature (7/11 beat ...): the bars stayed as they were
+        double firstBpm = 0.0;                // > 0: the Tempo setting (bar 1's tempo) must become this
+    };
+    PolyWriteResult writePolyrhythmAt (Phrase& phrase, const Instrument& inst, const Polyrhythm& p, double cursor, int cycles,
+                                       double firstBpm, bool asHeard);
 
     // "Re-time selection": the selected notes keep their pitches and move onto the hits of the layers aimed at them
     // (PolyLayer::target), for `cycles` cycles from where the earliest one starts. A layer aimed at a string takes the
@@ -278,7 +304,9 @@ namespace gl
     // coarsest grid that holds them all (16ths, 16th triplets, 32nds, 16th quintuplets or septuplets...), as long as whole
     // beats from the first note to the end of the last. perString: one layer per string instead (all as long, starting
     // with the first selected note), each aimed at its string (PolyLayer::target), so Re-time selection puts each
-    // rhythm back on its string. false (and why; nothing added) when something does not fit.
+    // rhythm back on its string. Notes with tuplets (also inside tuplets), or on no such grid: the layer is their rhythm as
+    // a tree (rhythmOfNotes, as Play & Write's Rhythm... shows it: beats split into groups), so writing it back gives the
+    // same tuplets. false (and why; nothing added) when something does not fit.
     bool polyLayerFromNotes (Polyrhythm& p, const Phrase& phrase, const std::vector<int>& selection, std::string* error = nullptr,
                              bool perString = false);
 }

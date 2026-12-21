@@ -37,8 +37,9 @@ namespace gl
         // Optional heat map: 0..1 accuracy per spot (-1 = no data). Red = weak, green = strong.
         void setHeatMap (std::function<double (FretPos)> fn) { heat = std::move (fn); repaint(); }
 
-        // Notes sounding right now: fret per string (-1 = silent) and bend in semitones.
-        void setSounding (const std::vector<int>& frets, const std::vector<float>& bends);
+        // Notes sounding right now: fret per string (-1 = silent) and bend in semitones; slides = how much of the bend is a
+        // slide along the string (the dot moves along it, fret by fret; only the rest pushes it up like a bend).
+        void setSounding (const std::vector<int>& frets, const std::vector<float>& bends, const std::vector<float>& slides = {});
 
         void setShowAllNoteNames (bool b) { showAllNames = b; repaint(); }
         void setQuizActive (bool b)       { quizActive = b; repaint(); }
@@ -82,6 +83,7 @@ namespace gl
         std::function<double (FretPos)> heat;
         std::vector<int> soundFrets;
         std::vector<float> soundBends;
+        std::vector<float> soundSlides;
         DragHint dragHint;
 
         bool showAllNames = false;

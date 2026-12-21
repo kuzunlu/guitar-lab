@@ -27,7 +27,31 @@ namespace gl
             return now - restingSince >= (juce::uint32) wait ? tip : juce::String();
         }
 
+        void moved() override   { keepOutside(); }
+        void resized() override { keepOutside(); }
+
     private:
+        // The tip of an area that must stay in view (property "tipOutside", e.g. the Play & Write tab view) goes
+        // below it, or above it when there is more room there, never over it.
+        void keepOutside()
+        {
+            auto* parent = getParentComponent();
+            if (placing || parent == nullptr) return;
+            for (auto* c = restingOn.getComponent(); c != nullptr; c = c->getParentComponent())
+                if (c->getProperties().contains ("tipOutside"))
+                {
+                    const auto area = parent->getLocalArea (c, c->getLocalBounds());
+                    auto b = getBounds();
+                    if (! b.intersects (area)) return;
+                    const int below = parent->getHeight() - area.getBottom(), above = area.getY();
+                    b.setY (below >= b.getHeight() || below >= above ? area.getBottom() + 4 : area.getY() - 4 - b.getHeight());
+                    const juce::ScopedValueSetter<bool> once (placing, true);
+                    setBounds (b.constrainedWithin (parent->getLocalBounds()));
+                    return;
+                }
+        }
+
+        bool placing = false;
         int wait;
         juce::Component::SafePointer<juce::Component> restingOn;
         juce::String restingTip;

@@ -63,6 +63,7 @@ add_library(GuitarLabCore STATIC
     Source/Midi/MusicGlyphs.cpp
     Source/Midi/SheetMusic.cpp
     Source/Midi/Polyrhythm.cpp
+    Source/Midi/RhythmTree.cpp
     Source/Tracking/PitchDetector.cpp
     Source/Tracking/Spectrum.cpp
     Source/Tracking/Calibration.cpp
@@ -108,6 +109,7 @@ target_sources(GuitarLab PRIVATE
     Source/UI/LighthouseTuner.cpp
     Source/UI/TonnetzView.cpp
     Source/UI/PolyrhythmPanel.cpp
+    Source/UI/RhythmTreeView.cpp
 )
 
 target_compile_definitions(GuitarLab PUBLIC

@@ -857,14 +857,28 @@ namespace gl
                             }
                     }
 
-                    // Tuplets: the number on the stem side; a bracket unless the notes are exactly one beam group.
+                    // Tuplets: the number on the stem side; a bracket unless the notes are exactly one beam group. Groups
+                    // inside groups first (nearest the notes, always with a bracket), each outer one above those in it.
+                    int deepest = 0;
+                    for (const auto& ev : events) deepest = std::max (deepest, (int) ev.innerTuplets.size());
+                    std::vector<std::pair<double, double>> tupletEdges;   // x span of each drawn bracket, packed as (xa, xz)
+                    std::vector<double> tupletYs;                         // and its outer edge (y)
+                    for (int level = deepest; level >= 0; --level)
                     for (int e = 0; e < (int) events.size(); ++e)
                     {
-                        if (! events[(size_t) e].tupletStart) continue;
+                        auto starts = [level] (const Event& ev)
+                        {
+                            return level == 0 ? ev.tupletStart : (int) ev.innerTuplets.size() >= level && ev.innerTuplets[(size_t) level - 1].start;
+                        };
+                        auto stops = [level] (const Event& ev)
+                        {
+                            return level == 0 ? ev.tupletStop : (int) ev.innerTuplets.size() >= level && ev.innerTuplets[(size_t) level - 1].stop;
+                        };
+                        if (! starts (events[(size_t) e])) continue;
                         int z = e;
-                        while (z < (int) events.size() && ! events[(size_t) z].tupletStop) ++z;
+                        while (z < (int) events.size() && ! stops (events[(size_t) z])) ++z;
                         if (z >= (int) events.size()) continue;
-                        bool oneBeam = events[(size_t) e].beam[0] == Event::Begin && events[(size_t) z].beam[0] == Event::End;
+                        bool oneBeam = level == 0 && events[(size_t) e].beam[0] == Event::Begin && events[(size_t) z].beam[0] == Event::End;
                         int ups = 0, downs = 0;
                         for (int k = e; k <= z; ++k)
                         {
@@ -885,9 +899,14 @@ namespace gl
                             edge = above ? std::max (edge, ext) : std::min (edge, ext);
                             if (gk.stem && gk.up == above) { xa = std::min (xa, gk.stemX); xz = std::max (xz, gk.stemX + kStem); }
                         }
+                        // Above the brackets of the groups inside it.
+                        for (size_t k = 0; k < tupletEdges.size(); ++k)
+                            if (tupletEdges[k].first < xz && xa < tupletEdges[k].second)
+                                edge = above ? std::max (edge, tupletYs[k]) : std::min (edge, tupletYs[k]);
                         const double y = edge + d * 0.8 * kSp;
                         // "7" when it is the usual ratio (7 in the time of 4); "5:3", "2:3" when it is not.
-                        const int tn = events[(size_t) e].tuplet, tm = events[(size_t) e].tupletNormal;
+                        const int tn = level == 0 ? events[(size_t) e].tuplet : events[(size_t) e].innerTuplets[(size_t) level - 1].n;
+                        const int tm = level == 0 ? events[(size_t) e].tupletNormal : events[(size_t) e].innerTuplets[(size_t) level - 1].normal;
                         int usual = 1;
                         while (usual * 2 < tn) usual *= 2;
                         const std::string label = std::to_string (tn) + (tm > 0 && tm != usual ? ":" + std::to_string (tm) : std::string());
@@ -896,6 +915,8 @@ namespace gl
                         const double ty = above ? y + 0.1 * kSp : y - 0.75 * size;
                         c.textCentred (PdfWriter::TimesBoldItalic, mid, ty, size, label);
                         drawnAbove.push_back ({ xa, xz, ty - 0.3 * size, ty + 0.8 * size });
+                        tupletEdges.push_back ({ xa, xz });
+                        tupletYs.push_back (above ? ty + 0.75 * size : ty - 0.3 * size);
                         if (! oneBeam)
                         {
                             const double tw = PdfWriter::textWidth (PdfWriter::TimesBoldItalic, label, size) / 2 + 0.4 * kSp;

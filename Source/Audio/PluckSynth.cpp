@@ -32,8 +32,9 @@ namespace gl
 
         if (m.isNoteOn())
         {
-            // A note still held and ringing: glide, no new pluck. After its note-off it is a new pick
-            // (a palm mute right after a note is soft, but picked).
+            // A note still held and ringing (a hammer-on, pull-off or tap): the finger strikes the string, a darker attack
+            // than a pick. Every note is struck anew from its own velocity, so a run of legato notes keeps its level and
+            // tone (going on from the ringing string made each one quieter and duller than the one before).
             const bool legato = v.held && v.note >= 0 && v.level > 0.01f;
             v.held = true;
             v.note = m.getNoteNumber();
@@ -42,14 +43,13 @@ namespace gl
             // (a fixed loss per trip made high notes die within a second).
             v.decay = (float) std::pow (10.0, -3.0 / (20.0 * v.baseFreq));
 
-            if (! legato || m.getVelocity() > 90)
             {
                 // Fill the delay line with a burst of noise. Softer = darker. The same noise for the same note on the
                 // same string, so a note (and a chord) sounds the same every time it is played.
                 std::minstd_rand rng ((unsigned) (v.note * 16 + ch));
                 std::uniform_real_distribution<float> noise (-1.0f, 1.0f);
                 const float vel = m.getFloatVelocity();
-                const float smooth = 1.0f - (0.25f + 0.7f * brightness * vel);
+                const float smooth = 1.0f - (0.25f + 0.7f * brightness * vel * (legato ? 0.6f : 1.0f));
                 float prev = 0.0f;
                 for (auto& s : v.line)
                 {

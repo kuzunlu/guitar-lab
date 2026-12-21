@@ -1,8 +1,10 @@
 #include "Midi/Polyrhythm.h"
+#include "Midi/RhythmTree.h"
 
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <map>
 #include <numeric>
 #include <set>
 #include <sstream>
@@ -378,7 +380,7 @@ namespace gl
                 auto group = std::move (open.back());
                 open.pop_back();
                 if (group.empty()) return fail ("An empty group: put hits inside the brackets.");
-                if ((int) group.size() > kMaxPolyGroup) return fail ("A group may have 16 parts at most.");
+                if ((int) group.size() > kMaxPolyGroup) return fail ("A group may have " + std::to_string (kMaxPolyGroup) + " parts at most.");
                 PolyNode node;
                 if (group.size() == 1) node = std::move (group.front());   // (5) is just a hit
                 else node.parts = std::move (group);
@@ -905,7 +907,8 @@ namespace gl
         {
             const auto& l = p.layers[(size_t) i];
             s << "L " << l.pulses << ' ' << l.offset << ' ' << (int) l.sound << ' ' << l.note << ' ' << l.volume << ' '
-              << (l.muted ? 1 : 0) << ' ' << (l.solo ? 1 : 0) << " 0 " << l.length << ' ' << l.colour << ' ' << l.lengthUnit
+              << (l.muted ? 1 : 0) << ' ' << (l.solo ? 1 : 0) << " 0 " << l.length << ' ' << l.colour << ' '
+              << l.lengthUnit / (double) (kPolyGrid / kPolyGridSaved)
               << ' ' << l.loops << ' ' << l.target << '\n';
             s << "P " << l.patternText() << '\n';
         }
@@ -953,12 +956,13 @@ namespace gl
                 PolyLayer l = polyDefaultLayer (count, 3);
                 int sound = 0, muted = 0, solo = 0, steps = 3;
                 uint64_t rests = 0;   // older text: bit k = step k silent (now in the pattern)
+                double unit = 0.0;    // in 1/kPolyGridSaved beat
                 ls >> steps >> l.offset >> sound >> l.note >> l.volume >> muted >> solo >> rests >> l.length >> l.colour   // older: neither
-                   >> l.lengthUnit >> l.loops;                                                                          // older: not there
+                   >> unit >> l.loops;                                                                                  // older: not there
                 if (! (ls >> l.target)) l.target = 0;                                                                   // older: Chords
                 l.target = std::clamp (l.target, -1, 8);
                 l.loops = std::clamp (l.loops, 1, kMaxPolyLoops);
-                l.lengthUnit = std::clamp (l.lengthUnit, 0, 4 * kPolyGrid);
+                l.lengthUnit = (int) std::clamp (std::llround (unit * (kPolyGrid / kPolyGridSaved)), 0LL, 4LL * kPolyGrid);
                 l.colour = std::clamp (l.colour, 0, kMaxPolyLayers - 1);
                 l.length = std::clamp (l.length, 0.0, 64.0);
                 polySetSteps (l, steps);
@@ -1083,8 +1087,9 @@ namespace gl
             std::sort (starts.begin(), starts.end());
             starts.erase (std::unique (starts.begin(), starts.end(), [] (double a, double b) { return std::abs (a - b) < 1.0e-6; }), starts.end());
             // The coarsest grid that holds every start (in 1/kPolyGrid beat), with at most kMaxPolyPulses steps.
-            for (int unit : { 1680, 840, 560, 420, 336, 280, 240, 210, 168, 140, 120, 105 })
+            for (int perBeat : { 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 16 })
             {
+                const int unit = kPolyGrid / perBeat;
                 const bool fits = std::all_of (starts.begin(), starts.end(), [unit] (double s)
                 {
                     const double u = s * kPolyGrid / unit;
@@ -1113,7 +1118,7 @@ namespace gl
                 p.layers[(size_t) p.numLayers++] = l;
                 return true;
             }
-            return fail ("The notes are not on a grid a layer can hold (16ths, triplets, 32nds, 5s or 7s in a beat).");
+            return fail ("The notes are not on a grid a layer can hold (16ths, triplets, 32nds, 5s, 7s, 11s or 13s in a beat).");
         }
     }
 
@@ -1138,69 +1143,95 @@ namespace gl
         if (p.numLayers + (int) strings.size() > kMaxPolyLayers)
             return fail ("Too many layers: " + std::to_string (strings.size()) + " more would be over " + std::to_string (kMaxPolyLayers) + ".");
         Polyrhythm next = p;
+        bool flat = std::none_of (notes.begin(), notes.end(), [] (const NoteEvent* n) { return n->tuplet >= 2; });
         for (int s : strings)   // the highest string first
         {
+            if (! flat) break;
             std::vector<double> starts;
             for (const auto* n : notes)
                 if (s < 0 || n->string == s) starts.push_back (n->start - first);
-            if (! addLayerFromStarts (next, starts, beats, s < 0 ? 0 : s + 1, error)) return false;
+            std::string why;
+            if (! addLayerFromStarts (next, starts, beats, s < 0 ? 0 : s + 1, &why))
+            {
+                if (why.rfind ("Too many steps", 0) == 0) return fail (why);
+                flat = false;   // on no grid: as a tree below
+            }
+        }
+        if (! flat)
+        {
+            // Tuplets (also inside tuplets), or notes on no single grid: the rhythm as a tree of steps, as Play & Write's
+            // Rhythm... shows it, so writing it back gives the same tuplets. Every layer in the same steps, from the same beat.
+            next = p;
+            std::vector<int> all;
+            for (int i : selection)
+                if (i >= 0 && i < (int) phrase.notes.size()) all.push_back (i);
+            RhythmSelection whole;
+            if (! rhythmOfNotes (phrase, all, whole, error)) return false;
+            for (int s : strings)
+            {
+                std::vector<int> mine;
+                for (int i : all)
+                    if (s < 0 || phrase.notes[(size_t) i].string == s) mine.push_back (i);
+                RhythmSelection sel;
+                if (! rhythmOfNotes (phrase, mine, sel, error, whole.stepBeats)) return false;
+                const double lead = (sel.from - whole.from) / whole.stepBeats;
+                if (std::abs (lead - std::round (lead)) > 1.0e-6)
+                    return fail ("The strings' rhythms do not line up in even steps: make one layer of all of them.");
+                PolyNode rest;
+                rest.rest = true;
+                std::vector<PolyNode> steps ((size_t) std::lround (lead), rest);
+                steps.insert (steps.end(), sel.steps.begin(), sel.steps.end());
+                steps.resize (std::max (steps.size(), whole.steps.size()), rest);
+                PolyLayer l = polyDefaultLayer (next.numLayers, (int) steps.size());
+                if (! polyStoreSteps (l, steps))
+                    return fail ("Too much for one layer (" + std::to_string (kMaxPolyPulses) + " steps, " + std::to_string (kMaxPolyHits)
+                                 + " hits and rests, groups " + std::to_string (kMaxPolyDepth) + " deep at most): select fewer notes.");
+                l.length = whole.stepBeats * (double) steps.size();
+                l.lengthUnit = (int) std::llround (whole.stepBeats * kPolyGrid);
+                l.target = s < 0 ? 0 : s + 1;
+                for (int c = 0; c < kMaxPolyLayers; ++c)   // a colour no other layer has
+                    if (std::none_of (next.layers.begin(), next.layers.begin() + next.numLayers, [c] (const PolyLayer& o) { return o.colour == c; }))
+                    {
+                        l.colour = c;
+                        break;
+                    }
+                next.layers[(size_t) next.numLayers++] = l;
+            }
         }
         p = next;
         return true;
     }
 
     int writePolyrhythm (Phrase& phrase, const Instrument& inst, const Polyrhythm& p, double startBeat, int cycles,
-                         std::vector<int>* skipped)
+                         std::vector<int>* skipped, bool asHeard)
     {
-        // Strings: the highest note gets the highest free string where it fits (moved by octaves if it must).
+        // First every layer's notes (string and fret come after), then the strings, then into the phrase.
         auto layers = audibleLayers (p);
         std::stable_sort (layers.begin(), layers.end(), [&] (int a, int b) { return p.layers[(size_t) a].note > p.layers[(size_t) b].note; });
-        std::vector<bool> taken ((size_t) inst.numStrings(), false);
-        std::vector<std::pair<int, FretPos>> spots;
-        for (int i : layers)
+        std::map<int, std::vector<NoteEvent>> made;
+        // As heard: Gaps (by the cycle the hit is in) and chance hits (rolled with the seed), as the audio does.
+        auto heard = [&] (int layer, int k, double t, long long loop)
         {
-            bool found = false;
-            for (int shift : { 0, -12, 12, -24, 24, -36, 36 })
-            {
-                for (int s = 0; s < inst.numStrings() && ! found; ++s)
-                {
-                    const int fret = p.layers[(size_t) i].note + shift - inst.tuning()[(size_t) s];
-                    if (! taken[(size_t) s] && fret >= 0 && fret <= 15)
-                    {
-                        taken[(size_t) s] = true;
-                        spots.push_back ({ i, { s, fret } });
-                        found = true;
-                    }
-                }
-                if (found) break;
-            }
-            if (! found && skipped != nullptr) skipped->push_back (i);
-        }
+            if (! asHeard) return true;
+            if (! polyCycleSounds (p, layer, polyBarAt (p, t))) return false;
+            return polyRolledIn (p, layer, k, loop);
+        };
 
         const double span = polyBarStart (p, cycles);   // the cycles (bars) written; own-length layers loop within them
-        int added = 0;
-        auto onGrid = [] (double beats) { return std::abs (beats * 16.0 - std::round (beats * 16.0)) < 1.0e-9; };
-        auto wholeBeats = [] (double beats)
-        {
-            return std::abs (beats - std::round (beats)) < 1.0e-9 && beats > 0.5 && beats < 8.5;
-        };
-        for (const auto& [i, pos] : spots)
+        for (int i : layers)
         {
             const auto& l = p.layers[(size_t) i];
             if ((polyHasBars (p) && l.length <= 0.0) || l.loops > 1)
             {
                 // Bars or loops: every hit where it sounds, no tuplet marks (the notation finds its own grid).
-                polyForEachHit (p, i, 0.0, span, [&] (double t, int k, long long, double beats)
+                polyForEachHit (p, i, 0.0, span, [&] (double t, int k, long long loop, double beats)
                 {
-                    if (isRest (l, k)) return;
+                    if (isRest (l, k) || ! heard (i, k, t, loop)) return;
                     NoteEvent n;
-                    n.string = pos.string;
-                    n.fret = pos.fret;
                     n.start = startBeat + t;
                     n.length = std::min (beats, span - t);
                     n.velocity = p.accentFirst && k == 0 ? 112 : 88;
-                    phrase.notes.push_back (n);
-                    ++added;
+                    made[i].push_back (n);
                 });
                 continue;
             }
@@ -1208,49 +1239,173 @@ namespace gl
             const double c = polyLayerBeats (p, i);   // one loop of this layer
             const double step = c / l.pulses;
             const bool onSteps = std::abs (l.offset / step - std::round (l.offset / step)) < 1.0e-9;   // whole steps late
-            // Tuplet marks (no tuplets inside tuplets): the steps, when they are off the 64th grid and the cycle splits
-            // into groups of whole beats; else a split step's group, when the step is a whole number of beats.
-            int stepTuplet = 0;
-            double stepSpan = 0.0;
-            if (! onGrid (step) && onSteps && std::abs (c - std::round (c)) < 1.0e-9)
+            // Tuplet marks, also tuplets inside tuplets (rhythmLeaves, as Play & Write's step editor): the cycle in
+            // groups of whole beats of the time signature (3 steps in 2 beats is one group), then every split step.
+            // When the layer comes late by part of such a group, only the splits (no marks when the groups are tuplets).
+            const int unit = phrase.meterAt (phrase.barAt (startBeat + 1.0e-9)).beatUnit;
+            const double units = c * unit / 4.0;
+            const int chunks = std::abs (units - std::round (units)) < 1.0e-9 ? std::gcd (l.pulses, std::max (1, (int) std::lround (units))) : 1;
+            std::vector<PolyNode> chunked ((size_t) chunks);
             {
-                const int k = std::gcd (l.pulses, (int) std::round (c));
-                stepSpan = c / k;
-                if (l.pulses / k >= 2 && wholeBeats (stepSpan)) stepTuplet = l.pulses / k;
+                const auto steps = stepsOf (l);
+                for (int s = 0; s < (int) steps.size(); ++s) chunked[(size_t) (s / (l.pulses / chunks))].parts.push_back (steps[(size_t) s]);
             }
+            const auto marks = rhythmLeaves (chunked, 0.0, c / chunks, unit);
+            const int perChunk = l.pulses / chunks;
+            const bool chunkTuplet = perChunk >= 2 && tupletNormal (perChunk, units / chunks) != perChunk;
+            const double chunkSteps = l.offset / (c / chunks);
+            const bool marksFit = onSteps && (! chunkTuplet || std::abs (chunkSteps - std::round (chunkSteps)) < 1.0e-9);
             for (int cyc = 0; cyc * c < span - 1.0e-9; ++cyc)
                 for (int k = 0; k < l.numHits && k < (int) leaves.size(); ++k)
                 {
-                    if (isRest (l, k)) continue;   // Gaps are for practice only: every cycle is written
+                    if (isRest (l, k)) continue;
                     const auto& leaf = leaves[(size_t) k];
                     const double cycleStart = startBeat + cyc * c;
                     const double at = polyHitPhase (p, i, k) * c;
                     if (cyc * c + at >= span - 1.0e-9) continue;   // a loop cut off by the end of what is written
+                    if (! heard (i, k, cyc * c + at, cyc)) continue;
                     const bool whole = (cyc + 1) * c <= span + 1.0e-9;
                     NoteEvent n;
-                    n.string = pos.string;
-                    n.fret = pos.fret;
                     n.start = cycleStart + at;
                     n.length = std::min (leaf.length * c, startBeat + span - n.start);
                     n.velocity = p.accentFirst && k == 0 ? 112 : 88;
-                    if (! whole) {}   // no tuplet marks in a loop that is cut off
-                    else if (! l.hasSplits() && stepTuplet > 0)
+                    if (whole && marksFit && k < (int) marks.size())   // no tuplet marks in a loop that is cut off
                     {
-                        n.tuplet = stepTuplet;
-                        n.tupletSpan = stepSpan;
-                        n.tupletFrom = cycleStart + std::floor (at / stepSpan + 1.0e-9) * stepSpan;
+                        setTupletChain (n, marks[(size_t) k].chain);
+                        shiftTuplets (n, n.start - marks[(size_t) k].at);   // where the hit really is (late, wrapped round)
                     }
-                    else if (leaf.depth == 1 && onGrid (step) && onSteps && wholeBeats (step) && ! onGrid (n.length))
-                    {
-                        n.tuplet = leaf.group;
-                        n.tupletSpan = step;
-                        n.tupletFrom = n.start - (leaf.at - (double) leaf.step / l.pulses) * c;
-                    }
-                    phrase.notes.push_back (n);
-                    ++added;
+                    made[i].push_back (n);
                 }
         }
+
+        // Strings: the highest note first, on a free string where it fits (frets 0-15, then up to 24; moved by octaves
+        // if it must). No free string left: a string whose layers never start a hit at the same moment as this one.
+        const int strings = inst.numStrings();
+        std::vector<std::vector<double>> startsOn ((size_t) strings);   // hit starts already on each string
+        std::vector<bool> taken ((size_t) strings, false), shared ((size_t) strings, false);
+        auto clashes = [&] (int s, const std::vector<NoteEvent>& notes)
+        {
+            for (const auto& n : notes)
+                for (double t : startsOn[(size_t) s])
+                    if (std::abs (t - n.start) < 1.0e-6) return true;
+            return false;
+        };
+        std::vector<NoteEvent> placed;
+        for (int i : layers)
+        {
+            auto& notes = made[i];
+            int string = -1, fret = 0;
+            auto find = [&] (bool share, int highest)
+            {
+                for (int shift : { 0, -12, 12, -24, 24, -36, 36 })
+                    for (int s = 0; s < strings; ++s)
+                    {
+                        const int f = p.layers[(size_t) i].note + shift - inst.tuning()[(size_t) s];
+                        if (f >= 0 && f <= highest && (share ? ! clashes (s, notes) : ! taken[(size_t) s]))
+                        {
+                            string = s;
+                            fret = f;
+                            return true;
+                        }
+                    }
+                return false;
+            };
+            if (! find (false, 15) && ! find (false, kNumFrets) && ! find (true, 15) && ! find (true, kNumFrets))
+            {
+                if (skipped != nullptr) skipped->push_back (i);
+                continue;
+            }
+            if (taken[(size_t) string]) shared[(size_t) string] = true;
+            taken[(size_t) string] = true;
+            for (auto& n : notes)
+            {
+                n.string = string;
+                n.fret = fret;
+                startsOn[(size_t) string].push_back (n.start);
+                placed.push_back (n);
+            }
+        }
+        // A shared string sounds one note at a time: each note ends where the next one on it starts.
+        std::sort (placed.begin(), placed.end(), [] (const NoteEvent& a, const NoteEvent& b) { return a.start < b.start; });
+        for (size_t a = 0; a < placed.size(); ++a)
+            if (shared[(size_t) placed[a].string])
+                for (size_t b = a + 1; b < placed.size(); ++b)
+                    if (placed[b].string == placed[a].string && placed[b].start > placed[a].start + 1.0e-6)
+                    {
+                        placed[a].length = std::min (placed[a].length, placed[b].start - placed[a].start);
+                        break;
+                    }
+        phrase.notes.insert (phrase.notes.end(), placed.begin(), placed.end());
         phrase.sort();
-        return added;
+        return (int) placed.size();
+    }
+
+    namespace
+    {
+        // A bar of this many quarter notes as a time signature: 4 -> 4/4, 3.5 -> 7/8, 1.25 -> 5/16; false = none.
+        bool meterOfBeats (double beats, int& n, int& d)
+        {
+            for (int unit : { 4, 8, 16 })
+            {
+                const double count = beats * unit / 4.0;
+                if (std::abs (count - std::round (count)) < 1.0e-9 && count >= 1.0 - 1.0e-9 && count <= 32.0 + 1.0e-9)
+                {
+                    n = (int) std::lround (count);
+                    d = unit;
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    PolyWriteResult writePolyrhythmAt (Phrase& phrase, const Instrument& inst, const Polyrhythm& p, double cursor, int cycles,
+                                       double firstBpm, bool asHeard)
+    {
+        PolyWriteResult r;
+        cycles = std::max (1, cycles);
+        // From the bar line (a pickup is too short for a whole cycle: bar 1).
+        int firstBar = phrase.barAt (cursor);
+        if (firstBar == 0 && phrase.pickupBeats > 0.0) firstBar = 1;
+        const int afterBar = firstBar + cycles;
+        const auto meterAfter = phrase.meterAt (afterBar);       // in force after the written bars: it comes back
+        const double bpmAfter = phrase.bpmAt (afterBar, firstBpm);
+
+        // Time signatures: each written bar as long as its cycle (or bar of the list).
+        std::vector<std::pair<int, int>> meters;
+        for (int k = 0; k < cycles; ++k)
+            if (int n = 0, d = 0; meterOfBeats (polyBarLength (p, k), n, d)) meters.push_back ({ n, d });
+        r.metersImpossible = (int) meters.size() < cycles;
+        if (! r.metersImpossible)
+        {
+            for (int k = 0; k < cycles; ++k)
+                if (std::abs (phrase.barBeats (firstBar + k) - polyBarLength (p, k)) > 1.0e-9)
+                {
+                    phrase.setMeterFrom (firstBar + k, meters[(size_t) k].first, meters[(size_t) k].second);
+                    r.meters = true;
+                }
+            if (r.meters)
+                phrase.setMeterFrom (afterBar, meterAfter.beatsPerBar, meterAfter.beatUnit, meterAfter.groups);
+        }
+
+        // Tempo: its own tempo and Speed up, bar by bar (not when it plays at the app's tempo).
+        if (! p.followTempo)
+        {
+            for (int k = 0; k < cycles; ++k)
+            {
+                const int bar = firstBar + k;
+                const double bpm = polyBpmAt (p, k);
+                if (std::abs (phrase.bpmAt (bar, firstBpm) - bpm) < 1.0e-6) continue;
+                if (bar == 0) r.firstBpm = firstBpm = bpm;
+                phrase.setTempoFrom (bar, bpm, firstBpm);
+                r.tempos = true;
+            }
+            if (r.tempos) phrase.setTempoFrom (afterBar, bpmAfter, firstBpm);
+        }
+
+        r.start = phrase.barStart (firstBar);
+        r.end = r.start + polyBarStart (p, cycles);
+        r.added = writePolyrhythm (phrase, inst, p, r.start, cycles, &r.skipped, asHeard);
+        return r;
     }
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "UI/RhythmTreeView.h"
 #include "UI/Theme.h"
 #include "UI/UiMemory.h"
 
@@ -51,53 +52,6 @@ namespace gl
         bool dragging = false, dragOwn = false;
         PolyLayer before;                    // the layer when the drag started (each move starts from it)
     };
-
-    // The step editor: the selected layer's steps as blocks over time, groups above their parts (one row per level),
-    // using the whole width. Click a group to zoom into it (it fills the width; the path on top zooms out again), so
-    // groups inside groups never get small. Shift / Alt + left / right click: more / fewer beats or parts (its
-    // neighbours fill its time). Click a hit: silent / sound.
-    class RhythmTreeView : public juce::Component, public juce::TooltipClient
-    {
-    public:
-        explicit RhythmTreeView (PolyrhythmPanel& o) : owner (o) {}
-        int  heightFor() const;
-        void layerChanged() { zoom.clear(); repaint(); }   // another layer: back to its whole cycle
-        void paint (juce::Graphics&) override;
-        void mouseDown (const juce::MouseEvent&) override;
-        void mouseMove (const juce::MouseEvent&) override;
-        void mouseExit (const juce::MouseEvent&) override { hoverBlock = -1; repaint(); }
-        juce::String getTooltip() override;
-
-        // A block is found by its path: the step, then the part in each group below it.
-        using Path = std::vector<int>;
-        void split (const Path& path);     // a hit becomes 2 parts; a group gets one more part
-        void remove (const Path& path);
-        void addBeside (const Path& path); // one more beat right after it in its group (a step: one more step)
-        void fewerParts (const Path& path); // a group loses its last part    // the block goes; its group's other parts share its time
-        void zoomTo (const Path& path);    // a group fills the width (empty = the whole cycle)
-        const Path& zoomed() const { return zoom; }
-
-    private:
-        struct Block
-        {
-            juce::Rectangle<float> area;
-            Path path;
-            bool group = false, rest = false;
-            int parts = 0, hit = -1, level = 0;   // hit: the layer's hit number (a hit, not a group)
-            bool isLoop = false;      // a loop of a layer with loops (the top level then)
-            int leaves = 0;           // a group: the hits under it
-            float thinnest = 0.0f;    // a group: the width of the thinnest hit under it (px)
-        };
-        std::vector<Block> layoutBlocks() const;               // the zoomed node's parts and everything below them
-        std::vector<std::pair<juce::Rectangle<float>, Path>> crumbs() const;   // the path on top, each part clickable
-        int  blockAt (juce::Point<float> p) const;
-        bool validZoom();                                     // the zoomed group still there? (else back out)
-        void edit (const std::function<bool (std::vector<PolyNode>&)>& change);
-        void toggleGroupRests (const Path& path);   // all its hits silent, or (all silent already) all sound again
-        static constexpr float kTop = 30.0f, kLevel = 38.0f, kBlock = 32.0f;
-        PolyrhythmPanel& owner;
-        Path zoom;
-        int hoverBlock = -1;    };
 
     // The Learn box: what it is, where the layers meet, how to count it (with a counting grid), exercises.
     class LearnView : public juce::Component
@@ -198,7 +152,7 @@ namespace gl
         int  heightFor (int width) const;
 
         std::function<void()> onHeightChanged;
-        std::function<void (int cycles)> onWrite;   // "Write to Play & Write"
+        std::function<void (int cycles, bool asHeard)> onWrite;   // "Write to Play & Write" (asHeard: Gaps and chance hits as they sound)
         std::function<void (int cycles)> onRetime;  // "Re-time selection": the notes selected in Play & Write onto the hits
         std::function<std::vector<int>()> selectedNotes;   // the notes selected in Play & Write (indices into proc.phrase)
 
@@ -267,6 +221,7 @@ namespace gl
         juce::Label loopsLabel;                            // "Layer 1 loops"
         juce::Slider loopsBox;                             // the selected layer's loops (1..8)
         juce::TextButton copyLoopButton { "Same as loop 1" };
+        juce::ToggleButton asHeardToggle { "As heard" };   // Write to Play & Write: Gaps and chance hits as they sound
         juce::ToggleButton fullToggle { "Full period" };   // the lanes show the whole period, not one cycle (full width)
         int rowsTop = 0;   // where the layer table's ruler starts (the rows are under it)
 
@@ -285,7 +240,29 @@ namespace gl
         PolygonView polygon { *this };
         LanesView lanes { *this };
         LearnView learn { *this };
-        RhythmTreeView tree { *this };
+        // The step editor shows the selected layer's steps (it is shared with Play & Write's Rhythm...).
+        struct LayerTree : RhythmTreeSource
+        {
+            explicit LayerTree (PolyrhythmPanel& o) : owner (o) {}
+            bool hasTree() const override { return owner.poly.numLayers > 0; }
+            std::vector<PolyNode> treeSteps() const override;
+            bool storeTree (std::vector<PolyNode> steps) override;
+            double treeBeats() const override;
+            juce::Colour treeColour() const override;
+            juce::String emptyText() const override;
+            juce::String hintText() const override;
+            juce::String wholeName() const override { return "Whole cycle"; }
+            bool topIsLoops() const override;
+            float hitFlash (int hit) const override;
+            double playPhase() const override;
+            juce::String hitTooltip (int hit, bool rest, double beats, int chance) const override;
+            juce::String tooltipText() const override;
+            void treeClicked() override { owner.grabKeyboardFocus(); }
+            void treeResized() override { owner.changed(); }
+            PolyrhythmPanel& owner;
+        };
+        LayerTree layerTree { *this };
+        RhythmTreeView tree { layerTree };
         juce::OwnedArray<LayerRow> rows;
         juce::Rectangle<int> headerArea;
         // Sliding rows: each eases from `from` to `to` (slots) starting at `start` (ms).

@@ -4,6 +4,7 @@
 #include "Midi/Notation.h"
 #include "Midi/PhraseRecorder.h"
 #include "Midi/Polyrhythm.h"
+#include "Midi/RhythmTree.h"
 #include "Midi/TabExport.h"
 #include "Midi/ChordTimeline.h"
 #include "Theory/ChordFinder.h"
@@ -1925,6 +1926,18 @@ static void testMidi()
         }
         Phrase back = phraseFromText (phraseToText (sl));
         check (back.notes[0].slidePicked && ! back.notes[1].slidePicked, "slide: re-pick is saved");
+
+        // 10 slid up to 12, then a pull-off back to 10: the slide's note-off (same MIDI note) must not stop the 10.
+        sl.notes[0].slidePicked = false;
+        NoteEvent c;
+        c.string = 2; c.fret = 10; c.start = 2; c.length = 1; c.technique = Technique::PullOff;
+        sl.add (c);
+        const int ten = soundingNote (c, g);
+        double pulledOn = -1.0, firstOff = -1.0;   // the first note-off after the pull-off's note-on
+        for (const auto& e : renderPhrase (sl, g, s, 120.0))
+            if (e.data[1] == ten && (e.data[0] & 0xF0) == 0x90 && e.beat == 2.0) pulledOn = e.beat;
+            else if (e.data[1] == ten && (e.data[0] & 0xF0) == 0x80 && pulledOn >= 0.0 && firstOff < 0.0) firstOff = e.beat;
+        check (pulledOn == 2.0 && firstOff >= 3.0 - 1e-9, "pull-off to the slide's first note: it rings its full length");
     }
 
     // A strummed chord: written on one spot, heard strummed.
@@ -1952,6 +1965,31 @@ static void testMidi()
         check (old.notes.size() == 2 && old.notes[0].start == 1.0 && old.notes[1].start == 1.0
                && std::abs (old.notes[1].strumDelay - 0.02) < 1e-9 && std::abs (old.notes[1].length - 2.0) < 1e-9,
                "chord: an older strummed chord is put back on one spot");
+
+        // Up on one note of it: the whole chord strums from the high string and gets the sign; the slider keeps it up.
+        auto lowest = [&] { int s = -1; double d = 0; for (auto& n : cp.notes) if (n.string > s) { s = n.string; d = n.strumDelay; } return d; };
+        auto highest = [&] { int s = 99; double d = 0; for (auto& n : cp.notes) if (n.string < s) { s = n.string; d = n.strumDelay; } return d; };
+        check (lowest() == 0.0 && highest() > 0.0, "strum: down = the low string first");
+        strumChords (cp, { 0 }, 2, 20.0, 120.0);
+        check (highest() == 0.0 && std::abs (lowest() - 0.04) < 1e-9, "strum: up = the high string first, 20 ms across");
+        check (std::all_of (cp.notes.begin(), cp.notes.end(), [] (const NoteEvent& n) { return n.pick == 2; }), "strum: the whole chord gets the up sign");
+        strumChords (cp, { 0 }, -1, 40.0, 120.0);
+        check (highest() == 0.0 && std::abs (lowest() - 0.08) < 1e-9, "strum: a new strum time keeps the direction");
+        strumChords (cp, { 0 }, -1, 0.0, 120.0);   // the slider dragged through 0 ms and back
+        strumChords (cp, { 0 }, -1, 20.0, 120.0);
+        check (highest() == 0.0 && std::abs (lowest() - 0.04) < 1e-9, "strum: through 0 ms and back, an up strum stays up");
+        strumChords (cp, { 0 }, 0, 40.0, 120.0);
+        check (lowest() == 0.0 && cp.notes[0].pick == 0, "strum: no sign = a down strum");
+    }
+
+    // The shortest length: a 64th; a triplet 8th note down to a triplet 64th (1/24 beat), as the sheet music writes it.
+    {
+        NoteEvent plain;
+        plain.length = 1.0;
+        check (std::abs (shortestLengthOf (plain, 4) - 0.0625) < 1e-12, "shortest: a plain note = a 64th");
+        NoteEvent trip;
+        trip.tuplet = 3; trip.tupletSpan = 1.0; trip.tupletFrom = 0.0; trip.length = 1.0 / 3.0;
+        check (std::abs (shortestLengthOf (trip, 4) - 1.0 / 24.0) < 1e-12, "shortest: a triplet 8th = a triplet 64th");
     }
 
     // Vibrato up / around / down, tremolo picking, chained bends.
@@ -3445,7 +3483,7 @@ static void testPolyrhythm()
         NoteEvent a; a.start = 0.0; a.length = 0.25; swing.notes.push_back (a);
         NoteEvent b; b.start = 2.0 / 3.0; b.length = 0.25; swing.notes.push_back (b);
         NoteEvent c; c.start = 1.75; c.length = 0.25; swing.notes.push_back (c);
-        check (polyLayerFromNotes (odd, swing, { 0, 1, 2 }) && odd.layers[1].lengthUnit == 140 && odd.layers[1].pulses == 24
+        check (polyLayerFromNotes (odd, swing, { 0, 1, 2 }) && odd.layers[1].lengthUnit == kPolyGrid / 12 && odd.layers[1].pulses == 24
                && odd.layers[1].length == 2.0, "poly from notes: triplets and 16ths together = 32nd-triplet grid");
         check (! polyLayerFromNotes (odd, swing, {}, &why2) && ! why2.empty(), "poly from notes: nothing selected = why");
 
@@ -3573,9 +3611,12 @@ static void testPolyrhythm()
     {
         auto withUnit = meter;   // "6 sixteenths" keeps its unit (not "3 eighths")
         withUnit.layers[0].length = 1.5;
-        withUnit.layers[0].lengthUnit = 420;
-        const auto back = polyFromText (polyToText (withUnit));
-        check (back.layers[0].length == 1.5 && back.layers[0].lengthUnit == 420, "polymeter: the length's unit is saved");
+        withUnit.layers[0].lengthUnit = kPolyGrid / 4;
+        const auto text = polyToText (withUnit);
+        const auto back = polyFromText (text);
+        check (back.layers[0].length == 1.5 && back.layers[0].lengthUnit == kPolyGrid / 4, "polymeter: the length's unit is saved");
+        // Saved in 1/1680 beat as before (so older texts read the same).
+        check (text.find (" 420 1 ") != std::string::npos, "polymeter: units are saved in 1/1680 beat, as before");
     }
     {
         // Only the layers you hear count for the full period; 5s and 7s in a beat fit the grid.
@@ -3704,6 +3745,507 @@ static void testPickClock()
     check (near (pickFor (swell, 0.17), 0.14), "pick clock: a slow swell before the pick is not the pick");
 }
 
+// 11ths and 13ths of a beat (the 1/240240 beat grid). Its own function: Polyrhythm objects are big, and testPolyrhythm
+// already holds many of them on the stack.
+static void testPolyElevens()
+{
+    Polyrhythm meter;
+    for (const auto& preset : polyPresets())
+        if (preset.name == "5 vs 7 on 16ths (own lengths)") polyApplyPreset (meter, preset);
+    {
+        // 11ths and 13ths are saved as decimals (1/1680 beat) and come back exactly; they have a full period.
+        auto elevens = meter;
+        elevens.layers[0].length = 7.0 / 11.0;   // 7 elevenths of a beat
+        elevens.layers[0].lengthUnit = kPolyGrid / 11;
+        elevens.layers[1].length = 1.0;
+        elevens.layers[2].muted = true;
+        const auto back11 = polyFromText (polyToText (elevens));
+        check (back11.layers[0].lengthUnit == kPolyGrid / 11 && std::abs (back11.layers[0].length - 7.0 / 11.0) < 1.0e-9,
+               "polymeter: an 11ths unit is saved");
+        check (std::abs (polyPeriod (elevens) - 7.0) < 1.0e-9, "polymeter: 7 elevenths against a beat meet again after 7 beats");
+        elevens.layers[0].length = 5.0 / 13.0;
+        check (std::abs (polyPeriod (elevens) - 5.0) < 1.0e-9, "polymeter: 5 thirteenths against a beat meet after 5 beats");
+    }
+    {
+        // + Layer from selection: notes in 11ths and 13ths of a beat fit a grid now.
+        Polyrhythm p11;
+        polySetPulses (p11, { 3 });
+        Phrase run;
+        for (int k : { 0, 3, 5, 10 }) { NoteEvent n; n.start = k / 11.0; n.length = 1.0 / 11.0; run.notes.push_back (n); }
+        std::string why;
+        check (polyLayerFromNotes (p11, run, { 0, 1, 2, 3 }, &why) && p11.layers[1].lengthUnit == kPolyGrid / 11
+               && p11.layers[1].pulses == 11, "poly from notes: 11ths of a beat (" + why + ")");
+        Phrase run13;
+        for (int k : { 0, 6, 12 }) { NoteEvent n; n.start = k / 13.0; n.length = 1.0 / 13.0; run13.notes.push_back (n); }
+        Polyrhythm p13;
+        polySetPulses (p13, { 3 });
+        check (polyLayerFromNotes (p13, run13, { 0, 1, 2 }, &why) && p13.layers[1].lengthUnit == kPolyGrid / 13
+               && p13.layers[1].pulses == 13, "poly from notes: 13ths of a beat (" + why + ")");
+    }
+}
+
+// A written tuplet against another rhythm in the same beat: two voices, each exact (not rounded).
+static void testTupletVoices()
+{
+    using namespace notation;
+    const Instrument guitar;
+    auto note = [] (int s, int f, double start, double length, int tuplet = 0, double span = 0.0, double from = 0.0)
+    {
+        NoteEvent n;
+        n.string = s; n.fret = f; n.start = start; n.length = length;
+        n.tuplet = tuplet; n.tupletSpan = span; n.tupletFrom = from;
+        return n;
+    };
+    auto tupletNotes = [] (const Voice& v, int count)
+    {
+        int k = 0;
+        for (const auto& e : v.events) k += ! e.rest && e.tuplet == count ? 1 : 0;
+        return k;
+    };
+    auto plainNotes = [] (const Voice& v, int value)
+    {
+        int k = 0;
+        for (const auto& e : v.events) k += ! e.rest && e.tuplet == 0 && e.value == value ? 1 : 0;
+        return k;
+    };
+    TabExportInfo info;
+
+    // A triplet on the high E against two 8ths on the low E: triplet up (voice 1), 8ths down (voice 2).
+    Phrase p;
+    p.lengthBeats = 4.0;
+    for (int k = 0; k < 3; ++k) p.notes.push_back (note (0, 5 + k, k / 3.0, 1.0 / 3.0, 3, 1.0, 0.0));
+    p.notes.push_back (note (5, 0, 0.0, 0.5));
+    p.notes.push_back (note (5, 3, 0.5, 0.5));
+    p.sort();
+    auto s = notate (p, guitar);
+    check (s.bars[0].voices.size() == 2 && tupletNotes (s.bars[0].voices[0], 3) == 3 && plainNotes (s.bars[0].voices[1], 8) == 2,
+           "tuplet voices: 3 against 2 = a triplet up, two 8ths down");
+    { const auto xml = phraseToMusicXml (p, guitar, info); check (musicXmlBarsAreFull (xml, 1), "tuplet voices: 3 against 2, full bars"); }
+
+    // The triplet low, the 8ths high: the triplet goes down.
+    Phrase low;
+    low.lengthBeats = 4.0;
+    for (int k = 0; k < 3; ++k) low.notes.push_back (note (5, k, k / 3.0, 1.0 / 3.0, 3, 1.0, 0.0));
+    low.notes.push_back (note (0, 12, 0.0, 0.5));
+    low.notes.push_back (note (0, 10, 0.5, 0.5));
+    low.sort();
+    s = notate (low, guitar);
+    check (s.bars[0].voices.size() == 2 && tupletNotes (s.bars[0].voices[1], 3) == 3 && plainNotes (s.bars[0].voices[0], 8) == 2,
+           "tuplet voices: the lower part stems down");
+
+    // 3 against 5 in a beat: two groups, one per voice.
+    Phrase both;
+    both.lengthBeats = 4.0;
+    for (int k = 0; k < 3; ++k) both.notes.push_back (note (0, 5 + k, k / 3.0, 1.0 / 3.0, 3, 1.0, 0.0));
+    for (int k = 0; k < 5; ++k) both.notes.push_back (note (3, 2 + k, k / 5.0, 1.0 / 5.0, 5, 1.0, 0.0));
+    both.sort();
+    s = notate (both, guitar);
+    check (s.bars[0].voices.size() == 2 && tupletNotes (s.bars[0].voices[0], 3) == 3 && tupletNotes (s.bars[0].voices[1], 5) == 5,
+           "tuplet voices: 3 against 5, a bracket in each voice");
+    { const auto xml = phraseToMusicXml (both, guitar, info); check (musicXmlBarsAreFull (xml, 1), "tuplet voices: 3 against 5, full bars"); }
+
+    // A third rhythm (8ths too) does not fit two voices: still written, with full bars.
+    auto three = both;
+    three.notes.push_back (note (5, 0, 0.0, 0.5));
+    three.notes.push_back (note (5, 3, 0.5, 0.5));
+    three.sort();
+    { const auto xml = phraseToMusicXml (three, guitar, info); check (musicXmlBarsAreFull (xml, 1), "tuplet voices: a third rhythm still gives full bars"); }
+
+    // A held bass under a written triplet alone stays as before (one group, the bass in voice 2).
+    Phrase held;
+    held.lengthBeats = 4.0;
+    for (int k = 0; k < 3; ++k) held.notes.push_back (note (0, 5 + k, k / 3.0, 1.0 / 3.0, 3, 1.0, 0.0));
+    held.notes.push_back (note (5, 0, 0.0, 2.0));
+    held.sort();
+    { const auto xml = phraseToMusicXml (held, guitar, info); check (musicXmlBarsAreFull (xml, 1), "tuplet voices: a held bass under a triplet"); }
+
+    // Random: a group against straight notes or against a second group, on other strings. Every voice of every bar
+    // adds up, brackets and beams open and close, the PDF and MusicXML are whole.
+    std::mt19937 rng (7);
+    std::uniform_real_distribution<double> u (0.0, 1.0);
+    int bad = 0, twoGroups = 0;
+    for (int round = 0; round < 300; ++round)
+    {
+        Phrase r;
+        r.lengthBeats = 8.0;
+        static const int counts[] = { 3, 5, 6, 7, 11, 13 };
+        const double from = (int) (u (rng) * 3);   // beat 1, 2 or 3 of bar 1
+        auto group = [&] (int string)
+        {
+            const int count = counts[(size_t) (u (rng) * 6)], x = 1 + (int) (u (rng) * 2);
+            for (int k = 0; k < count; ++k)
+                if (u (rng) < 0.85)
+                    r.notes.push_back (note (string, (int) (u (rng) * 20), from + k * (double) x / count, (double) x / count, count, x, from));
+        };
+        group ((int) (u (rng) * 3));
+        if (round % 2 == 1) group (3 + (int) (u (rng) * 3));
+        else
+            for (double t = from; t < from + 2.0; t += 0.25 * (1 + (int) (u (rng) * 2)))
+                r.notes.push_back (note (3 + (int) (u (rng) * 3), (int) (u (rng) * 20), t, 0.25));
+        r.sort();
+        const auto sc = notate (r, guitar);
+        for (const auto& bar : sc.bars)
+        {
+            int groupsHere = 0;
+            for (const auto& voice : bar.voices)
+            {
+                int at = 0, beam = 0, tuplet = 0;
+                for (const auto& e : voice.events)
+                {
+                    int ticks = 4 * kBeat / e.value, add = ticks;
+                    for (int d = 0; d < e.dots; ++d) ticks += (add /= 2);
+                    if (e.tuplet) ticks = (int) ((long long) ticks * e.tupletNormal / e.tuplet);
+                    if (e.start != at || e.ticks != ticks || e.rest != e.notes.empty()) ++bad;
+                    at += e.ticks;
+                    if (e.beam[0] == Event::Begin) { bad += beam; beam = 1; }
+                    if (e.beam[0] == Event::End) { bad += 1 - beam; beam = 0; }
+                    if (e.tupletStart) { bad += tuplet; tuplet = 1; ++groupsHere; }
+                    if (e.tupletStop) { bad += 1 - tuplet; tuplet = 0; }
+                }
+                if (at != bar.ticks || beam || tuplet) ++bad;
+            }
+            if (bar.voices.size() == 2 && groupsHere >= 2) ++twoGroups;
+        }
+        const int barTicks = sc.barTicks, bars = (int) sc.bars.size();
+        const auto xml = phraseToMusicXml (r, guitar, info);
+        if (! musicXmlBarsAreFull (xml, bars, barTicks)) ++bad;
+        if (round % 10 == 0)
+        {
+            const auto pdf = phraseToSheetMusicPdf (r, guitar, info, true);
+            if (pdf.find ("nan") != std::string::npos || pdf.find ("%%EOF") == std::string::npos) ++bad;
+        }
+    }
+    checkEq (bad, 0, "tuplet voices: random groups against other rhythms are always written correctly");
+    check (twoGroups > 50, "tuplet voices: many random bars have a group in each voice (" + std::to_string (twoGroups) + ")");
+}
+
+// The fretboard during playback: a pitch bend says how much of it is a slide (the dot moves along the string).
+static void testSlideParts()
+{
+    const Instrument g;
+    MidiSettings s;
+    Phrase p;
+    NoteEvent slide;
+    slide.string = 0; slide.fret = 5; slide.start = 0.0; slide.length = 2.0;
+    slide.slide = SlideType::SlideTo; slide.slideToFret = 9;
+    p.add (slide);
+    NoteEvent bend;
+    bend.string = 1; bend.fret = 5; bend.start = 0.0; bend.length = 2.0;
+    bend.bend = makeBend (BendPreset::Bend, 2.0);
+    p.add (bend);
+    float slideMost = 0.0f, bendSlideMost = 0.0f;
+    int bendEvents = 0;
+    for (const auto& e : renderPhrase (p, g, s, 120.0))
+    {
+        if ((e.data[0] & 0xF0) != 0xE0 || e.beat <= 0.0) continue;
+        const int ch = (e.data[0] & 0x0F) + 1;
+        if (ch == s.channelForString (0)) slideMost = std::max (slideMost, e.slide);
+        if (ch == s.channelForString (1)) { bendSlideMost = std::max (bendSlideMost, std::abs (e.slide)); ++bendEvents; }
+    }
+    check (std::abs (slideMost - 4.0f) < 0.05f, "slide parts: a slide 5 -> 9 moves 4 frets along the string");
+    check (bendEvents > 0 && bendSlideMost < 1.0e-6f, "slide parts: a bend is no slide");
+
+    // A tap sounds like a hammer-on: the same legato velocity.
+    Phrase legato;
+    for (int k = 0; k < 4; ++k)
+    {
+        NoteEvent n;
+        n.string = 0; n.fret = 5 + k; n.start = k * 0.5; n.length = 0.5; n.velocity = 100;
+        n.technique = k == 1 ? Technique::HammerOn : k == 3 ? Technique::Tap : Technique::Normal;
+        legato.add (n);
+    }
+    std::vector<int> velocities;
+    for (const auto& e : renderPhrase (legato, g, s, 120.0))
+        if ((e.data[0] & 0xF0) == 0x90) velocities.push_back (e.data[2]);
+    check (velocities.size() == 4 && velocities[1] == velocities[3] && velocities[1] < velocities[0],
+           "legato velocity: a tap is as soft as a hammer-on");
+}
+
+// Write to Play & Write as a whole (writePolyrhythmAt): bars and tempo come along, layers share strings, As heard.
+static void testPolyWriteAt()
+{
+    Instrument guitar;
+    {
+        // Bars 7/8 9/8 -> the phrase's bars; after them 4/4 again. Written from the cursor's bar line.
+        Polyrhythm p;
+        polySetPulses (p, { 2 });
+        std::vector<double> bars;
+        polyParseBars ("7/8 9/8", bars);
+        p.numBars = (int) bars.size();
+        for (size_t b = 0; b < bars.size(); ++b) p.bars[b] = bars[b];
+        p.followTempo = true;
+        Phrase phrase;
+        phrase.lengthBeats = 16.0;
+        const auto r = writePolyrhythmAt (phrase, guitar, p, 2.5, 2, 120.0, false);
+        check (r.meters && r.start == 0.0 && std::abs (r.end - 8.0) < 1.0e-9, "poly write at: from the bar line, 2 bars");
+        check (std::abs (phrase.barBeats (0) - 3.5) < 1.0e-9 && std::abs (phrase.barBeats (1) - 4.5) < 1.0e-9
+               && std::abs (phrase.barBeats (2) - 4.0) < 1.0e-9, "poly write at: 7/8 9/8, then 4/4 again");
+        check (phrase.meterAt (1).beatUnit == 8 && phrase.meterAt (1).beatsPerBar == 9, "poly write at: the second bar is 9/8");
+        check (! r.tempos && r.firstBpm == 0.0, "poly write at: Follow tempo writes no tempo");
+    }
+    {
+        // A 3-beat cycle in 4/4 -> 3/4 bars; its own tempo and Speed up -> tempo changes, then the old tempo again.
+        Polyrhythm p;
+        polySetPulses (p, { 3 });
+        p.cycleBeats = 3.0;
+        p.followTempo = false;
+        p.bpm = 100.0;
+        p.rampOn = true;
+        p.rampTo = 120.0;
+        p.rampStep = 10.0;
+        p.rampEvery = 1;
+        Phrase phrase;
+        phrase.lengthBeats = 16.0;
+        const auto r = writePolyrhythmAt (phrase, guitar, p, 0.0, 3, 90.0, false);
+        check (r.meters && std::abs (phrase.barBeats (0) - 3.0) < 1.0e-9 && std::abs (phrase.barBeats (3) - 4.0) < 1.0e-9,
+               "poly write at: a 3-beat cycle is a 3/4 bar");
+        check (r.tempos && r.firstBpm == 100.0, "poly write at: bar 1 gets the rhythm's tempo (the Tempo setting)");
+        check (phrase.bpmAt (1, 100.0) == 110.0 && phrase.bpmAt (2, 100.0) == 120.0 && phrase.bpmAt (3, 100.0) == 90.0,
+               "poly write at: Speed up bar by bar, then the old tempo");
+        check (r.added == 9, "poly write at: 3 hits in 3 cycles");
+    }
+    {
+        // 7 layers on 6 strings: the one that never hits with another shares its string; notes there end at the next one.
+        Polyrhythm p;
+        polySetPulses (p, { 2, 2, 2, 2, 2, 2, 2 });
+        p.layers[6].offset = 0.5;
+        Phrase phrase;
+        std::vector<int> skipped;
+        const int added = writePolyrhythm (phrase, guitar, p, 0.0, 1, &skipped);
+        check (skipped.empty() && added == 14, "poly write: a 7th layer shares a string when it never hits together");
+        bool cut = false;
+        for (const auto& n : phrase.notes) cut = cut || std::abs (n.length - 0.5) < 1.0e-9;
+        check (cut, "poly write: on a shared string a note ends where the next starts");
+    }
+    {
+        // As heard: Gaps leave cycles empty; chance hits as rolled.
+        Polyrhythm p;
+        polySetPulses (p, { 3, 2 });
+        p.gap = 1;   // every other cycle, layers after the first are silent
+        Phrase every, heard;
+        checkEq (writePolyrhythm (every, guitar, p, 0.0, 2, nullptr, false), 10, "poly write: every hit (2 cycles)");
+        checkEq (writePolyrhythm (heard, guitar, p, 0.0, 2, nullptr, true), 8, "poly write: as heard, the gap cycle is empty");
+        p.gap = 0;
+        polySetPattern (p.layers[0], "1 2?50 3");
+        int expected = 0;
+        for (long long loop = 0; loop < 8; ++loop)
+            for (int k = 0; k < 3; ++k) expected += polyRolledIn (p, 0, k, loop) ? 1 : 0;
+        Phrase rolled;
+        writePolyrhythm (rolled, guitar, p, 0.0, 8, nullptr, true);
+        int firstLayer = 0;
+        for (const auto& n : rolled.notes) firstLayer += n.length > 1.0 && n.length < 1.5 ? 1 : 0;   // 3 in 4 beats: 1.33 each
+        checkEq (firstLayer, expected, "poly write: as heard, chance hits as rolled");
+        check (expected > 8 && expected < 24, "poly write: some chance hits play, some do not");
+    }
+}
+
+static void testRhythmInOrder()
+{
+    // Rhythm... with Notes in order: the notes go onto the hits one after another (the step editor replaces Make tuplet).
+    auto note = [] (int s, int f, double start, double length)
+    {
+        NoteEvent n;
+        n.string = s; n.fret = f; n.start = start; n.length = length;
+        return n;
+    };
+    auto near = [] (double a, double b) { return std::abs (a - b) < 1.0e-9; };
+    Phrase p;
+    p.lengthBeats = 4.0;
+    for (int k = 0; k < 4; ++k) p.notes.push_back (note (0, 1 + k, k * 0.25, 0.25));   // four 16ths
+    p.notes.push_back (note (0, 5, 1.0, 1.0));                                         // and a quarter
+    p.notes.push_back (note (5, 0, 0.0, 2.0));                                         // a bass note, not selected
+    p.sort();
+    std::vector<int> five;
+    for (int i = 0; i < (int) p.notes.size(); ++i) if (p.notes[(size_t) i].string == 0) five.push_back (i);
+    RhythmSelection sel;
+    check (rhythmOfNotes (p, five, sel) && sel.steps.size() == 2 && sel.steps[0].parts.size() == 4, "in order: 4 16ths and a quarter");
+
+    // Beat 1 gets a 5th part: the quarter moves in, a quintuplet; beat 2 stays empty.
+    auto steps = sel.steps;
+    steps[0].parts.push_back (PolyNode {});
+    auto q = p;
+    int leftOut = -1;
+    checkEq ((int) writeRhythm (q, sel, steps, true, &leftOut).size(), 5, "in order: 5 notes");
+    int inFive = 0;
+    for (const auto& n : q.notes)
+        if (n.string == 0 && n.tuplet == 5 && near (n.tupletSpan, 1.0) && near (n.tupletFrom, 0.0) && near (n.length, 0.2)
+            && near (n.start, (n.fret - 1) * 0.2)) ++inFive;
+    check (inFive == 5 && leftOut == 0, "in order: frets 1..5 as a quintuplet in beat 1");
+    check (std::none_of (q.notes.begin(), q.notes.end(), [] (const NoteEvent& n) { return n.string == 0 && n.start >= 1.0 - 1.0e-9; }),
+           "in order: beat 2 is empty now");
+    check (std::any_of (q.notes.begin(), q.notes.end(), [&] (const NoteEvent& n) { return n.string == 5 && near (n.length, 2.0); }),
+           "in order: the other string does not change");
+
+    // Beat 1 as a triplet: 3 notes fit there, the 4th goes to beat 2, the 5th is left out.
+    steps = sel.steps;
+    steps[0].parts.resize (3);
+    auto t = p;
+    checkEq ((int) writeRhythm (t, sel, steps, true, &leftOut).size(), 4, "in order triplet: 4 notes");
+    check (leftOut == 1, "in order triplet: one note left out");
+
+    // Off: a split block plays its own note in each part (a note repeated as a triplet).
+    steps = sel.steps;
+    steps[1].parts.assign (3, PolyNode {});
+    for (auto& part : steps[1].parts) part.tag = sel.steps[1].tag;
+    auto r = p;
+    checkEq ((int) writeRhythm (r, sel, steps, false).size(), 7, "copies: the quarter played 3 times");
+    int fives = 0;
+    for (const auto& n : r.notes) fives += n.fret == 5 && n.tuplet == 3 ? 1 : 0;
+    checkEq (fives, 3, "copies: as a triplet");
+}
+
+// Tuplets inside tuplets: the model and its save format, the sheet music, Play & Write's step editor (a tree of the notes'
+// rhythm and back) and the Polyrhythm tab writing nested splits.
+static void testNestedTuplets()
+{
+    using namespace notation;
+    const Instrument guitar;
+    const TabExportInfo info;
+    auto near = [] (double a, double b) { return std::abs (a - b) < 1.0e-9; };
+    auto note = [] (int s, int f, double start, double length, std::vector<TupletGroup> chain)
+    {
+        NoteEvent n;
+        n.string = s; n.fret = f; n.start = start; n.length = length;
+        setTupletChain (n, chain);
+        return n;
+    };
+    const double t = 1.0 / 3.0, t9 = 1.0 / 9.0;
+    const TupletGroup outer { 3, 1.0, 0.0 }, inner { 3, t, t };
+
+    // A triplet in beat 1 whose middle note is a triplet again, then a note on beat 2.
+    Phrase p;
+    p.lengthBeats = 4.0;
+    p.notes = { note (0, 5, 0.0, t, { outer }), note (0, 7, t, t9, { outer, inner }), note (0, 8, t + t9, t9, { outer, inner }),
+                note (0, 9, t + 2 * t9, t9, { outer, inner }), note (0, 10, 2 * t, t, { outer }), note (0, 12, 1.0, 1.0, {}) };
+    double place = 0.0;
+    checkEq (tupletNormalOf ({ outer, inner }, 1, 4, &place), 2, "nested: 3 in a triplet's note = 3:2");
+    check (near (place, 0.25), "nested: written as 16ths");
+    checkEq (tupletNormalOf ({ outer, TupletGroup { 5, t, t } }, 1, 4, &place), 4, "nested: 5 in a triplet's note = 5:4");
+    check (near (place, 0.125), "nested: written as 32nds");
+
+    const auto back = phraseFromText (phraseToText (p));
+    check (back.notes.size() == 6 && back.notes[2].innerTuplets.size() == 1 && back.notes[2].innerTuplets[0].n == 3
+           && std::abs (back.notes[2].innerTuplets[0].span - t) < 1.0e-6 && back.notes[0].innerTuplets.empty(),
+           "nested: saved and loaded");
+    checkEq (tupletGroupAt (p, 2, 1), std::vector<int> { 1, 2, 3 }, "nested: the inner group's notes");
+
+    {
+        const auto s = notate (p, guitar);
+        const auto& e = s.bars[0].voices[0].events;
+        check (e.size() >= 5 && e[0].value == 8 && e[0].tuplet == 3 && e[0].tupletNormal == 2 && e[0].innerTuplets.empty() && e[0].tupletStart,
+               "nested notation: the triplet's first note");
+        bool innerOk = e.size() >= 5;
+        for (int k = 1; k <= 3 && innerOk; ++k)
+            innerOk = e[(size_t) k].value == 16 && e[(size_t) k].tuplet == 3 && e[(size_t) k].innerTuplets.size() == 1
+                   && e[(size_t) k].innerTuplets[0].n == 3 && e[(size_t) k].innerTuplets[0].normal == 2;
+        check (innerOk && e[1].innerTuplets[0].start && e[3].innerTuplets[0].stop && ! e[2].innerTuplets[0].start,
+               "nested notation: three 16ths in a bracket inside the triplet");
+        check (e.size() >= 5 && e[4].value == 8 && e[4].tupletStop && e[4].innerTuplets.empty(), "nested notation: the triplet's last note");
+        const auto xml = phraseToMusicXml (p, guitar, info);
+        check (musicXmlBarsAreFull (xml, 1, s.barTicks), "nested notation: MusicXML bar is full");
+        check (xml.find ("<actual-notes>9</actual-notes><normal-notes>4</normal-notes>") != std::string::npos
+               && xml.find ("<tuplet type=\"start\" number=\"2\"") != std::string::npos, "nested notation: MusicXML nested brackets");
+        check (phraseToSheetMusicPdf (p, guitar, info, true).size() > 1000, "nested notation: sheet music PDF");
+    }
+
+    // A plain split inside a triplet's note: two triplet 16ths in the same bracket (not rounded).
+    {
+        Phrase h;
+        h.lengthBeats = 4.0;
+        h.notes = { note (0, 5, 0.0, t, { outer }), note (0, 7, t, t / 2, { outer }), note (0, 8, t * 1.5, t / 2, { outer }),
+                    note (0, 9, 2 * t, t, { outer }), note (0, 12, 1.0, 1.0, {}) };
+        const auto s = notate (h, guitar);
+        const auto& e = s.bars[0].voices[0].events;
+        check (e.size() >= 4 && e[0].value == 8 && e[1].value == 16 && e[2].value == 16 && e[3].value == 8
+               && e[1].tuplet == 3 && e[2].tuplet == 3 && e[1].innerTuplets.empty() && e[0].tupletStart && e[3].tupletStop,
+               "split in a triplet: 8 16 16 8 in one triplet bracket");
+        check (musicXmlBarsAreFull (phraseToMusicXml (h, guitar, info), 1, s.barTicks), "split in a triplet: MusicXML bar is full");
+    }
+
+    // Short notes in a quintuplet (2/3 of one of its notes, a 64th): still a quintuplet, their written lengths rounded.
+    {
+        const double f = 0.2;
+        const TupletGroup five { 5, 1.0, 0.0 };
+        Phrase h;
+        h.lengthBeats = 4.0;
+        h.notes = { note (0, 5, 0.0, f * 2.0 / 3.0, { five }), note (0, 7, f, 0.0625, { five }), note (0, 9, 2 * f, f, { five }),
+                    note (0, 10, 3 * f, f, { five }), note (0, 11, 4 * f, f, { five }), note (0, 12, 1.0, 1.0, {}) };
+        const auto s = notate (h, guitar);
+        const auto& e = s.bars[0].voices[0].events;
+        check (! e.empty() && e[0].tuplet == 5 && e[0].tupletStart, "short notes in a quintuplet: still a quintuplet");
+        check (musicXmlBarsAreFull (phraseToMusicXml (h, guitar, info), 1, s.barTicks), "short notes in a quintuplet: MusicXML bar is full");
+    }
+
+    // The step editor: the notes as a tree and back unchanged; then the last note split into a quintuplet.
+    {
+        RhythmSelection sel;
+        check (rhythmOfNotes (p, { 0, 1, 2, 3, 4 }, sel), "rhythm tree: made");
+        check (sel.steps.size() == 1 && near (sel.stepBeats, 1.0) && sel.steps[0].parts.size() == 3 && sel.steps[0].parts[1].parts.size() == 3,
+               "rhythm tree: a triplet with a triplet inside");
+        auto same = p;
+        checkEq ((int) writeRhythm (same, sel, sel.steps).size(), 5, "rhythm tree: written back, 5 notes");
+        bool equal = same.notes.size() == p.notes.size();
+        for (size_t i = 0; equal && i < p.notes.size(); ++i)
+            equal = same.notes[i].fret == p.notes[i].fret && near (same.notes[i].start, p.notes[i].start)
+                 && near (same.notes[i].length, p.notes[i].length) && tupletDepth (same.notes[i]) == tupletDepth (p.notes[i]);
+        check (equal, "rhythm tree: written back unchanged");
+
+        auto steps = sel.steps;
+        PolyNode part;
+        part.tag = steps[0].parts[2].tag;
+        steps[0].parts[2].parts.assign (5, part);
+        auto five = p;
+        checkEq ((int) writeRhythm (five, sel, steps).size(), 9, "rhythm tree: a quintuplet in the last note");
+        int quint = 0;
+        for (const auto& n : five.notes)
+            if (tupletDepth (n) == 2 && n.innerTuplets[0].n == 5 && n.fret == 10 && near (n.length, t / 5)) ++quint;
+        checkEq (quint, 5, "rhythm tree: the last note played 5 times in its place");
+        const auto s = notate (five, guitar);
+        check (musicXmlBarsAreFull (phraseToMusicXml (five, guitar, info), 1, s.barTicks), "rhythm tree: MusicXML bar is full");
+
+        // A rest: the block's notes go, the note before rings on into it.
+        auto rested = sel.steps;
+        rested[0].parts[2].rest = true;
+        auto rr = p;
+        checkEq ((int) writeRhythm (rr, sel, rested).size(), 4, "rhythm tree: a rest takes its note out");
+    }
+
+    // + Layer from selection on nested tuplets: the layer is the tree, and writing it back gives the same tuplets.
+    {
+        Polyrhythm only;
+        only.numLayers = 0;
+        only.cycleBeats = 1.0;
+        std::string why;
+        check (polyLayerFromNotes (only, p, { 0, 1, 2, 3, 4 }, &why) && only.numLayers == 1, "nested to layer: one layer (" + why + ")");
+        Phrase out;
+        checkEq (writePolyrhythm (out, guitar, only, 0.0, 1, nullptr), 5, "nested to layer and back: 5 notes");
+        int deep = 0;
+        for (const auto& n : out.notes)
+            if (tupletDepth (n) == 2 && sameTupletGroup (n.innerTuplets[0], inner) && n.tuplet == 3 && near (n.tupletSpan, 1.0)) ++deep;
+        checkEq (deep, 3, "nested to layer and back: the triplet inside the triplet");
+    }
+
+    // The Polyrhythm tab writes splits inside splits with every level.
+    {
+        Polyrhythm nest;
+        nest.numLayers = 1;
+        nest.layers[0] = polyDefaultLayer (0, 4);
+        polySetPattern (nest.layers[0], "(1 (2 3 4) 5) 6 7 8");
+        Phrase out;
+        checkEq (writePolyrhythm (out, guitar, nest, 0.0, 1, nullptr), 8, "poly nested write: 8 notes");
+        int deep = 0, triplet = 0;
+        for (const auto& n : out.notes)
+        {
+            if (tupletDepth (n) == 2 && sameTupletGroup (n.innerTuplets[0], inner)) ++deep;
+            if (tupletDepth (n) >= 1 && n.tuplet == 3 && near (n.tupletFrom, 0.0) && near (n.tupletSpan, 1.0)) ++triplet;
+        }
+        check (deep == 3 && triplet == 5, "poly nested write: a triplet with a triplet inside");
+        out.lengthBeats = 4.0;
+        const auto s = notate (out, guitar);
+        check (musicXmlBarsAreFull (phraseToMusicXml (out, guitar, info), 1, s.barTicks), "poly nested write: MusicXML bar is full");
+    }
+}
+
 int main()
 {
     testPolyrhythm();
@@ -3744,6 +4286,13 @@ int main()
     testVoicings();
     testTrainer();
     testMidi();
+    // These leave notation::kBeat changed (finer ticks for their tuplets): after the others.
+    testRhythmInOrder();
+    testPolyElevens();
+    testPolyWriteAt();
+    testTupletVoices();
+    testSlideParts();
+    testNestedTuplets();
 
     if (failures == 0)
         std::printf ("All tests passed.\n");

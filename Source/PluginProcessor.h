@@ -172,6 +172,7 @@ public:
         // Play & Write
         std::vector<gl::NoteEvent> clipboard;
         double phraseCursor = 0.0;
+        double phrasePlayMark = 0.0;
         int phraseSelected = -1;
         std::vector<int> phraseSelection;
         float phraseZoom = 1.0f;
@@ -220,7 +221,8 @@ public:
     void playTimed (const std::vector<TimedSpot>& spots);
 
     // Internal transport (used when "sync to host" is off or the host is stopped).
-    void setInternalPlaying (bool shouldPlay, double fromBeat = 0.0);   // fromBeat: where Play starts (beats)
+    // fromBeat: where Play starts (beats); stopAt >= 0: Play stops there by itself (playing a selection once).
+    void setInternalPlaying (bool shouldPlay, double fromBeat = 0.0, double stopAt = -1.0);
     bool isInternalPlaying() const { return internalPlaying.load(); }
 
     // Loop one section of the phrase while Guitar Lab's own Play runs (beats). loopEnd <= loopStart = whole phrase.
@@ -240,6 +242,7 @@ public:
     std::atomic<double> playheadBeat { -1.0 };
     std::array<std::atomic<int>,   gl::kMaxStrings> soundingFret {};  // -1 = silent
     std::array<std::atomic<float>, gl::kMaxStrings> soundingBend {};  // semitones
+    std::array<std::atomic<float>, gl::kMaxStrings> soundingSlide {}; // semitones of soundingBend that slide along the string (phrase playback)
     std::array<std::atomic<bool>, 128> externalNotes {};              // notes coming in from the host
 
     std::function<void()> onStateLoaded; // the editor refreshes itself when a project is loaded
@@ -394,6 +397,7 @@ private:
     std::array<int, gl::kMaxStrings> liveNotes { -1, -1, -1, -1, -1, -1, -1, -1 }; // message thread only
 
     std::atomic<bool> internalPlaying { false };
+    std::atomic<double> playStopAt { -1.0 };   // where Guitar Lab's own Play stops by itself, -1 = it loops
     std::atomic<bool> needSetup { true };
     std::atomic<bool> needAllOff { false };
     bool   wasPlaying = false;

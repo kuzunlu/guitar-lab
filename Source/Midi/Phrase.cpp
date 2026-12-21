@@ -108,6 +108,40 @@ namespace gl
         sort();
     }
 
+    void strumChords (Phrase& p, const std::vector<int>& indices, int pick, double strumMs, double firstBpm)
+    {
+        auto& notes = p.notes;
+        std::map<long long, std::vector<size_t>> chords;   // by spot (in millionths of a beat)
+        for (size_t k = 0; k < notes.size(); ++k)
+            for (int i : indices)
+                if (i >= 0 && i < (int) notes.size()
+                    && (k == (size_t) i || (notes[(size_t) i].group >= 0 && notes[k].group == notes[(size_t) i].group
+                                            && std::abs (notes[k].start - notes[(size_t) i].start) < 1.0e-9)))
+                {
+                    chords[std::llround (notes[k].start * 1.0e6)].push_back (k);
+                    break;
+                }
+
+        for (auto& [spot, chord] : chords)
+        {
+            if (pick >= 0)
+                for (size_t k : chord) notes[k].pick = pick;
+            if (chord.size() < 2) continue;
+            // Low string (high index) first. Kept direction: the chord's pick sign, else up when the highest string sounds
+            // before the lowest (a strum time of 0 leaves no order, so the sign must win).
+            std::sort (chord.begin(), chord.end(), [&] (size_t a, size_t b) { return notes[a].string > notes[b].string; });
+            int sign = 0;
+            for (size_t k : chord) if (notes[k].pick != 0) sign = notes[k].pick;
+            const bool up = pick >= 0 ? pick == 2
+                          : sign != 0 ? sign == 2 : notes[chord.back()].strumDelay < notes[chord.front()].strumDelay;
+            if (up) std::reverse (chord.begin(), chord.end());
+            const double bpm = p.bpmAt (p.barAt (notes[chord.front()].start), firstBpm);
+            const double spread = strumMs / 1000.0 * bpm / 60.0;
+            for (size_t i = 0; i < chord.size(); ++i)
+                notes[chord[i]].strumDelay = std::clamp (spread * (double) i / (double) (chord.size() - 1), 0.0, 1.0);
+        }
+    }
+
     void Phrase::removeAt (double beat, int string)
     {
         notes.erase (std::remove_if (notes.begin(), notes.end(), [&] (const NoteEvent& n)
@@ -174,10 +208,108 @@ namespace gl
 
     int tupletNormal (int n, double spanBeats)
     {
+        for (int k = 0; k < 6 && spanBeats > 1.0e-9 && std::abs (spanBeats - std::round (spanBeats)) > 1.0e-6; ++k) spanBeats *= 2.0;
         const int span = std::max (1, (int) std::lround (spanBeats));
         int m = span;
         while (m * 2 <= n) m *= 2;
         return m;
+    }
+
+    std::string tupletLabel (int n, int normal)
+    {
+        int usual = 1;
+        while (usual * 2 < n) usual *= 2;
+        return std::to_string (n) + (normal > 0 && normal != usual ? ":" + std::to_string (normal) : std::string());
+    }
+
+    namespace
+    {
+        // The same groups up to and including `level` (both chains reach it).
+        bool sameUpTo (const std::vector<TupletGroup>& a, const std::vector<TupletGroup>& b, size_t level)
+        {
+            if (a.size() <= level || b.size() <= level) return false;
+            for (size_t k = 0; k <= level; ++k)
+                if (! sameTupletGroup (a[k], b[k])) return false;
+            return true;
+        }
+    }
+
+    std::vector<TupletGroup> tupletChain (const NoteEvent& n)
+    {
+        std::vector<TupletGroup> chain;
+        if (n.tuplet < 2) return chain;
+        chain.push_back ({ n.tuplet, n.tupletSpan, n.tupletFrom });
+        chain.insert (chain.end(), n.innerTuplets.begin(), n.innerTuplets.end());
+        return chain;
+    }
+
+    void setTupletChain (NoteEvent& n, const std::vector<TupletGroup>& chain)
+    {
+        n.tuplet = chain.empty() ? 0 : chain.front().n;
+        n.tupletSpan = chain.empty() ? 0.0 : chain.front().span;
+        n.tupletFrom = chain.empty() ? 0.0 : chain.front().from;
+        n.innerTuplets.assign (chain.empty() ? chain.end() : chain.begin() + 1, chain.end());
+    }
+
+    bool sameTupletGroup (const TupletGroup& a, const TupletGroup& b)
+    {
+        return a.n == b.n && std::abs (a.span - b.span) < 1.0e-6 && std::abs (a.from - b.from) < 1.0e-6;
+    }
+
+    void shiftTuplets (NoteEvent& n, double beats)
+    {
+        if (n.tuplet < 2) return;
+        n.tupletFrom += beats;
+        for (auto& t : n.innerTuplets) t.from += beats;
+    }
+
+    int tupletNormalOf (const std::vector<TupletGroup>& chain, size_t level, int beatUnit, double* writtenPlace)
+    {
+        // Written lengths: the real ones times n / m of every group around them (a triplet 8th, 1/3 beat, is written 1/2).
+        double factor = 1.0, place = 0.0;
+        int m = 1;
+        for (size_t k = 0; k <= level && k < chain.size(); ++k)
+        {
+            const double written = chain[k].span * factor;
+            m = tupletNormal (chain[k].n, k == 0 ? written * beatUnit / 4.0 : written / place);
+            place = written / m;
+            factor *= (double) chain[k].n / m;
+        }
+        if (writtenPlace != nullptr) *writtenPlace = place;
+        return m;
+    }
+
+    int tupletDepth (const NoteEvent& n) { return n.tuplet >= 2 ? 1 + (int) n.innerTuplets.size() : 0; }
+
+    double tupletPlaceOf (const NoteEvent& n)
+    {
+        if (n.tuplet < 2 || n.tupletSpan <= 0.0) return 0.0;
+        const auto& g = n.innerTuplets.empty() ? TupletGroup { n.tuplet, n.tupletSpan, n.tupletFrom } : n.innerTuplets.back();
+        return g.span / std::max (1, g.n);
+    }
+
+    double shortestLengthOf (const NoteEvent& n, int beatUnit)
+    {
+        const double place = tupletPlaceOf (n);
+        if (place <= 0.0) return 0.0625;
+        const auto chain = tupletChain (n);
+        double written = 0.0;
+        tupletNormalOf (chain, chain.size() - 1, beatUnit, &written);
+        int fine = 0;   // how often a place may be halved, like Notation's blocks
+        while (written / (1 << (fine + 1)) >= 1.0 / 16.0 - 1.0e-9 && fine < 6) ++fine;
+        return place / (1 << fine);
+    }
+
+    std::vector<int> tupletGroupAt (const Phrase& p, int note, int level)
+    {
+        std::vector<int> group;
+        if (note < 0 || note >= (int) p.notes.size() || level < 0) return group;
+        const auto chain = tupletChain (p.notes[(size_t) note]);
+        if ((int) chain.size() <= level) return group;
+        for (int i = 0; i < (int) p.notes.size(); ++i)
+            if (sameUpTo (chain, tupletChain (p.notes[(size_t) i]), (size_t) level)) group.push_back (i);
+        std::sort (group.begin(), group.end(), [&p] (int a, int b) { return p.notes[(size_t) a].start < p.notes[(size_t) b].start; });
+        return group;
     }
 
     // -----------------------------------------------------------------------
@@ -211,6 +343,9 @@ namespace gl
                 << ' ' << (int) n.palmMute << ' ' << n.slideEnd << ' ' << n.slideShape;   // added later: older phrases end before them
             for (const auto& b : n.bend)
                 out << ' ' << b.shape;
+            out << ' ' << n.innerTuplets.size();   // tuplets inside its tuplet (added later)
+            for (const auto& t : n.innerTuplets)
+                out << ' ' << t.n << ' ' << t.span << ' ' << t.from;
             out << '\n';
         }
         return out.str();
@@ -354,6 +489,12 @@ namespace gl
                 if (int shape = 1; ls >> shape) n.slideShape = std::clamp (shape, 0, 3);
                 for (auto& b : n.bend)
                     if (int shape = 0; ls >> shape) b.shape = std::clamp (shape, 0, 3);
+                if (size_t inner = 0; ls >> inner && n.tuplet >= 2)
+                    for (size_t k = 0; k < inner && k < 8; ++k)
+                        if (TupletGroup t; ls >> t.n >> t.span >> t.from && t.n >= 2 && t.n <= 31 && t.span > 0.0)
+                            n.innerTuplets.push_back (t);
+                        else
+                            break;
                 p.notes.push_back (n);
             }
         }
@@ -493,7 +634,7 @@ namespace gl
             if (x.start >= oldEnd - 1.0e-9)
             {
                 x.start += shift;
-                x.tupletFrom += shift;
+                shiftTuplets (x, shift);
             }
         for (auto& c : meters) if (c.bar >= next) c.bar += moreBars;
         for (auto& k : keys)   if (k.bar >= next) k.bar += moreBars;
@@ -560,7 +701,7 @@ namespace gl
         for (auto& x : notes)
         {
             x.start += shift;
-            x.tupletFrom += shift;
+            shiftTuplets (x, shift);
         }
         lengthBeats = std::max (beats > 0.0 ? beats : full, lengthBeats + shift);
         pickupBeats = beats;

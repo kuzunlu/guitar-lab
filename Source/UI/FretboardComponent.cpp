@@ -40,12 +40,13 @@ namespace gl
         repaint();
     }
 
-    void FretboardComponent::setSounding (const std::vector<int>& frets, const std::vector<float>& bends)
+    void FretboardComponent::setSounding (const std::vector<int>& frets, const std::vector<float>& bends, const std::vector<float>& slides)
     {
-        if (frets == soundFrets && bends == soundBends)
+        if (frets == soundFrets && bends == soundBends && slides == soundSlides)
             return;
         soundFrets = frets;
         soundBends = bends;
+        soundSlides = slides;
         repaint();
     }
 
@@ -250,14 +251,20 @@ namespace gl
             drawDot (g, centreOf (m.pos), dotR, m.colour, text, m.filled);
         }
 
-        // Sounding notes: green dot, moved up by the bend (one string gap = a whole step)
+        // Sounding notes: green dot, moved along the string by a slide (between frets on the way) and up by the bend
+        // (one string gap = a whole step)
         for (int s = 0; ! quizActive && s < strings && s < (int) soundFrets.size(); ++s)
         {
-            const int f = soundFrets[(size_t) s];
+            int f = soundFrets[(size_t) s];
             if (f < 0 || s == dragHint.string) continue;   // a dragged note is drawn by its hint below
 
-            const auto base = centreOf ({ s, f });
-            const float bend = (size_t) s < soundBends.size() ? soundBends[(size_t) s] : 0.0f;
+            const float slide = (size_t) s < soundSlides.size() ? soundSlides[(size_t) s] : 0.0f;
+            const double at = juce::jlimit (0.0, (double) kNumFrets, f + (double) slide);
+            const int f0 = (int) std::floor (at), f1 = std::min (kNumFrets, f0 + 1);
+            const auto a = centreOf ({ s, f0 }), b = centreOf ({ s, f1 });
+            const auto base = a + (b - a) * (float) (at - f0);
+            f = (int) std::lround (at);   // the fret under the finger now (its name on the dot)
+            const float bend = ((size_t) s < soundBends.size() ? soundBends[(size_t) s] : 0.0f) - slide;
             const auto c = base.translated (0.0f, -bend * gap * 0.5f);
 
             if (std::abs (bend) > 0.05f)

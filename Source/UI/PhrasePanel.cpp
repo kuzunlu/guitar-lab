@@ -1,7 +1,10 @@
 #include "UI/PhrasePanel.h"
+#include "Midi/RhythmTree.h"
+#include "UI/RhythmTreeView.h"
 
 #include <cmath>
 #include <map>
+#include <numeric>
 
 namespace gl
 {
@@ -103,6 +106,58 @@ namespace gl
         {
             if (p.barCount() < kMaxBars) p.lengthBeats = p.barStart (p.barCount() + 1);
         }
+        // The next length of a tuplet note: whole places, and below one place its halves, quarters ... down to shortest.
+        double nextTupletLength (double length, double place, double shortest, int dir)
+        {
+            if (dir > 0) return length < place - 1.0e-9 ? std::min (place, length * 2.0) : length + place;
+            if (length > place + 1.0e-9) return std::max (place, length - place);
+            return std::max (shortest, length / 2.0);
+        }
+        // 1.5 -> "1 1/2", 0.666.. -> "2/3".
+        juce::String fractionText (double v)
+        {
+            for (int q : { 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64 })
+                if (const double p = v * q; std::abs (p - std::round (p)) < 1.0e-6)
+                {
+                    const int all = (int) std::lround (p), whole = all / q, rest = all % q, d = std::gcd (rest, q);
+                    if (rest == 0) return juce::String (whole);
+                    return (whole > 0 ? juce::String (whole) + " " : juce::String()) + juce::String (rest / d) + "/" + juce::String (q / d);
+                }
+            return juce::String (v, 3);
+        }
+        // A note value by its length in quarter notes (0.5 -> "8th", 0.375 -> "dotted 16th"), empty when it has no name.
+        juce::String noteValueName (double quarters)
+        {
+            const std::pair<double, const char*> names[] { { 4.0, "whole note" }, { 2.0, "half note" }, { 1.0, "quarter" },
+                                                           { 0.5, "8th" }, { 0.25, "16th" }, { 0.125, "32nd" }, { 0.0625, "64th" } };
+            for (const auto& [q, name] : names)
+            {
+                if (std::abs (quarters - q) < 1.0e-9) return name;
+                if (std::abs (quarters - q * 1.5) < 1.0e-9) return juce::String ("dotted ") + name;
+            }
+            return {};
+        }
+        // A note's length in words: "6/64 (dotted 16th)", or in a tuplet "2/3 of a triplet 8th".
+        juce::String lengthWords (const NoteEvent& n, int beatUnit)
+        {
+            const double place = tupletPlaceOf (n);
+            if (place <= 0.0)
+            {
+                const auto name = noteValueName (n.length);
+                return fractionText (n.length * 16.0) + "/64" + (name.isNotEmpty() ? " (" + name + ")" : juce::String());
+            }
+            const auto chain = tupletChain (n);
+            double written = 0.0;
+            tupletNormalOf (chain, chain.size() - 1, beatUnit, &written);
+            const int count = chain.back().n;
+            const juce::String kind = count == 3 ? "triplet" : count == 5 ? "quintuplet" : count == 6 ? "sextuplet"
+                                    : count == 7 ? "septuplet" : juce::String (count) + "-tuplet";
+            const auto value = noteValueName (written);
+            const auto one = kind + " " + (value.isNotEmpty() ? value : "note");
+            const double f = n.length / place;
+            if (std::abs (f - 1.0) < 1.0e-6) return "1 " + one;
+            return fractionText (f) + (f < 1.0 ? " of a " : " x ") + one;
+        }
         // Long enough for `end`: 1, 2, 4 ... 512 bars, as in the Length box (never shorter).
         void growInPowersOfTwo (Phrase& p, double end)
         {
@@ -118,7 +173,7 @@ namespace gl
     // =======================================================================
     // TabView
     // =======================================================================
-    float TabView::beatToX (double beat) const { return kTabLeft + (float) beat * pxPerBeat; }
+    float TabView::beatToX (double beat) const { return kTabLeft + (float) beat * pxPerBeat - viewX; }
 
     double TabView::lineStep (double atBeat) const
     {
@@ -146,6 +201,26 @@ namespace gl
         return start + std::max (0.0, std::ceil (rel / std::min (bar, step) - 1.0e-6) - 1.0) * std::min (bar, step);
     }
 
+    double TabView::lengthNear (double want) const
+    {
+        // A plain note: whole 64ths (1/16 beat), coarser only when zoomed so far out that they are under 4 px apart.
+        if (! lengthTuplet)
+        {
+            double unit = 0.0625;
+            while (unit * pxPerBeat < 4.0f && unit < 1.0) unit *= 2.0;
+            return std::max (0.0625, std::round (want / unit) * unit);
+        }
+        // A tuplet note: its own notes, their halves down to its 64th, their thirds and sixths (2/3 of a triplet 8th).
+        // The sheet music writes a length between its places rounded (Notation).
+        double best = lengthShortest, gap = 1.0e9;
+        for (double unit : { lengthShortest, lengthStep / 3.0, lengthStep / 6.0 })
+        {
+            const double len = std::max (1.0, std::round (want / unit)) * unit;
+            if (std::abs (len - want) < gap - 1.0e-12) { gap = std::abs (len - want); best = len; }
+        }
+        return best;
+    }
+
     double TabView::snap (double beat) const
     {
         // The nearest grid line, counted from the bar start (bars of 7/8 are 3.5 beats), or a place of a written tuplet
@@ -155,14 +230,14 @@ namespace gl
         const double start = proc.phrase.barStart (barIndex);
         double best = start + std::min (bar, std::round ((beat - start) / step) * step);
         for (const auto& n : proc.phrase.notes)
-            if (n.tuplet >= 2 && n.tupletSpan / n.tuplet * pxPerBeat >= 24.0f
-                && beat >= n.tupletFrom - step && beat <= n.tupletFrom + n.tupletSpan + step)
-                for (int k = 0; k <= n.tuplet; ++k)
-                    if (const double place = n.tupletFrom + k * n.tupletSpan / n.tuplet; std::abs (place - beat) < std::abs (best - beat))
-                        best = place;
+            for (const auto& t : tupletChain (n))   // groups inside groups too
+                if (t.span / t.n * pxPerBeat >= 24.0f && beat >= t.from - step && beat <= t.from + t.span + step)
+                    for (int k = 0; k <= t.n; ++k)
+                        if (const double place = t.from + k * t.span / t.n; std::abs (place - beat) < std::abs (best - beat))
+                            best = place;
         return std::max (0.0, best);
     }
-    double TabView::xToBeat (float x) const    { return (x - kTabLeft) / pxPerBeat; }
+    double TabView::xToBeat (float x) const    { return (x + viewX - kTabLeft) / pxPerBeat; }
 
     int TabView::noteAt (juce::Point<float> p) const
     {
@@ -181,6 +256,105 @@ namespace gl
         return -1;
     }
 
+    float TabView::rowHeight() const
+    {
+        return (getHeight() - kTabTop - kTabBottom) / (float) proc.instrument.numStrings();
+    }
+
+    std::vector<TabView::TupletBox> TabView::tupletBoxes() const
+    {
+        // One box per group (notes with the same N, span and start), over the string rows of its own notes only: a
+        // triplet on one string next to straight notes on another (3 against 2) boxes just the triplet.
+        // A group inside another gets a box of its own inside that one's.
+        std::vector<TupletBox> boxes;
+        const auto& notes = proc.phrase.notes;
+        auto sameChain = [] (const std::vector<TupletGroup>& a, const std::vector<TupletGroup>& b)
+        {
+            if (a.size() != b.size()) return false;
+            for (size_t k = 0; k < a.size(); ++k)
+                if (! sameTupletGroup (a[k], b[k])) return false;
+            return true;
+        };
+        for (int i = 0; i < (int) notes.size(); ++i)
+        {
+            const auto& n = notes[(size_t) i];
+            if (n.string >= proc.instrument.numStrings()) continue;
+            const auto chain = tupletChain (n);
+            for (size_t level = 0; level < chain.size(); ++level)
+            {
+                const std::vector<TupletGroup> key (chain.begin(), chain.begin() + (long) level + 1);
+                auto b = std::find_if (boxes.begin(), boxes.end(), [&] (const TupletBox& t) { return sameChain (t.chain, key); });
+                if (b == boxes.end())
+                {
+                    TupletBox t;
+                    t.n = chain[level].n;
+                    t.low = t.high = n.string;
+                    t.from = chain[level].from;
+                    t.span = chain[level].span;
+                    t.level = (int) level;
+                    t.chain = key;
+                    boxes.push_back (t);
+                    b = boxes.end() - 1;
+                }
+                b->low = std::min (b->low, n.string);
+                b->high = std::max (b->high, n.string);
+                b->notes.push_back (i);
+            }
+        }
+        // The number sits on the middle of the box's top edge; above the numbers of the groups inside it.
+        const float rowH = rowHeight();
+        const juce::FontOptions font (11.0f, juce::Font::bold);
+        for (auto& b : boxes)
+        {
+            b.normal = tupletNormalOf (b.chain, (size_t) b.level, proc.phrase.meterAt (proc.phrase.barAt (b.chain.front().from)).beatUnit);
+            b.label = tupletLabel (b.n, b.normal);
+            int deeper = 0;
+            for (const auto& o : boxes)
+                if (o.level > b.level && sameChain (std::vector<TupletGroup> (o.chain.begin(), o.chain.begin() + b.level + 1), b.chain))
+                    deeper = std::max (deeper, o.level - b.level);
+            const float w = juce::GlyphArrangement::getStringWidth (font, b.label) + 8.0f;
+            const float x0 = beatToX (b.from), x1 = beatToX (b.from + b.span);
+            b.tag = { (x0 + x1 - w) * 0.5f, std::max (0.0f, kTabTop + rowH * b.low - 6.0f + 3.0f * b.level - 13.0f * deeper), w, 13.0f };
+        }
+        return boxes;
+    }
+
+    juce::Rectangle<float> TabView::selectionBox() const
+    {
+        const auto& notes = proc.phrase.notes;
+        std::vector<int> chosen;
+        for (int i : selection)
+            if (i >= 0 && i < (int) notes.size() && notes[(size_t) i].string < proc.instrument.numStrings()) chosen.push_back (i);
+        if (chosen.size() < 2) return {};
+        std::sort (chosen.begin(), chosen.end());
+        for (int level = 0; level < tupletDepth (notes[(size_t) chosen.front()]); ++level)
+        {
+            auto group = tupletGroupAt (proc.phrase, chosen.front(), level);
+            std::sort (group.begin(), group.end());
+            if (group == chosen) return {};   // exactly one group: its own box has the tag
+        }
+        double from = 1.0e9, to = 0.0;
+        int low = 99, high = 0;
+        for (int i : chosen)
+        {
+            const auto& n = notes[(size_t) i];
+            from = std::min (from, n.start);
+            to = std::max (to, n.start + n.length);
+            low = std::min (low, n.string);
+            high = std::max (high, n.string);
+        }
+        const float rowH = rowHeight();
+        return { beatToX (from) - 2.0f, kTabTop + rowH * low + 1.0f, beatToX (to) - beatToX (from) + 4.0f, rowH * (high - low + 1) - 2.0f };
+    }
+
+    juce::Rectangle<float> TabView::selectionTag() const
+    {
+        // At the box's top left, kept in view while the box is (a long selection scrolled halfway).
+        const auto box = selectionBox();
+        if (box.isEmpty() || box.getRight() < 64.0f || box.getX() > (float) getWidth()) return {};
+        return { std::max (box.getX(), 2.0f), box.getY() - 6.0f, 60.0f, 13.0f };
+    }
+
     void TabView::paint (juce::Graphics& g)
     {
         g.fillAll (theme::panel);
@@ -194,12 +368,15 @@ namespace gl
 
         // Loop section: shaded, with a gold strip in the ruler
         const double ls = proc.loopStart.load(), le = proc.loopEnd.load();
+        // Long spans are cut to what is shown: x stays small (drawing far outside the window can fail on Windows).
+        auto shownX = [&clip] (float x) { return juce::jlimit ((float) clip.getX() - 4.0f, (float) clip.getRight() + 4.0f, x); };
         if (le > ls + 1e-6)
         {
+            const float x0 = shownX (beatToX (ls)), x1 = shownX (beatToX (le));
             g.setColour (theme::accent.withAlpha (0.07f));
-            g.fillRect (beatToX (ls), kTabTop, beatToX (le) - beatToX (ls), (float) getHeight() - kTabTop);
+            g.fillRect (x0, kTabTop, x1 - x0, (float) getHeight() - kTabTop);
             g.setColour (theme::accent.withAlpha (0.45f));
-            g.fillRect (beatToX (ls), 0.0f, beatToX (le) - beatToX (ls), kRulerH);
+            g.fillRect (x0, 0.0f, x1 - x0, kRulerH);
         }
 
         // Grid: by the zoom (finer lines as you zoom in), counted from each bar start; every bar by its time signature
@@ -314,7 +491,34 @@ namespace gl
         for (int s = 0; s < strings; ++s)
         {
             g.setColour (theme::stringCol.withAlpha (0.35f));
-            g.drawHorizontalLine ((int) (kTabTop + rowH * (s + 0.5f)), beatToX (0), beatToX (length));
+            g.drawHorizontalLine ((int) (kTabTop + rowH * (s + 0.5f)), shownX (beatToX (0)), shownX (beatToX (length)));
+        }
+
+        // Tuplet groups: a box over just their own notes (rows and time); the numbers go on top after the notes.
+        const auto tuplets = tupletBoxes();
+        for (const auto& b : tuplets)
+        {
+            if (b.from > toBeat || b.from + b.span < fromBeat) continue;
+            const float x0 = shownX (beatToX (b.from)), x1 = shownX (beatToX (b.from + b.span));
+            const auto r = juce::Rectangle<float> (x0, kTabTop + rowH * b.low + 1.0f, x1 - x0, rowH * (b.high - b.low + 1) - 2.0f)
+                               .reduced (2.0f * b.level, 3.0f * b.level);   // inside the box of the group around it
+            g.setColour (theme::timeSig.withAlpha (0.08f));
+            g.fillRoundedRectangle (r, 4.0f);
+            g.setColour (theme::timeSig.withAlpha (0.55f));
+            g.drawRoundedRectangle (r, 4.0f, 1.0f);
+        }
+
+        // A rhythm to write into (Rhythm... with nothing selected): its blocks still to fill, a bar each just above the
+        // strings and a faint line where each starts; the next one brighter.
+        for (size_t k = 0; k < pendingSlots.size(); ++k)
+        {
+            const auto [at, len] = pendingSlots[k];
+            if (at > toBeat || at + len < fromBeat) continue;
+            const float x0 = shownX (beatToX (at)), x1 = shownX (beatToX (at + len));
+            g.setColour (theme::accent.withAlpha (k == 0 ? 0.85f : 0.45f));
+            g.fillRoundedRectangle (x0 + 1.0f, kTabTop - 7.0f, std::max (2.0f, x1 - x0 - 2.0f), 4.0f, 2.0f);
+            g.setColour (theme::accent.withAlpha (k == 0 ? 0.4f : 0.2f));
+            g.drawVerticalLine ((int) x0, kTabTop, (float) getHeight() - kTabBottom);
         }
 
         // Notes (zoomed far out: bars only, no text)
@@ -330,7 +534,7 @@ namespace gl
             const float w = (float) n.length * pxPerBeat;
             const bool marked = i == selected || isSelected (i);
 
-            g.setColour ((marked ? theme::accent : theme::chordTone).withAlpha (marked ? 0.45f : 0.25f));
+            g.setColour (marked ? theme::accent.withAlpha (0.55f) : theme::noteBar);
             g.fillRoundedRectangle (x, y + rowH * 0.3f, std::max (3.0f, w - 2.0f), rowH * 0.4f, 3.0f);
             // Tremolo picking: a small slash on the bar for every pick.
             if (n.tremolo > 0 && pxPerBeat / (float) n.tremolo >= 3.0f)
@@ -377,10 +581,42 @@ namespace gl
             }
         }
 
+        // Tuplet numbers (click: the group's settings)
+        const juce::FontOptions tagFont (11.0f, juce::Font::bold);
+        g.setFont (tagFont);
+        for (const auto& b : tuplets)
+        {
+            if (! b.tag.intersects (clip.toFloat())) continue;
+            g.setColour (theme::panel);
+            g.fillRoundedRectangle (b.tag, 3.0f);
+            g.setColour (theme::timeSig);
+            g.drawRoundedRectangle (b.tag, 3.0f, 1.0f);
+            g.drawText (b.label, b.tag, juce::Justification::centred, false);
+        }
+        // The selection (2+ notes): a dashed box with a "Rhythm..." tag (the step editor on them).
+        if (const auto sel = selectionBox(); ! sel.isEmpty() && ! boxSelecting && sel.intersects (clip.toFloat()))
+        {
+            juce::Path outline, dashed;
+            outline.addRoundedRectangle (sel.getIntersection (getLocalBounds().toFloat().expanded (4.0f)), 4.0f);
+            const float dashes[] = { 4.0f, 3.0f };
+            juce::PathStrokeType (1.0f).createDashedStroke (dashed, outline, dashes, 2);
+            g.setColour (theme::accent.withAlpha (0.7f));
+            g.fillPath (dashed);
+            if (const auto tag = selectionTag(); ! tag.isEmpty())
+            {
+                g.setColour (theme::panel);
+                g.fillRoundedRectangle (tag, 3.0f);
+                g.setColour (theme::accent);
+                g.drawRoundedRectangle (tag, 3.0f, 1.0f);
+                g.drawText ("Rhythm...", tag, juce::Justification::centred, false);
+            }
+        }
+
         // Box selection
         if (boxSelecting)
         {
-            const auto box = juce::Rectangle<float> (boxStart, boxEnd);
+            const auto box = juce::Rectangle<float> (boxStart, boxEnd).translated (-viewX, 0.0f)
+                                 .getIntersection (getLocalBounds().toFloat().expanded (4.0f));
             g.setColour (theme::accent.withAlpha (0.12f));
             g.fillRect (box);
             g.setColour (theme::accent);
@@ -390,6 +626,14 @@ namespace gl
         // Cursor and playhead; the cursor's string (a typed fret number goes there) as a small box on its row
         g.setColour (theme::accent);
         g.fillRect (beatToX (cursor) - 1.0f, 0.0f, 2.0f, (float) getHeight());
+        // Where Play starts (the last click), when writing has moved the cursor on: a small triangle at the top
+        if (std::abs (playMark - cursor) > 1.0e-6)
+        {
+            const float mx = beatToX (playMark);
+            juce::Path mark;
+            mark.addTriangle (mx - 5.0f, 0.0f, mx + 5.0f, 0.0f, mx, 8.0f);
+            g.fillPath (mark);
+        }
         if (cursorString >= 0 && cursorString < strings)
             g.drawRoundedRectangle (beatToX (cursor) - 1.0f, kTabTop + rowH * cursorString + 2.0f, 16.0f, rowH - 4.0f, 3.0f, 1.5f);
 
@@ -399,6 +643,27 @@ namespace gl
             g.setColour (theme::sounding);
             g.fillRect (beatToX (play) - 1.0f, 0.0f, 2.0f, (float) getHeight());
         }
+
+        // A length drag: the length in words next to the note's end ("3/64 (dotted 32nd)", "2/3 of a triplet 8th").
+        if (lengthDragging && dragged)
+            for (const auto& n : notes)
+                if (n.string == lengthString && std::abs (n.start - lengthStart) < 1.0e-9)
+                {
+                    const auto words = lengthWords (n, proc.phrase.meterAt (proc.phrase.barAt (n.start)).beatUnit);
+                    const juce::FontOptions font (13.0f, juce::Font::bold);
+                    const float w = juce::GlyphArrangement::getStringWidth (font, words) + 12.0f, h = 20.0f;
+                    const float rowY = kTabTop + rowH * n.string;
+                    auto r = juce::Rectangle<float> (beatToX (n.start + n.length) + 6.0f, rowY - h - 2.0f, w, h);
+                    if (r.getY() < 0.0f) r.setY (rowY + rowH + 2.0f);
+                    if (r.getRight() > (float) getWidth()) r.setX ((float) getWidth() - w - 2.0f);
+                    g.setColour (theme::background.withAlpha (0.92f));
+                    g.fillRoundedRectangle (r, 4.0f);
+                    g.setColour (theme::accent);
+                    g.drawRoundedRectangle (r, 4.0f, 1.0f);
+                    g.setFont (font);
+                    g.drawText (words, r, juce::Justification::centred, false);
+                    break;
+                }
     }
 
     void TabView::mouseDown (const juce::MouseEvent& e)
@@ -406,6 +671,14 @@ namespace gl
         grabKeyboardFocus();
         dragged = false;
         if (! e.mods.isPopupMenu() && onTapClick && onTapClick()) return;   // Tap rhythm: the click is a tap
+
+        // A tuplet's number, or the selection's "Rhythm..." tag: the step editor on its notes.
+        if (! e.mods.isPopupMenu() && onTupletTag)
+        {
+            if (const auto tag = selectionTag(); tag.contains (e.position)) { onTupletTag (selection, tag.toNearestInt()); return; }
+            for (const auto& b : tupletBoxes())
+                if (b.tag.contains (e.position)) { onTupletTag (b.notes, b.tag.toNearestInt()); return; }
+        }
 
         // The ruler (bar numbers): drag to mark a section to loop.
         if (e.position.y < kRulerH && ! e.mods.isPopupMenu())
@@ -453,14 +726,14 @@ namespace gl
                 selection = { hit };
                 selected = hit;
                 lengthDragging = true;
-                lengthSteps = 0;
                 lengthChanged = false;
                 pressPoint = e.position;
                 // By the grid lines you see (finer when zoomed in); a tuplet note by its own unit, so it stays on its places.
                 const auto& n = proc.phrase.notes[(size_t) hit];
                 lengthTuplet = n.tuplet >= 2 && n.tupletSpan > 0.0;
-                lengthStep = lengthTuplet ? n.tupletSpan / n.tuplet : lineStep();
+                lengthStep = lengthTuplet ? tupletPlaceOf (n) : lineStep();   // inside a group inside a group: the inner one's
                 lengthFromEnd = n.start + n.length;
+                lengthShortest = shortestLengthOf (n, proc.phrase.meterAt (proc.phrase.barAt (n.start)).beatUnit);
                 lengthString = n.string;
                 lengthStart = n.start;
             }
@@ -470,8 +743,9 @@ namespace gl
         else
         {
             // Empty place: a click moves the cursor, a drag selects with a box.
-            boxStart = boxEnd = e.position;
+            boxStart = boxEnd = e.position + juce::Point<float> (viewX, 0.0f);
             boxSelecting = true;
+            beginDragAutoRepeat (30);   // the mouse held still past an edge keeps scrolling
         }
         repaint();
     }
@@ -500,30 +774,33 @@ namespace gl
         }
         else if (boxSelecting)
         {
-            boxEnd = e.position;
+            // Near or past the left / right edge: the view scrolls that way, so the box can reach notes out of view.
+            // This view stays at the viewport's left, so the mouse keeps its place here while the tab moves under it.
+            if (auto* vp = findParentComponentOfClass<juce::Viewport>(); vp != nullptr && dragged)
+            {
+                const auto p = e.getEventRelativeTo (vp).position;
+                vp->autoScroll ((int) p.x, vp->getHeight() / 2, 24, 40);
+            }
+            boxEnd = e.position + juce::Point<float> (viewX, 0.0f);
             repaint();
         }
         else if (lengthDragging && dragged && onLengthDrag)
         {
-            // Right or up = longer, left or down = shorter: the end follows the mouse across (in units), or one unit per 6 px up/down.
-            const float stepPx = std::max (2.0f, (float) lengthStep * pxPerBeat);
-            const int steps = (int) std::lround ((e.position.x - pressPoint.x) / stepPx - (e.position.y - pressPoint.y) / 6.0f);
+            // Right = longer, left = shorter. Up / down does nothing.
             const auto pressed = std::find_if (proc.phrase.notes.begin(), proc.phrase.notes.end(), [this] (const NoteEvent& m)
                                                { return m.string == lengthString && std::abs (m.start - lengthStart) < 1.0e-9; });
-            if (steps != lengthSteps && pressed != proc.phrase.notes.end())
+            if (pressed != proc.phrase.notes.end())
             {
-                // The end jumps from grid line to grid line (a 16th with 8th lines: 1/16 -> 1/8 -> 1/4), from where it
-                // was at the press; a tuplet note by its own unit. Measured from the note's real end, so a clamp (the
-                // next note, the shortest length) never pushes it off the lines.
-                double target = lengthFromEnd;
-                if (lengthTuplet) target += steps * lengthStep;
-                else for (int k = 0; k < std::abs (steps); ++k) target = lineNext (target, steps > 0 ? 1 : -1);
+                // The end moves with the mouse, as far as the mouse moved (from where it was at the press), to the
+                // nearest length the note can have. Measured from the note's real end, so a clamp (the next note, the
+                // shortest length) never pushes it off.
+                const double target = lengthStart + lengthNear (lengthFromEnd - lengthStart + (e.position.x - pressPoint.x) / pxPerBeat);
+                repaint();   // the length label follows
                 if (const double delta = target - (pressed->start + pressed->length); std::abs (delta) > 1.0e-9)
                 {
                     onLengthDrag (delta, ! lengthChanged);
                     lengthChanged = true;
                 }
-                lengthSteps = steps;
             }
         }
         else if (moveDragging && dragged && onMoveDrag)
@@ -549,6 +826,8 @@ namespace gl
             {
                 selection = { moveHit };
                 selected = moveHit;
+                playMark = proc.phrase.notes[(size_t) moveHit].start;
+                boxSelected = false;
                 if (onSelect) onSelect (selected);
                 if (onSelectionChanged) onSelectionChanged();
             }
@@ -587,6 +866,8 @@ namespace gl
             // Alt + click: exactly there, no snapping.
             const double at = xToBeat (e.position.x);
             cursor = juce::jlimit (0.0, std::max (0.0, proc.phrase.lengthBeats - 1.0 / 64.0), e.mods.isAltDown() ? at : snap (at));
+            playMark = cursor;
+            boxSelected = false;
             // The string row clicked: a fret number typed now is written there.
             const float rowH = (getHeight() - kTabTop - kTabBottom) / (float) proc.instrument.numStrings();
             cursorString = e.position.y >= kTabTop ? juce::jlimit (0, proc.instrument.numStrings() - 1, (int) ((e.position.y - kTabTop) / rowH)) : -1;
@@ -596,7 +877,7 @@ namespace gl
         }
 
         // Every note touched by the box
-        const auto box = juce::Rectangle<float> (boxStart, boxEnd);
+        const auto box = juce::Rectangle<float> (boxStart, boxEnd).translated (-viewX, 0.0f);
         const float rowH = (getHeight() - kTabTop - kTabBottom) / (float) proc.instrument.numStrings();
         if (! (e.mods.isCommandDown() || e.mods.isCtrlDown())) selection.clear();
         for (int i = 0; i < (int) proc.phrase.notes.size(); ++i)
@@ -604,6 +885,14 @@ namespace gl
             const auto& n = proc.phrase.notes[(size_t) i];
             const juce::Rectangle<float> r (beatToX (n.start), kTabTop + rowH * n.string, std::max (8.0f, (float) n.length * pxPerBeat), rowH);
             if (r.intersects (box) && ! isSelected (i)) selection.push_back (i);
+        }
+        // Play starts at the selection's first note.
+        boxSelected = ! selection.empty();
+        if (! selection.empty())
+        {
+            playMark = proc.phrase.lengthBeats;
+            for (int i : selection)
+                if (i >= 0 && i < (int) proc.phrase.notes.size()) playMark = std::min (playMark, proc.phrase.notes[(size_t) i].start);
         }
         selected = selection.empty() ? -1 : selection.front();
         if (onSelect) onSelect (selected);
@@ -624,6 +913,17 @@ namespace gl
     juce::String TabView::getTooltip()
     {
         const auto mouse = getMouseXYRelative().toFloat();
+        if (selectionTag().contains (mouse))
+            return "Rhythm...\nClick (or Ctrl + R) for the step editor on the selected notes: split beats into triplets, 5s, 7s "
+                   "..., tuplets inside tuplets, rests. Only the selected notes change: other strings stay where they are, so "
+                   "one string can play a tuplet against straight notes on another. One Ctrl + Z takes it back.";
+        for (const auto& b : tupletBoxes())
+            if (b.tag.contains (mouse))
+                return "Tuplet " + b.label + (b.level > 0 ? " (inside a tuplet)" : "") + "\n" + juce::String (b.n) + " notes in the time of "
+                     + juce::String (b.normal) + (b.level > 0 ? " notes of the tuplet around it" : "")
+                     + ". The box shows which notes belong to it (only their strings); a tuplet inside it is a box inside the box.\n"
+                       "Click the number: the step editor (Rhythm...) on its notes, to change or undo it (Alt + right click "
+                       "= one part fewer).";
         if (mouse.y >= kChordsBottom && mouse.y < kTabTop)
             return "Palm mute / let ring\n'P.M. - - -' and 'let ring - - -' show the sections of palm-muted and let-ring notes, "
                    "like in a tab book. To change them, select notes and switch Palm mute or Let ring on or off.";
@@ -653,7 +953,7 @@ namespace gl
                  + (n.pick == 1 ? "   Pick: down stroke" : n.pick == 2 ? "   Pick: up stroke" : "")
                  + (n.tremolo > 0 ? "   Tremolo picking: " + juce::String (n.tremolo) + " picks a beat" : juce::String()) + "\n"
                  + "Click to select just this note: the controls above show its settings, so you can change them, and the "
-                   "notes you write next use them too. Press and drag right or up = longer, left or down = shorter (by the "
+                   "notes you write next use them too. Press and drag right = longer, left = shorter (by the "
                    "grid lines you see: zoom in for finer steps, down to a 64th; a tuplet note by one of its tuplet notes). When it is part of a selection (box drag, Ctrl + A), press and drag moves the whole "
                    "selection: across = in time (by the grid lines you see), up / down = to other strings (same fret numbers); the notes it "
                    "lands on are cut or removed, one Ctrl + Z takes it all back. Ctrl + click adds it to the selection. "
@@ -666,13 +966,18 @@ namespace gl
                "Click an empty place to move the cursor: it snaps to the grid lines you see (zoom in for finer ones, down to "
                "1/64; written tuplets have their own places); Alt + click = exactly there, no snapping. "
                "Click a note to select and edit it; Ctrl + click to select more; "
-               "drag on an empty place to select every note in a box. Right-click a note to delete it.\n"
+               "drag on an empty place to select every note in a box (at the left / right edge the view scrolls). Right-click a note to delete it.\n"
                "Right-click and drag: moves the view left and right. Ctrl + mouse wheel: zoom (mouse in the left half: the "
                "left edge stays; in the right half: the right edge stays).\n"
                "Keys: Delete = delete, Ctrl+C / Ctrl+X / Ctrl+V = copy / cut / paste (at the cursor), Ctrl+A = select all, "
+               "Shift+D / Shift+A = select every note right / left of the selection (it stays selected, with the notes "
+               "starting with it; on all strings), or of the cursor when nothing is selected, "
                "Left / Right = move to the next grid line you see (Shift: 64ths, Alt: 16ths), Ctrl + Left / Right = shorter / "
                "longer to the next grid line (zoom in for finer steps), Up / Down = one half step higher / lower, "
                "Shift + Up / Down = same pitch on the next string, Ctrl+Z = undo. Ctrl + mouse wheel = zoom.\n"
+               "Tuplets: a box over a tuplet's notes, its number on top (click: the step editor on them). Selected notes get a "
+               "'Rhythm...' tag (or Ctrl + R): triplets, 5s, 7s, tuplets inside tuplets, rests. Only the chosen notes change, so "
+               "one string can play a tuplet against another.\n"
                "Type a fret number with notes selected (click, box, Ctrl + A): they all go to that fret on their own string (two "
                "digits typed quickly = frets 10 to 24). With nothing selected: click an empty place on a string's row (a small box "
                "marks it), then type a fret number: a note is written there and the cursor moves on one Step (also with Write mode off).\n"
@@ -742,7 +1047,8 @@ namespace gl
             "Press and DRAG on the neck: up = a bend (the neck shows how much: 1/2, full, 1 1/2...; drag back toward the start "
             "for a release); down = the pitch goes down (written as a pre-bend released: fretted lower, starting at the "
             "pitch you clicked); sideways to another fret = a slide to that fret. It is written when you let go.\n"
-            "Shift + click only collects notes (blue rings); Add chord then writes them all at once and moves the cursor one Step.\n"
+            "Shift + click collects notes (blue rings); when you let go of Shift they are written all at once as a chord and "
+            "the cursor moves on one Step (like Add chord).\n"
             "Guitar: melody / chord (next to Add chord) chooses whether the cursor moves on after each note from the real guitar.\n"
             "Backspace or Delete: with notes you selected in the tab view (click, box drag, Ctrl + A), deletes them. Otherwise "
             "removes the notes in the step before the cursor (all strings), shortens notes that ring "
@@ -775,7 +1081,7 @@ namespace gl
         label (stepLabel, "Step", "Step length\nHow long each written note is, and how far the cursor moves after each note "
                                   "(the next note starts where this one ends). Also how far Backspace goes back. (Longer / Shorter and < > go by the grid you see.)\n"
                                   "1/8 = half a beat. 1/32 and 1/64 = very fast runs and trills. 1 bar = a whole bar of the time signature.\n"
-                                  "Triplets, 5s, 7s ...: use the Tuplet box (it sets the length while it is on).\n"
+                                  "Triplets, 5s, 7s ...: Rhythm... (Ctrl + R) with nothing selected = a rhythm to write into.\n"
                                   "With notes selected in the tab view (box drag, Ctrl + click, Ctrl + A): changing the Step "
                                   "changes them too, by new Step / old Step. 1/8 to 1/16 = the part plays in half the time (twice "
                                   "as fast), 1/8 to 1/4 = twice as slow; the notes after it move along. One Ctrl + Z takes it back.");
@@ -795,43 +1101,17 @@ namespace gl
         };
         addAndMakeVisible (stepBox);
 
-        // --- Tuplet ---
-        label (tupletLabel, "Tuplet", "Tuplet: N notes in x beats\n"
-            "The notes you write next are tuplet notes: N even notes in the time of x beats of the time signature (quarters "
-            "in 4/4, eighths in 6/8). Each is x / N beats long, and the cursor moves by that.\n"
-            "3 in 1 beat = 8th-note triplets; 6 in 1 = 16th-note sextuplets; 3 in 2 = quarter-note triplets; 5 in 1 = "
-            "quintuplets; 7 in 2 = seven 8ths in the time of four; 5 in 3 = five quarters in the time of three; 2 in 3 = "
-            "a duplet.\n"
-            "The group starts where you write its first note and holds N notes; write rests with Enter / Next step. It "
-            "should fit in the bar. The sheet music writes it with a bracket and its number (5:3 when the ratio is not "
-            "the usual one).\n"
-            "None = normal notes (the Step box). Not possible: N notes that are just plain notes (4 in 1 beat = 16ths), "
-            "or notes shorter than a 64th.");
-        tupletBox.addItem ("None", 1);
-        for (int n = 2; n <= 31; ++n) tupletBox.addItem (juce::String (n), n);
-        tupletBox.setSelectedId (1, juce::dontSendNotification);
-        tupletBox.setTooltip (tupletLabel.getTooltip());
-        for (int x = 1; x <= 8; ++x) tupletSpanBox.addItem ("in " + juce::String (x) + (x == 1 ? " beat" : " beats"), x);
-        tupletSpanBox.setSelectedId (1, juce::dontSendNotification);
-        tupletSpanBox.setTooltip (tupletLabel.getTooltip());
-        auto tupletChanged = [this]
-        {
-            const int n = tupletBox.getSelectedId(), x = tupletSpanBox.getSelectedId();
-            if (n < 2)
-                statusLabel.setText ("Tuplet off: notes are " + stepBox.getText() + " (the Step box).", juce::dontSendNotification);
-            else if (! tupletOn())
-                statusLabel.setText (juce::String (n) + " in " + juce::String (x) + " is not a tuplet that can be written (plain notes, "
-                                     "shorter than a 64th, or longer than the bar). Notes use the Step box.", juce::dontSendNotification);
-            else
-                statusLabel.setText ("Tuplet: " + juce::String (n) + " in " + juce::String (x) + (x == 1 ? " beat" : " beats") + " = "
-                                     + juce::String (n) + " notes in the time of " + juce::String (tupletNormal (n, x))
-                                     + ". Each note is " + juce::String (tupletSpanBeats() / n, 3) + " beats.",
-                                     juce::dontSendNotification);
-        };
-        tupletBox.onChange = tupletChanged;
-        tupletSpanBox.onChange = tupletChanged;
-        addAndMakeVisible (tupletBox);
-        addAndMakeVisible (tupletSpanBox);
+        rhythmButton.setTooltip ("Rhythm... (Ctrl + R): triplets, tuplets, any rhythm\n"
+                                 "The step editor (the same as in the Polyrhythm & Polymeter tab) in a window next to the tab view.\n"
+                                 "On selected notes: their rhythm as blocks. Alt + click a beat to split it into even parts (3 = a "
+                                 "triplet, 5, 7 ... up to 31), a part again for a tuplet inside a tuplet; click a note = a rest. With "
+                                 "Notes in order on, the notes move into the new places one after another (make a beat 3 parts and "
+                                 "the next 3 notes are a triplet). The notes keep their pitches and follow at once; one Ctrl + Z takes "
+                                 "it all back.\n"
+                                 "With nothing selected: a rhythm to write into from the cursor (split the beat in 3, Done, then "
+                                 "play or type 3 notes = a triplet).");
+        rhythmButton.onClick = [this] { showRhythmEditor (selectionByHand ? selectedIndices() : std::vector<int> {}); };
+        addAndMakeVisible (rhythmButton);
 
         // --- Bars ---
         label (barsLabel, "Length", "Phrase length\nHow many bars (of the time signature) the phrase has. The phrase loops over this length "
@@ -951,7 +1231,8 @@ namespace gl
             "Dead note: very short and quiet 'chk'.\n"
             "Natural harmonic: the bell-like note of the harmonic at frets 12, 7, 19, 5, 24, 4, 9, 16, 3.\n"
             "Pinch harmonic: the fretted note plus an octave and a fifth (the 'squeal').\n"
-            "Shortcut in Write mode: hold A while clicking the neck = hammer-on, hold D = pull-off, hold S = tap (just for those notes).\n"
+            "Shortcut in Write mode: A = hammer-on, D = pull-off, S = tap for the notes you write next (this box shows it). They "
+            "are toggles: the same key again = back to Normal, another of them takes over.\n"
             "Palm mute is its own switch (next to Let ring), so it goes with any of these.");
         for (int t = 0; t < (int) Technique::NumTechniques; ++t)
             if ((Technique) t != Technique::PalmMute)   // the Palm mute switch instead
@@ -962,10 +1243,15 @@ namespace gl
         addAndMakeVisible (techniqueBox);
 
         // --- Pick stroke (shown in the sheet music) ---
-        label (pickLabel, "Pick", "Pick stroke\nShown over the note in the sheet music (and in MusicXML):\n"
+        label (pickLabel, "Pick", "Pick stroke and strum direction\nShown over the note in the tab and the sheet music (and in MusicXML):\n"
                                   "Down: the open square sign. Up: the V sign.\n"
                                   "None (the start): no sign. Mark only the notes where the stroke matters, like a strumming "
-                                  "pattern or alternate picking that is not obvious. It does not change the sound.");
+                                  "pattern or alternate picking that is not obvious.\n"
+                                  "On a chord it is also the strum you hear: Up = from the high string, None or Down = from the "
+                                  "low string (the time is the Strum slider). For the next chords, and the selected ones: select a "
+                                  "chord and choose Up to make it an up strum. A single note sounds the same either way.\n"
+                                  "Keys: W = down stroke, E = up stroke, for the selected notes and the next ones (the same key "
+                                  "again = None).");
         pickBox.addItem ("None", 1);
         pickBox.addItem ("Down", 2);
         pickBox.addItem ("Up", 3);
@@ -1126,17 +1412,25 @@ namespace gl
         addAndMakeVisible (palmMuteToggle);
 
         // --- Chord / strum ---
-        strumDownToggle.setToggleState (true, juce::dontSendNotification);
-        strumDownToggle.setTooltip ("Strum direction\nOn = down strum (low string first). Off = up strum (high string first).");
-        addAndMakeVisible (strumDownToggle);
-
         label (strumLabel, "Strum", "Strum time\nHow long the pick takes to cross all the strings, in milliseconds.\n"
-                                    "0 = all notes at once (like a piano). 10-30 ms = normal strum. 80+ ms = slow, harp-like rake.");
+                                    "0 = all notes at once (like a piano). 10-30 ms = normal strum. 80+ ms = slow, harp-like rake.\n"
+                                    "For the next chords, and the selected chords (each keeps its direction). "
+                                    "The direction comes from the Pick box: Up = from the high string, None or Down = from the low one.");
         slider (strumMs, 0, 200, 1, 18, " ms", strumLabel.getTooltip());
+        strumMs.onValueChange = [this]   // the selected chords take the new strum time
+        {
+            if (loadingControls || tab.selected < 0 || tab.selected >= (int) proc.phrase.notes.size()) return;
+            pushUndo();
+            strumChords (proc.phrase, selectedIndices(), -1, strumMs.getValue(),
+                         proc.params.getRawParameterValue (ParamIDs::internalBpm)->load());
+            proc.phraseChanged();
+            tab.repaint();
+        };
 
         chordButton.setTooltip ("Add chord\nWrites the notes you collected with Shift + click (blue rings) at the cursor, all at once "
                                 "(one note or many), one Step long. Then the cursor moves on one Step, like a normal click.\n"
-                                "Uses the strum direction, strum time, velocity and technique settings.\n"
+                                "In Write mode you do not need it after Shift + clicks: letting go of Shift writes the chord.\n"
+                                "Uses the Pick box (Up = an up strum), strum time, velocity and technique settings.\n"
                                 "Tip: in the Reharm Lab tab you can send a whole voiced progression to the phrase at once.");
         chordButton.onClick = [this] { addChordFromBuilder (true); };
         addAndMakeVisible (chordButton);
@@ -1154,15 +1448,36 @@ namespace gl
         addAndMakeVisible (undoButton);
 
         clearButton.setTooltip ("Clear phrase\nRemoves every note. You can get them back with Undo.");
-        clearButton.onClick = [this] { pushUndo(); proc.phrase.clear(); tab.selected = -1; tab.cursor = 0; commit(); };
+        clearButton.onClick = [this] { pushUndo(); proc.phrase.clear(); tab.selected = -1; tab.cursor = 0; tab.playMark = 0; commit(); };
         addAndMakeVisible (clearButton);
 
         theme::primary (playButton);
         playButton.setTooltip ("Play / Stop\nPlays the phrase in a loop with Guitar Lab's own clock, at the internal tempo "
                                "(set in MIDI / Sound settings).\nWhen 'Sync to host' is on, the phrase ALSO plays whenever the DAW plays.");
-        playButton.onClick = [this] { proc.setInternalPlaying (! proc.isInternalPlaying(), playFromCursorToggle.getToggleState() ? tab.cursor : 0.0); };
+        playButton.onClick = [this]
+        {
+            double from = juce::jlimit (0.0, std::max (0.0, proc.phrase.lengthBeats - 1.0 / 64.0), tab.playMark), stopAt = -1.0;
+            // A box selection (mouse drag) plays once, from its first note to its end, then stops.
+            if (tab.boxSelected && selectionByHand && ! tab.selection.empty() && playFromCursorToggle.getToggleState())
+            {
+                from = proc.phrase.lengthBeats;
+                for (int i : tab.selection)
+                    if (i >= 0 && i < (int) proc.phrase.notes.size())
+                    {
+                        const auto& n = proc.phrase.notes[(size_t) i];
+                        from = std::min (from, n.start);
+                        stopAt = std::max (stopAt, n.start + n.length);
+                    }
+                stopAt = std::min (stopAt, proc.phrase.lengthBeats);
+            }
+            proc.setInternalPlaying (! proc.isInternalPlaying(), playFromCursorToggle.getToggleState() ? from : 0.0, stopAt);
+        };
         addAndMakeVisible (playButton);
-        playFromCursorToggle.setTooltip ("Play from the cursor\nOn: Play starts at the yellow cursor. Off: from the beginning.\n"
+        playFromCursorToggle.setTooltip ("Play from the cursor\nOn: Play starts where you last clicked (an empty place or a note) "
+                                         "or at the first note of a box selection (mouse drag; it is played once, then Play stops, "
+                                         "and the next Play starts from its beginning again), "
+                                         "even after writing has moved the cursor on. A small triangle at the top marks it. "
+                                         "Off: from the beginning.\n"
                                          "With a loop section marked, Play stays inside it.");
         addAndMakeVisible (playFromCursorToggle);
         tapButton.setTooltip ("Tap tempo (key T)\nTap in time, at least twice: the tempo becomes the average of your last taps, "
@@ -1443,12 +1758,16 @@ namespace gl
         editLabel.setText ("Selection", juce::dontSendNotification);
         editLabel.setJustificationType (juce::Justification::centredRight);
         editLabel.setTooltip ("Selected notes\nSelect notes in the tab view: click one, Ctrl + click more, or drag a box on an empty "
-                              "place. Then copy, cut, paste or move them. Ctrl + A selects everything.");
+                              "place. Then copy, cut, paste or move them. Ctrl + A selects everything. Shift + D selects every note "
+                              "from the selection to the end, Shift + A every note up to it, on all strings (the selection and the "
+                              "notes starting with it stay selected). Nothing selected: from the cursor.");
         addAndMakeVisible (editLabel);
         copyButton.setTooltip ("Copy (Ctrl + C)\nRemembers the selected notes, so you can paste them somewhere else.");
         cutButton.setTooltip ("Cut (Ctrl + X)\nCopies the selected notes and removes them.");
         pasteButton.setTooltip ("Paste (Ctrl + V)\nWrites the copied notes at the yellow cursor (the first copied note lands on the cursor). "
                                 "Paste again to repeat them.\n"
+                                "Notes copied from one string go to the string you clicked with the cursor (same frets), "
+                                "so a line can be moved to another string.\n"
                                 "With notes selected in the tab view (box drag, Ctrl + click, Ctrl + A): those notes go, and the paste "
                                 "starts where the first of them started (one Ctrl + Z takes it all back).\n"
                                 "Pasted notes replace what is there: a note on the same string that would still ring ends where the "
@@ -1505,7 +1824,7 @@ namespace gl
         tab.onZoom = [this] (float f, double beat, float x)
         {
             // Zoom towards the mouse: the beat under it stays under it.
-            setZoom ((autoFit ? 1.0f : zoom) * f, beat, (int) x - tabViewport.getViewPositionX());
+            setZoom ((autoFit ? 1.0f : zoom) * f, beat, (int) x);   // the tab view starts at the view's left edge
         };
         tab.onLoopChanged = [this] { updateLoopButton(); };
         tab.onSelectionChanged = [this] { selectionByHand = true; insertMode = false; board.setMarks (marks()); };
@@ -1523,16 +1842,18 @@ namespace gl
         };
         tab.onCursorMoved = [this] { insertMode = false; refresh(); };
         tab.onTapClick = [this] { if (! tapping.on) return false; tapRhythm(); return true; };
-        tabViewport.setViewedComponent (&tab, false);
+        tab.onTupletTag = [this] (std::vector<int> notes, juce::Rectangle<int>) { showRhythmEditor (std::move (notes)); };
+        tabContent.addAndMakeVisible (tab);
+        tabViewport.setViewedComponent (&tabContent, false);
+        tabViewport.onScroll = [this] { placeTab(); };
         tabViewport.setScrollBarsShown (false, true);
+        tabViewport.getProperties().set ("tipOutside", true);   // its tooltips go above or below it (Tooltip.h)
         addAndMakeVisible (tabViewport);
 
         memory.remember (writeToggle, "write");
         memory.remember (playFromCursorToggle, "playFromCursor");
         memory.remember (directionBox, "direction");
         memory.remember (stepBox, "step");
-        memory.remember (tupletBox, "tuplet");
-        memory.remember (tupletSpanBox, "tupletSpan");
         memory.remember (techniqueBox, "technique");
         if (techniqueBox.getSelectedId() == 0)   // "Palm mute" remembered from before it became a switch
             techniqueBox.setSelectedId (1, juce::dontSendNotification);
@@ -1547,7 +1868,6 @@ namespace gl
         memory.remember (vibratoToggle, "vibrato");
         memory.remember (letRingToggle, "letRing");
         memory.remember (palmMuteToggle, "palmMute");
-        memory.remember (strumDownToggle, "strumDown");
         memory.remember (slidePickToggle, "slidePick");
         memory.remember (countInToggle, "countIn");
         memory.remember (snapBox, "snap");
@@ -1557,6 +1877,7 @@ namespace gl
         // Cursor, selection, zoom and scroll position come back from the last time the window was open.
         const auto& w = proc.work;
         tab.cursor = juce::jlimit (0.0, proc.phrase.lengthBeats, w.phraseCursor);
+        tab.playMark = juce::jlimit (0.0, proc.phrase.lengthBeats, w.phrasePlayMark);
         for (int i : w.phraseSelection)
             if (i >= 0 && i < (int) proc.phrase.notes.size()) tab.selection.push_back (i);
         tab.selected = w.phraseSelected < (int) proc.phrase.notes.size() ? w.phraseSelected : -1;
@@ -1599,6 +1920,7 @@ namespace gl
 
         auto& w = proc.work;
         w.phraseCursor = tab.cursor;
+        w.phrasePlayMark = tab.playMark;
         w.phraseSelected = tab.selected;
         w.phraseSelection = tab.selection;
         w.phraseZoom = zoom;
@@ -1693,9 +2015,7 @@ namespace gl
         {
             auto& n = notes[(size_t) i];
             n.start += shift;
-            n.tuplet = 0;   // its own time now, not a tuplet place
-            n.tupletSpan = 0.0;
-            n.tupletFrom = 0.0;
+            setTupletChain (n, {});   // its own time now, not a tuplet place
             proc.liveNoteOn (n.string, n.fret);   // hear it
             juce::Component::SafePointer<PhrasePanel> safe (this);
             juce::Timer::callAfterDelay (220, [safe, s = n.string] { if (safe != nullptr) safe->proc.liveNoteOff (s); });
@@ -1756,7 +2076,7 @@ namespace gl
             if (! tapped[i] && notes[i].start > tapping.oldLastStart + 1.0e-9)
             {
                 notes[i].start += moved;
-                notes[i].tupletFrom += moved;
+                shiftTuplets (notes[i], moved);
             }
             end = std::max (end, notes[i].start + notes[i].length);
         }
@@ -1940,13 +2260,16 @@ namespace gl
         const int shownIndex = tab.selected >= 0 && std::find (idx.begin(), idx.end(), tab.selected) != idx.end() ? tab.selected : idx.front();
         const auto& n = proc.phrase.notes[(size_t) shownIndex];
         const double end = n.start + n.length;
-        const double target = n.tuplet >= 2 && n.tupletSpan > 0.0 ? end + direction * n.tupletSpan / n.tuplet : tab.lineNext (end, direction);
+        const double target = tupletPlaceOf (n) > 0.0
+            ? n.start + nextTupletLength (n.length, tupletPlaceOf (n),
+                                          shortestLengthOf (n, proc.phrase.meterAt (proc.phrase.barAt (n.start)).beatUnit), direction)
+            : tab.lineNext (end, direction);
         lengthenSelection (target - end);
     }
 
     double PhrasePanel::stepBeats() const
     {
-        if (tupletOn()) return tupletSpanBeats() / tupletBox.getSelectedId();   // one tuplet note
+        if (const auto* slot = slotAt (tab.cursor)) return slot->length;   // a block of the rhythm to write into
         const int id = juce::jlimit (1, 10, stepBox.getSelectedId());
         return id == 6 ? barLengthAt (proc.phrase, tab.cursor) : kStepBeats[id - 1];   // 1 bar: by the time signature at the cursor
     }
@@ -2002,6 +2325,36 @@ namespace gl
         n.letRing       = letRingToggle.getToggleState();
         n.palmMute      = palmMuteToggle.getToggleState();
         return n;
+    }
+
+    void PhrasePanel::toggleKeyTechnique (Technique t)
+    {
+        // The Technique box shows it and the notes written next use it. The same key again = back to Normal; another of
+        // A / D / S takes over (one at a time). Not sent on: the selected note (the one just written) keeps its technique.
+        const bool off = boxTechnique() == t;
+        techniqueBox.setSelectedId ((int) (off ? Technique::Normal : t) + 1, juce::dontSendNotification);
+        memory.captureAll();
+        const juce::String name (techniqueName (t));
+        statusLabel.setText (off ? name + " off: the next notes are normal."
+                                 : name + " on: every note you write now is a " + name.toLowerCase() + ". The same key again turns it off.",
+                             juce::dontSendNotification);
+    }
+
+    void PhrasePanel::toggleKeyPick (int pick)
+    {
+        // Like A / D / S, but notes selected by hand get it too (a chord: its strum direction). The same key again = none.
+        const bool chosen = selectionByHand && ! tab.selection.empty()
+                         && tab.selected >= 0 && tab.selected < (int) proc.phrase.notes.size();
+        const int now = chosen ? proc.phrase.notes[(size_t) tab.selected].pick : pickBox.getSelectedId() - 1;
+        const bool off = now == pick;
+        pickBox.setSelectedId ((off ? 0 : pick) + 1, juce::dontSendNotification);
+        memory.captureAll();
+        if (chosen) applyControlsToSelected();
+        const juce::String name (pick == 1 ? "Down stroke" : "Up stroke");
+        statusLabel.setText (name + (off ? " off" : " on") + (chosen ? " for the selected notes and the next ones" : " for the next notes")
+                             + (off ? " (no sign; a chord strums down)." : pick == 2 ? " (a chord strums up). The same key again turns it off."
+                                                                                     : " (a chord strums down). The same key again turns it off."),
+                             juce::dontSendNotification);
     }
 
     Technique PhrasePanel::boxTechnique() const
@@ -2096,6 +2449,10 @@ namespace gl
             if (tremolo)   n.tremolo = c.tremolo;
             if (mute)      n.palmMute = c.palmMute;
         }
+        // A pick stroke on a chord is its strum direction too (the whole chord, the time from the Strum slider).
+        if (pick)
+            strumChords (proc.phrase, selectedIndices(), c.pick, strumMs.getValue(),
+                         proc.params.getRawParameterValue (ParamIDs::internalBpm)->load());
         proc.phraseChanged();
         tab.repaint();
     }
@@ -2114,13 +2471,13 @@ namespace gl
         }
 
         auto n = noteFromControls (pos);
-        // A, D or S held down: a hammer-on / pull-off / tap, whatever the Technique box says.
-        if (juce::KeyPress::isKeyCurrentlyDown ('A'))      n.technique = Technique::HammerOn;
-        else if (juce::KeyPress::isKeyCurrentlyDown ('D')) n.technique = Technique::PullOff;
-        else if (juce::KeyPress::isKeyCurrentlyDown ('S')) n.technique = Technique::Tap;
         if (rewrite) n.start = at;
         if (replacing) n.length = replacing->length;
-        markTuplet (n, n.start);
+        else if (const auto* slot = slotAt (n.start))   // a block of the rhythm to write into: its length and tuplets
+        {
+            n.length = slot->length;
+            setTupletChain (n, slot->chain);
+        }
 
         if (replacing)
         {
@@ -2171,7 +2528,8 @@ namespace gl
         // Guitar: chord: the cursor stays, so guitar notes stack into one chord (until Enter / Next step). Clicks always move.
         if (! stack && ! rewrite)
         {
-            tab.cursor = replacing ? replacing->start + replacing->length : tab.cursor + stepBeats();
+            const double next = replacing ? -1.0 : slotAfter (tab.cursor);   // the rhythm's next block
+            tab.cursor = replacing ? replacing->start + replacing->length : next >= 0.0 ? next : tab.cursor + stepBeats();
             if (tab.cursor >= proc.phrase.lengthBeats - 1e-9)
             {
                 if (proc.phrase.barCount() < kMaxBars) addBar (proc.phrase);   // past the end: one more bar
@@ -2193,7 +2551,7 @@ namespace gl
             if (m.start >= at - 1.0e-9)
             {
                 m.start += beats;
-                if (m.tuplet >= 2) m.tupletFrom += beats;
+                shiftTuplets (m, beats);
             }
             end = std::max (end, m.start + m.length);
         }
@@ -2232,7 +2590,8 @@ namespace gl
             roomMadeAt = tab.cursor;   // the rest's spot (the next note, after it, makes room again)
             proc.phraseChanged();
         }
-        tab.cursor += stepBeats();
+        const double step = stepBeats(), next = slotAfter (tab.cursor);   // a rest is one block of the rhythm to write into
+        tab.cursor = next >= 0.0 ? next : tab.cursor + step;
         if (tab.cursor >= proc.phrase.lengthBeats - 1e-9)
         {
             if (proc.phrase.barCount() < kMaxBars) addBar (proc.phrase);   // past the end: one more bar
@@ -2242,39 +2601,519 @@ namespace gl
         refresh();
     }
 
-    bool PhrasePanel::tupletOn() const
+    namespace
     {
-        const int n = tupletBox.getSelectedId(), x = tupletSpanBox.getSelectedId();
-        if (n < 2 || x < 1) return false;
-        const double span = tupletSpanBeats();
-        const int m = tupletNormal (n, x);
-        return m != n && span / m >= 1.0 / 16.0 - 1.0e-9 && span <= barLengthAt (proc.phrase, tab.cursor) + 1.0e-9;
-    }
-
-    double PhrasePanel::tupletSpanBeats() const
-    {
-        return std::max (1, tupletSpanBox.getSelectedId()) * 4.0 / proc.phrase.beatUnit;   // beats of the time signature
-    }
-
-    void PhrasePanel::markTuplet (NoteEvent& n, double anchor) const
-    {
-        // It joins the group of the same kind that holds this place, else it starts a new group here.
-        if (! tupletOn()) return;
-        const int count = tupletBox.getSelectedId();
-        const double span = tupletSpanBeats();
-        double from = anchor;
-        for (const auto& m : proc.phrase.notes)
-            if (m.tuplet == count && std::abs (m.tupletSpan - span) < 1.0e-9
-                && anchor >= m.tupletFrom - 1.0e-9 && anchor < m.tupletFrom + span - 1.0e-9)
+        // Rhythm...: the Polyrhythm tab's step editor in a pop-up.
+        // On notes: their rhythm. Every change is written into the phrase at once, always from the notes as they were when
+        // it opened (or the Steps box last changed), so the notes keep their pitches. More or fewer steps on top move the
+        // notes after them (all strings). Its own Undo / Redo while it is open; one Undo step in the app for all of it.
+        // With no notes: a rhythm to write into from the cursor; the next notes written go into its blocks.
+        class RhythmPopup : public juce::Component, public RhythmTreeSource
+        {
+        public:
+            RhythmPopup (Phrase& p, std::vector<int> chosen, double beat)
+                : phrase (p), original (p), base (p), atOpen (std::move (chosen)), beatLength (beat)
             {
-                from = m.tupletFrom;
-                break;
+                title.setFont (juce::FontOptions (14.0f, juce::Font::bold));
+                addAndMakeVisible (title);
+                for (int k = 1; k <= 8; ++k) stepBox.addItem ("Steps of " + juce::String (k) + (k == 1 ? " beat" : " beats"), k);
+                stepBox.setTooltip ("Steps\nHow long the blocks on top are, in beats of the time signature. Longer steps hold "
+                                    "tuplets over several beats: steps of 2 beats split in 3 = quarter-note triplets; 5 in "
+                                    "steps of 2 = five 8ths in the time of four; 5 in steps of 3 = five quarters in the time of three.");
+                stepBox.onChange = [this] { rebuild(); };
+                addAndMakeVisible (stepBox);
+                orderToggle.setToggleState (inOrder, juce::dontSendNotification);
+                orderToggle.setTooltip ("Notes in order\nOn: the selected notes (a chord counts as one) go onto the notes of the "
+                                        "rhythm one after another, each as long as its block. Make a beat 3 parts and the next "
+                                        "3 notes become a triplet, 5 parts = a quintuplet; notes that find no block are left out "
+                                        "(the status line says how many), blocks after the last note stay empty.\n"
+                                        "Off: each block keeps its own note; a block split in parts plays its note in each part "
+                                        "(a note repeated as a triplet), and notes that rang over other notes (a bass under a "
+                                        "melody) keep ringing.");
+                orderToggle.onClick = [this]
+                {
+                    inOrder = orderToggle.getToggleState();
+                    if (at > 0) write();
+                };
+                addAndMakeVisible (orderToggle);
+                undoButton.setTooltip ("Undo (Ctrl + Z here)\nThe change before, in this window.");
+                redoButton.setTooltip ("Redo (Ctrl + Y here)\nThe change you took back.");
+                resetButton.setTooltip ("Reset\nThe notes as they were when this window opened.");
+                doneButton.setTooltip ("Done (Esc)\nCloses this window. The notes stay as they are now; one Ctrl + Z in the tab takes "
+                                       "all the changes back.");
+                theme::primary (doneButton);
+                undoButton.onClick = [this] { step (-1); };
+                redoButton.onClick = [this] { step (1); };
+                resetButton.onClick = [this] { reset(); };
+                doneButton.onClick = [this] { if (auto* box = findParentComponentOfClass<juce::CallOutBox>()) box->dismiss(); };
+                for (auto* b : { &undoButton, &redoButton, &resetButton, &doneButton }) addAndMakeVisible (b);
+                addAndMakeVisible (tree);
+                setWantsKeyboardFocus (true);
+                juce::Desktop::getInstance().addGlobalMouseListener (&wheelPass);
             }
-        n.tuplet = count;
-        n.tupletSpan = span;
-        n.tupletFrom = from;
+
+            ~RhythmPopup() override { juce::Desktop::getInstance().removeGlobalMouseListener (&wheelPass); }
+
+            // On notes: the first tree (steps of a beat, or as long as the longest tuplet); false = it cannot be shown
+            // (error says why).
+            bool start (juce::String& error)
+            {
+                title.setText ("Rhythm of the selected notes", juce::dontSendNotification);
+                std::string why;
+                if (! rhythmOfNotes (phrase, atOpen, sel, &why)) { error = why; return false; }
+                stepBox.setSelectedId (juce::jlimit (1, 8, (int) std::lround (sel.stepBeats / beatLength)), juce::dontSendNotification);
+                history = { sel.steps };
+                at = 0;
+                current = sel.notes;
+                layout();
+                return true;
+            }
+
+            // No notes: a rhythm to write into from `from` (the one made before, or one block of a beat).
+            void startWriting (double from, int beatUnit, std::vector<PolyNode> steps, int beatsPerStep)
+            {
+                writing = true;
+                title.setText ("Rhythm to write into", juce::dontSendNotification);
+                orderToggle.setVisible (false);
+                resetButton.setButtonText ("Clear");
+                resetButton.setTooltip ("Clear\nNo rhythm to write into: the next notes go by the Step box again.");
+                doneButton.setTooltip ("Done (Esc)\nCloses this window. The next notes you write go into the blocks, one after "
+                                       "another (Enter = a rest = one block left empty); the tab view marks the blocks still to "
+                                       "fill. After the last one, notes go by the Step box again.");
+                sel.from = from;
+                sel.beatUnit = beatUnit;
+                sel.stepBeats = beatsPerStep * beatLength;
+                sel.steps = steps.empty() ? std::vector<PolyNode> (1) : steps;
+                stepBox.setSelectedId (juce::jlimit (1, 8, beatsPerStep), juce::dontSendNotification);
+                history = { sel.steps };
+                at = 0;
+                layout();
+            }
+
+            std::function<void()> beforeFirstChange;                           // the app's Undo step
+            // The phrase changed: these notes are the selection's now (cut: other notes ringing into them end there).
+            // Returns them after the phrase was sorted.
+            std::function<std::vector<int> (std::vector<int>, bool)> changed;
+            // Writing: the rhythm to write into changed (no steps = none), its steps' length.
+            std::function<void (const std::vector<PolyNode>&, double)> rhythmChanged;
+            std::function<void (const juce::String&)> say;                     // the status line
+            // The mouse wheel outside this window (the window blocks those events; they still reach global listeners).
+            std::function<void (const juce::MouseEvent&, const juce::MouseWheelDetails&)> onWheelOutside;
+
+            // ---- The step editor's source
+            bool hasTree() const override { return true; }
+            std::vector<PolyNode> treeSteps() const override { return history[(size_t) at]; }
+            bool storeTree (std::vector<PolyNode> steps) override
+            {
+                if (depthOf (steps) > kMaxPolyDepth || leavesOf (steps) > 256 || (int) steps.size() > kMaxPolyPulses)
+                {
+                    say ("Too many parts (" + juce::String (kMaxPolyPulses) + " steps, 256 blocks, groups 8 deep at most).");
+                    return false;
+                }
+                history.resize ((size_t) at + 1);
+                history.push_back (steps);
+                ++at;
+                write();
+                return true;
+            }
+            double treeBeats() const override { return sel.stepBeats * (double) history[(size_t) at].size(); }
+            juce::Colour treeColour() const override { return theme::accent; }
+            juce::String hintText() const override
+            {
+                return writing ? "Alt + click = split a block, Shift + click = one more beside it, click = a rest (left empty). Ctrl + Z / Y: undo / redo here."
+                               : "Alt + click = split it, click a note = rest / note again, Shift + click = one more beside it. Ctrl + Z / Y: undo / redo here.";
+            }
+            juce::String wholeName() const override { return writing ? "Rhythm" : "Selection"; }
+            juce::String stepName() const override { return std::abs (sel.stepBeats - beatLength) < 1.0e-9 ? "Beat" : "Step"; }
+            bool usesChance() const override { return false; }
+            bool splitKeepsRests() const override { return true; }
+            bool ringsOn (int hit) const override
+            {
+                if (writing) return false;
+                const auto leaves = rhythmLeaves (history[(size_t) at], sel.from, sel.stepBeats, sel.beatUnit);
+                if (hit < 0 || hit >= (int) leaves.size()) return false;
+                const double t = leaves[(size_t) hit].at;
+                for (int i : current)
+                    if (i >= 0 && i < (int) phrase.notes.size())
+                        if (const auto& n = phrase.notes[(size_t) i]; n.start < t - 1.0e-6 && n.start + n.length > t + 1.0e-6) return true;
+                return false;
+            }
+            juce::String hitName (int hit) const override
+            {
+                const auto leaves = rhythmLeaves (history[(size_t) at], sel.from, sel.stepBeats, sel.beatUnit);
+                if (writing || hit < 0 || hit >= (int) leaves.size())
+                {
+                    // Writing: the how-manyth note goes here.
+                    int count = 0;
+                    for (int k = 0; k <= hit && k < (int) leaves.size(); ++k) count += leaves[(size_t) k].rest ? 0 : 1;
+                    return juce::String (count);
+                }
+                // The frets of its notes, as they are written.
+                auto has = [this] (int tag) { return tag >= 0 && tag < (int) sel.tagNotes.size() && ! sel.tagNotes[(size_t) tag].empty(); };
+                int src = -1;
+                if (inOrder)
+                {
+                    int count = 0;
+                    for (int k = 0; k < hit; ++k) count += leaves[(size_t) k].rest ? 0 : 1;
+                    for (int t = 0; t < (int) sel.tagNotes.size() && src < 0; ++t)
+                        if (has (t) && count-- == 0) src = t;
+                    if (src < 0) return "-";   // no note left for it
+                }
+                else
+                {
+                    for (int k = 0; k <= hit; ++k)
+                        if (! leaves[(size_t) k].rest) src = has (leaves[(size_t) k].tag) ? leaves[(size_t) k].tag : src;
+                    for (int k = hit + 1; src < 0 && k < (int) leaves.size(); ++k)
+                        if (has (leaves[(size_t) k].tag)) src = leaves[(size_t) k].tag;
+                    if (src < 0) return juce::String (hit + 1);
+                }
+                auto column = sel.tagNotes[(size_t) src];
+                std::sort (column.begin(), column.end(), [this] (int a, int b) { return base.notes[(size_t) a].string > base.notes[(size_t) b].string; });
+                juce::StringArray frets;
+                for (int i : column) frets.add (juce::String (base.notes[(size_t) i].fret));
+                return frets.joinIntoString ("+");
+            }
+            juce::String hitTooltip (int hit, bool rest, double beats, int) const override
+            {
+                if (writing)
+                    return rest ? "Rest\nLeft empty while you write: the cursor jumps over it. Click: a block to write into again."
+                                : "Block " + hitName (hit) + "\nThe " + hitName (hit) + ". note you write goes here (" + juce::String (beats, 3)
+                                  + " beats). Click: a rest (left empty). Alt + click: split it; Alt + right click: one part fewer; "
+                                    "Shift + click: one more beside it; Shift + right click: remove it.";
+                if (rest)
+                    return juce::String (ringsOn (hit) ? "Rings on" : "Rest") + "\nNo new note starts here"
+                         + (ringsOn (hit) ? " (the note before still sounds)." : ".") + " Lasts " + juce::String (beats, 3)
+                         + " beats. Click: a note here again.\nAlt + click: split it into 2 rests; Shift + click: one more part "
+                           "beside it; Shift + right click: remove it (its group shares the time).";
+                return "Note " + hitName (hit) + " (frets)\nLasts " + juce::String (beats, 3) + " beats. Click: no new note here "
+                       "(a rest; click again and it comes back).\nAlt + click: split it into 2 (Notes in order: the next notes move "
+                       "in; off: the note is played in each part), click again for 3, 4 ... up to 31; Alt + right click: one part "
+                       "fewer.\nShift + click: one more part beside it; Shift + right click: remove it (its group shares the time). "
+                       "On a step on top: one more step / remove it, and the notes after the selection move along.";
+            }
+            juce::String tooltipText() const override
+            {
+                return writing
+                    ? "Rhythm to write into\nThe rhythm the next notes you write go into, from the cursor: split the beat into 3 "
+                      "for a triplet, a part of it again for a tuplet inside a tuplet; rests are left empty."
+                    : "Step editor\nThe selected notes' rhythm as blocks: steps on top, groups above their parts. Alt + click a "
+                      "block splits it into even parts (3 in a beat = a triplet); split a triplet's note again for a tuplet inside "
+                      "a tuplet. The tab view (a box with the number over every tuplet) and the sheet music follow at once; one "
+                      "Ctrl + Z in the tab takes it all back.";
+            }
+            void treeClicked() override { grabKeyboardFocus(); }
+            void treeResized() override { layout(); }
+
+            bool keyPressed (const juce::KeyPress& k) override
+            {
+                const bool ctrl = k.getModifiers().isCommandDown();
+                const int code = k.getKeyCode();
+                if (ctrl && (code == 'Z' || code == 'z') && ! k.getModifiers().isShiftDown()) { step (-1); return true; }
+                if (ctrl && (code == 'Y' || code == 'y' || code == 'Z' || code == 'z')) { step (1); return true; }
+                if (code == juce::KeyPress::backspaceKey && ! tree.zoomed().empty())
+                {
+                    auto up = tree.zoomed();
+                    up.pop_back();
+                    tree.zoomTo (up);
+                    return true;
+                }
+                return false;
+            }
+
+            void resized() override
+            {
+                auto r = getLocalBounds().reduced (10);
+                auto top = r.removeFromTop (26);
+                title.setBounds (top.removeFromLeft (200));
+                stepBox.setBounds (top.removeFromLeft (140));
+                top.removeFromLeft (8);
+                if (orderToggle.isVisible())
+                {
+                    orderToggle.setBounds (top.removeFromLeft (124));
+                    top.removeFromLeft (4);
+                }
+                undoButton.setBounds (top.removeFromLeft (56));
+                top.removeFromLeft (4);
+                redoButton.setBounds (top.removeFromLeft (56));
+                top.removeFromLeft (4);
+                resetButton.setBounds (top.removeFromLeft (56));
+                doneButton.setBounds (top.removeFromRight (76));
+                r.removeFromTop (8);
+                tree.setBounds (r.removeFromTop (tree.heightFor()));
+            }
+
+        private:
+            static int depthOf (const std::vector<PolyNode>& nodes)
+            {
+                int d = 0;
+                for (const auto& n : nodes) if (! n.parts.empty()) d = std::max (d, 1 + depthOf (n.parts));
+                return d;
+            }
+            static int leavesOf (const std::vector<PolyNode>& nodes)
+            {
+                int n = 0;
+                for (const auto& node : nodes) n += node.parts.empty() ? 1 : leavesOf (node.parts);
+                return n;
+            }
+
+            void layout()
+            {
+                constexpr int width = 800;
+                if (tree.getWidth() != width - 20) tree.setSize (width - 20, 10);
+                setSize (width, 10 + 26 + 8 + tree.heightFor() + 10);
+                resized();
+                undoButton.setEnabled (at > 0);
+                redoButton.setEnabled (at + 1 < (int) history.size());
+            }
+
+            // The tree now shown, written into the phrase (the first one: the notes as they were).
+            void write()
+            {
+                const auto& steps = history[(size_t) at];
+                if (writing)
+                {
+                    if (rhythmChanged) rhythmChanged (steps, sel.stepBeats);
+                    tree.repaint();
+                    layout();
+                    return;
+                }
+                if (! changedOnce && beforeFirstChange) beforeFirstChange();
+                changedOnce = true;
+                phrase = base;
+                // More or fewer steps on top: the notes after the selection (all strings) move along.
+                const double moved = ((double) steps.size() - (double) sel.steps.size()) * sel.stepBeats;
+                if (std::abs (moved) > 1.0e-9)
+                    for (int i = 0; i < (int) phrase.notes.size(); ++i)
+                        if (auto& n = phrase.notes[(size_t) i]; n.start >= sel.end() - 1.0e-9
+                            && std::find (sel.notes.begin(), sel.notes.end(), i) == sel.notes.end())
+                        {
+                            n.start += moved;
+                            shiftTuplets (n, moved);
+                        }
+                int leftOut = 0;
+                const auto made = at == 0 ? sel.notes : writeRhythm (phrase, sel, steps, inOrder, &leftOut);
+                if (changed) current = changed (made, at > 0);
+                if (leftOut > 0)
+                    say (juce::String (leftOut) + (leftOut == 1 ? " note" : " notes") + " found no block and were left out: split a "
+                         "block (Alt + click) or add one (Shift + click) to make room.");
+                tree.repaint();
+                layout();
+            }
+
+            void step (int direction)
+            {
+                const int next = at + direction;
+                if (next < 0 || next >= (int) history.size()) return;
+                at = next;
+                write();
+            }
+
+            // The Steps box: the notes as they are now, in steps of that length (writing: the same blocks, longer steps).
+            void rebuild()
+            {
+                if (writing)
+                {
+                    sel.stepBeats = stepBox.getSelectedId() * beatLength;
+                    write();
+                    return;
+                }
+                RhythmSelection next;
+                std::string why;
+                if (! rhythmOfNotes (phrase, current, next, &why, stepBox.getSelectedId() * beatLength))
+                {
+                    say (why);
+                    stepBox.setSelectedId (juce::jlimit (1, 8, (int) std::lround (sel.stepBeats / beatLength)), juce::dontSendNotification);
+                    return;
+                }
+                base = phrase;
+                sel = next;
+                history = { sel.steps };
+                at = 0;
+                tree.layerChanged();
+                layout();
+            }
+
+            void reset()
+            {
+                if (writing)
+                {
+                    if (rhythmChanged) rhythmChanged ({}, sel.stepBeats);
+                    if (auto* box = findParentComponentOfClass<juce::CallOutBox>()) box->dismiss();
+                    return;
+                }
+                if (! changedOnce) return;
+                phrase = original;
+                if (changed) current = changed (atOpen, false);
+                base = phrase;
+                RhythmSelection next;
+                if (rhythmOfNotes (phrase, current, next, nullptr, stepBox.getSelectedId() * beatLength)
+                    || rhythmOfNotes (phrase, current, next))
+                    sel = next;
+                history = { sel.steps };
+                at = 0;
+                tree.layerChanged();
+                layout();
+            }
+
+            Phrase& phrase;                    // the app's phrase
+            const Phrase original;             // as it was when this opened (Reset)
+            Phrase base;                       // what every change is written from
+            const std::vector<int> atOpen;     // the selected notes then
+            RhythmSelection sel;
+            std::vector<int> current;          // the selection's notes now
+            std::vector<std::vector<PolyNode>> history;
+            int at = 0;
+            bool changedOnce = false, writing = false;
+            static inline bool inOrder = true; // Notes in order (kept while the app runs)
+            const double beatLength;           // one beat of the time signature (quarter notes)
+            juce::Label title;
+            juce::ComboBox stepBox;
+            juce::ToggleButton orderToggle { "Notes in order" };
+            juce::TextButton undoButton { "Undo" }, redoButton { "Redo" }, resetButton { "Reset" }, doneButton { "Done" };
+            RhythmTreeView tree { *this };
+            struct WheelPass : juce::MouseListener
+            {
+                explicit WheelPass (RhythmPopup& o) : owner (o) {}
+                void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
+                {
+                    if (owner.onWheelOutside && e.eventComponent != nullptr && e.eventComponent->isCurrentlyBlockedByAnotherModalComponent())
+                        owner.onWheelOutside (e, w);
+                }
+                RhythmPopup& owner;
+            } wheelPass { *this };
+        };
     }
 
+    void PhrasePanel::showRhythmEditor (std::vector<int> idx)
+    {
+        idx.erase (std::remove_if (idx.begin(), idx.end(), [this] (int i) { return i < 0 || i >= (int) proc.phrase.notes.size(); }), idx.end());
+        double first = idx.empty() ? tab.cursor : 1.0e18;
+        for (int i : idx) first = std::min (first, proc.phrase.notes[(size_t) i].start);
+        const auto meter = proc.phrase.meterAt (proc.phrase.barAt (first));
+        const double beat = 4.0 / meter.beatUnit;
+        auto popup = std::make_unique<RhythmPopup> (proc.phrase, idx, beat);
+        juce::Component::SafePointer<PhrasePanel> safe (this);
+        if (idx.empty())
+        {
+            // A rhythm to write into: the one made before (the cursor is in it), else one beat from the cursor.
+            const bool again = ! slotSteps.empty() && tab.cursor >= slotFrom - 1.0e-9
+                            && tab.cursor < slotFrom + slotStep * (double) slotSteps.size() - 1.0e-9;
+            popup->startWriting (again ? slotFrom : tab.cursor, meter.beatUnit, again ? slotSteps : std::vector<PolyNode> {},
+                                 again ? juce::jmax (1, (int) std::lround (slotStep / beat)) : 1);
+            popup->rhythmChanged = [safe, from = again ? slotFrom : tab.cursor] (const std::vector<PolyNode>& steps, double step)
+            {
+                if (safe != nullptr) safe->setWriteRhythm (steps, from, step);
+            };
+        }
+        else
+        {
+            juce::String error;
+            if (! popup->start (error))
+            {
+                statusLabel.setText (error, juce::dontSendNotification);
+                return;
+            }
+        }
+        popup->beforeFirstChange = [safe] { if (safe != nullptr) safe->pushUndo(); };
+        popup->changed = [safe] (std::vector<int> made, bool cut) -> std::vector<int>
+        {
+            if (safe == nullptr) return {};
+            auto& notes = safe->proc.phrase.notes;
+            // A note on the same string that still rings when one of these starts ends there.
+            if (cut)
+                for (int i : made)
+                    for (int o = 0; o < (int) notes.size(); ++o)
+                        if (std::find (made.begin(), made.end(), o) == made.end() && notes[(size_t) o].string == notes[(size_t) i].string
+                            && notes[(size_t) o].start < notes[(size_t) i].start - 1.0e-9
+                            && notes[(size_t) o].start + notes[(size_t) o].length > notes[(size_t) i].start + 1.0e-9)
+                            safe->cutNote (notes[(size_t) o], notes[(size_t) i].start - notes[(size_t) o].start);
+            std::vector<NoteEvent> marked;
+            double end = 0.0;
+            for (const auto& n : notes) end = std::max (end, n.start + n.length);   // notes after it may have moved
+            for (int i : made)
+                if (i >= 0 && i < (int) notes.size()) marked.push_back (notes[(size_t) i]);
+            if (end > safe->proc.phrase.lengthBeats) growToHold (safe->proc.phrase, end);
+            safe->commit();
+            safe->selectMatching (marked);
+            safe->selectionByHand = true;
+            return safe->tab.selection;
+        };
+        popup->say = [safe] (const juce::String& text) { if (safe != nullptr) safe->statusLabel.setText (text, juce::dontSendNotification); };
+        // Ctrl + wheel over the tab view still zooms it while the window is open (the page does not scroll: the window
+        // would no longer sit next to the tab view).
+        popup->onWheelOutside = [safe] (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+        {
+            if (safe == nullptr || ! (e.mods.isCommandDown() || e.mods.isCtrlDown())) return;
+            auto& tab = safe->tab;
+            if (e.eventComponent == &tab || tab.isParentOf (e.eventComponent))
+                tab.mouseWheelMove (e.getEventRelativeTo (&tab), w);
+        };
+
+        // Next to the whole tab view (above or below it, where there is room), so the notes stay in view while they change.
+        auto* top = getTopLevelComponent();
+        juce::CallOutBox::launchAsynchronously (std::move (popup), top->getLocalArea (&tab, tab.getLocalBounds()), top);
+    }
+
+    void PhrasePanel::setWriteRhythm (std::vector<PolyNode> steps, double from, double step)
+    {
+        slotSteps = std::move (steps);
+        slotFrom = from;
+        slotStep = step;
+        writeSlots.clear();
+        nextSlot = 0;
+        if (! slotSteps.empty())
+        {
+            writeSlots = rhythmLeaves (slotSteps, from, step, proc.phrase.meterAt (proc.phrase.barAt (from)).beatUnit);
+            while (nextSlot < writeSlots.size() && writeSlots[nextSlot].rest) ++nextSlot;
+            if (nextSlot >= writeSlots.size()) writeSlots.clear();
+        }
+        if (writeSlots.empty()) slotSteps.clear();
+        else
+        {
+            tab.cursor = writeSlots[nextSlot].at;
+            int count = 0;
+            for (const auto& s : writeSlots) count += s.rest ? 0 : 1;
+            statusLabel.setText ("Rhythm to write into: the next " + juce::String (count) + " notes go into its blocks (Enter = a "
+                                 "rest = a block left empty).", juce::dontSendNotification);
+        }
+        tab.pendingSlots.clear();
+        for (size_t k = nextSlot; k < writeSlots.size(); ++k)
+            if (! writeSlots[k].rest) tab.pendingSlots.push_back ({ writeSlots[k].at, writeSlots[k].length });
+        if (tab.onCursorMoved) tab.onCursorMoved();
+        tab.repaint();
+    }
+
+    const RhythmLeaf* PhrasePanel::slotAt (double beat) const
+    {
+        for (const auto& s : writeSlots)
+            if (! s.rest && std::abs (s.at - beat) < 1.0e-6) return &s;
+        return nullptr;
+    }
+
+    double PhrasePanel::slotAfter (double at)
+    {
+        for (size_t k = 0; k < writeSlots.size(); ++k)
+        {
+            if (writeSlots[k].rest || std::abs (writeSlots[k].at - at) > 1.0e-6) continue;
+            for (size_t j = k + 1; j < writeSlots.size(); ++j)
+                if (! writeSlots[j].rest)
+                {
+                    nextSlot = j;
+                    tab.pendingSlots.clear();
+                    for (size_t m = j; m < writeSlots.size(); ++m)
+                        if (! writeSlots[m].rest) tab.pendingSlots.push_back ({ writeSlots[m].at, writeSlots[m].length });
+                    return writeSlots[j].at;
+                }
+            // The last block: the rhythm is written.
+            const double end = writeSlots.back().at + writeSlots.back().length;
+            writeSlots.clear();
+            slotSteps.clear();
+            tab.pendingSlots.clear();
+            statusLabel.setText ("The rhythm is written: the next notes go by the Step box again.", juce::dontSendNotification);
+            return end;
+        }
+        return -1.0;
+    }
 
     void PhrasePanel::deleteStepBack()
     {
@@ -2679,16 +3518,21 @@ namespace gl
             roomMadeAt = tab.cursor;
         }
         const double bpm = proc.params.getRawParameterValue (ParamIDs::internalBpm)->load();
-        proc.phrase.addChord (v, tab.cursor, length, (int) velocity.getValue(), strumDownToggle.getToggleState(),
+        // The Pick box: Up strums from the high string, None and Down from the low one.
+        const int pick = juce::jlimit (0, 2, pickBox.getSelectedId() - 1);
+        proc.phrase.addChord (v, tab.cursor, length, (int) velocity.getValue(), pick != 2,
                               strumMs.getValue(), bpm, boxTechnique());
         for (auto& m : proc.phrase.notes)
             if (m.group == proc.phrase.nextGroup - 1)
             {
                 m.palmMute = palmMuteToggle.getToggleState();
-                if (oneStep) markTuplet (m, tab.cursor);   // Add chord while a Tuplet is on: the chord is one tuplet note
+                m.pick = pick;
+                if (oneStep)   // Add chord in a rhythm to write into: the chord is one block
+                    if (const auto* slot = slotAt (tab.cursor)) setTupletChain (m, slot->chain);
             }
 
-        tab.cursor += length;
+        const double next = oneStep ? slotAfter (tab.cursor) : -1.0;
+        tab.cursor = next >= 0.0 ? next : tab.cursor + length;
         if (tab.cursor >= proc.phrase.lengthBeats - 1e-9)
         {
             if (proc.phrase.barCount() < kMaxBars)   // past the end: the phrase grows to hold the chord and one more bar
@@ -2878,22 +3722,33 @@ namespace gl
                                                                             : " chords added at the cursor"), juce::dontSendNotification);
     }
 
-    void PhrasePanel::writePolyrhythm (const Polyrhythm& poly, int cycles)
+    void PhrasePanel::writePolyrhythm (const Polyrhythm& poly, int cycles, bool asHeard)
     {
+        // From the cursor's bar line: each cycle becomes a bar (its time signature), the rhythm's tempo the phrase's.
         pushUndo();
-        std::vector<int> skipped;
-        const int added = gl::writePolyrhythm (proc.phrase, proc.instrument, poly, tab.cursor, cycles, &skipped);
-        const double end = tab.cursor + cycles * poly.cycleBeats;
+        const double firstBpm = proc.params.getRawParameterValue (ParamIDs::internalBpm)->load();
+        const auto r = writePolyrhythmAt (proc.phrase, proc.instrument, poly, tab.cursor, cycles, firstBpm, asHeard);
+        if (r.firstBpm > 0.0)   // written from bar 1: its tempo is the Tempo setting
+            if (auto* p = proc.params.getParameter (ParamIDs::internalBpm))
+                p->setValueNotifyingHost (p->convertTo0to1 ((float) juce::jlimit (40.0, 300.0, r.firstBpm)));
         // The cursor goes after it; the phrase grows so the cursor stays inside it (up to 512 bars).
-        growToHold (proc.phrase, end);
-        tab.cursor = std::min (end, proc.phrase.lengthBeats - stepBeats());
+        growToHold (proc.phrase, r.end);
+        tab.cursor = std::min (r.end, proc.phrase.lengthBeats - stepBeats());
         commit();
-        juce::String status (juce::String (added) + " notes written (" + juce::String (polyName (poly)) + ", "
-                             + juce::String (cycles) + (cycles == 1 ? " cycle" : " cycles") + ")");
-        if (! skipped.empty())
-            status << ". " << (int) skipped.size() << (skipped.size() == 1 ? " layer had" : " layers had")
-                   << " no free string and was left out";
-        statusLabel.setText (status, juce::dontSendNotification);
+        juce::String status (juce::String (r.added) + " notes written (" + juce::String (polyName (poly)) + ", "
+                             + juce::String (cycles) + (cycles == 1 ? " cycle" : " cycles")
+                             + (asHeard ? ", as heard" : ", every hit") + ", from bar " + juce::String (proc.phrase.barNumber (proc.phrase.barAt (r.start))) + ")");
+        if (r.meters) status << ". The bars got the rhythm's time signatures";
+        if (r.metersImpossible) status << ". A cycle is no time signature, so the bars stayed as they were";
+        if (r.tempos) status << ". The rhythm's tempo was written as tempo changes";
+        if (! r.skipped.empty())
+        {
+            status << ". Left out (no free string, and every string has a hit at the same moment): layer";
+            status << (r.skipped.size() == 1 ? " " : "s ");
+            for (size_t k = 0; k < r.skipped.size(); ++k)
+                status << (k > 0 ? ", " : "") << (r.skipped[k] + 1);
+        }
+        statusLabel.setText (status + ".", juce::dontSendNotification);
     }
 
     void PhrasePanel::retimeSelection (const Polyrhythm& poly, int cycles)
@@ -2950,6 +3805,7 @@ namespace gl
                                                     [&] (FretPos p) { return p.string == pos.string; }), chordBuilder.end());
                 chordBuilder.push_back (pos);
             }
+            shiftChord = true;
             board.setMarks (marks());
         }
         dragWrite = {};
@@ -3195,14 +4051,23 @@ namespace gl
         // Zoom. "Auto" (the start): short phrases fill the width, long ones scroll.
         const float fit = (tabViewport.getWidth() - kTabLeft * 2) / (float) std::max (1.0, proc.phrase.lengthBeats);
         tab.pxPerBeat = autoFit ? std::max (kPxPerBeat, fit) : juce::jlimit (1.0f, 2100.0f, kPxPerBeat * zoom);   // up to ~130 px for a 64th
-        tab.setSize ((int) (kTabLeft * 2 + proc.phrase.lengthBeats * tab.pxPerBeat), juce::jmax (60, tabViewport.getHeight() - 12));
-        tab.repaint();
+        tabContent.setSize ((int) (kTabLeft * 2 + proc.phrase.lengthBeats * tab.pxPerBeat), juce::jmax (60, tabViewport.getHeight() - 12));
+        placeTab();
 
         statusLabel.setText (juce::String ((int) proc.phrase.notes.size()) + " notes   cursor: bar "
                              + (cursorBar == 0 && proc.phrase.pickupBeats > 0.0 ? juce::String ("pickup") : juce::String (proc.phrase.barNumber (cursorBar))) + ", beat " + juce::String (std::max (0.0, tab.cursor - proc.phrase.barStart (cursorBar)) + 1.0, 2),
                              juce::dontSendNotification);
 
         board.setMarks (marks());
+    }
+
+    void PhrasePanel::placeTab()
+    {
+        // The tab view covers just the visible part of the whole tab and draws from where the view starts.
+        const int x = tabViewport.getViewPositionX();
+        tab.setBounds (x, 0, std::max (1, tabViewport.getViewWidth()), tabContent.getHeight());
+        tab.viewX = (float) x;
+        tab.repaint();
     }
 
     bool PhrasePanel::wantsOneAtATime() const
@@ -3213,6 +4078,13 @@ namespace gl
     void PhrasePanel::timerTick()
     {
         if (curve.isVisible()) curve.update();
+        // Shift let go after Shift + clicks: in Write mode the collected chord is written, like Add chord.
+        if (shiftChord && ! juce::ModifierKeys::getCurrentModifiersRealtime().isShiftDown())
+        {
+            shiftChord = false;
+            if (writeToggle.getToggleState() && ! chordBuilder.empty())
+                addChordFromBuilder (true);
+        }
         playButton.setButtonText (proc.isInternalPlaying() ? "Stop" : "Play");
         if (! tempoBox.isBeingEdited())
             tempoBox.setText (juce::String ((int) std::lround (proc.phrase.bpmAt (proc.phrase.barAt (tab.cursor),   // the tempo at the cursor
@@ -3420,6 +4292,38 @@ namespace gl
         statusLabel.setText (juce::String ((int) tab.selection.size()) + " notes selected.", juce::dontSendNotification);
     }
 
+    void PhrasePanel::selectSide (int direction)
+    {
+        // From the selection: right = from its first note on, left = up to its last note; the selected notes and the notes
+        // starting with them (all strings) stay selected. No selection: from the cursor, right = notes that start there or
+        // later, left = notes that start before it (a note ringing over it counts as left). All strings.
+        const auto& notes = proc.phrase.notes;
+        double first = 1.0e9, last = -1.0e9;
+        for (int i : tab.selection)
+            if (i >= 0 && i < (int) notes.size())
+            {
+                first = std::min (first, notes[(size_t) i].start);
+                last = std::max (last, notes[(size_t) i].start);
+            }
+        const bool fromSelection = last >= first;
+        insertMode = false;
+        tab.selection.clear();
+        for (int i = 0; i < (int) notes.size(); ++i)
+        {
+            const double s = notes[(size_t) i].start;
+            // Within 1/1000 beat = the same time (a slide's target note starts where the slide ends, Phrase.cpp).
+            if (fromSelection ? (direction > 0 ? s >= first - 1.0e-3 : s <= last + 1.0e-3)
+                              : (direction > 0 ? s >= tab.cursor - 1.0e-3 : s < tab.cursor - 1.0e-3))
+                tab.selection.push_back (i);
+        }
+        if (! tab.isSelected (tab.selected)) tab.selected = tab.selection.empty() ? -1 : tab.selection.front();
+        selectionByHand = true;
+        tab.repaint();
+        statusLabel.setText (juce::String ((int) tab.selection.size()) + " notes selected ("
+                             + (direction > 0 ? "from " : fromSelection ? "up to " : "before ")
+                             + (fromSelection ? "the selection" : "the cursor") + ").", juce::dontSendNotification);
+    }
+
     void PhrasePanel::copySelection()
     {
         const auto idx = selectedIndices();
@@ -3431,7 +4335,7 @@ namespace gl
         {
             auto n = proc.phrase.notes[(size_t) i];
             n.start -= first;
-            n.tupletFrom -= first;   // a tuplet goes along with its notes
+            shiftTuplets (n, -first);   // a tuplet goes along with its notes
             clipboard.push_back (n);
         }
         statusLabel.setText ("Copied " + juce::String ((int) clipboard.size()) + " notes. Move the cursor and press Paste.",
@@ -3455,8 +4359,13 @@ namespace gl
         if (clipboard.empty()) { statusLabel.setText ("Nothing copied yet.", juce::dontSendNotification); return; }
         pushUndo();
 
+        // Copied notes all on one string go to the string row of the cursor (same frets), when it has one.
+        int toString = tab.cursorString >= 0 && tab.cursorString < proc.instrument.numStrings() ? tab.cursorString : -1;
+        for (const auto& n : clipboard)
+            if (n.string != clipboard.front().string) toString = -1;
+
         // Notes selected by hand (box drag, Ctrl + click, Ctrl + A): they go, and the paste starts where the first of
-        // them started. Otherwise it goes to the cursor.
+        // them started (on their own strings). Otherwise it goes to the cursor.
         if (const auto idx = selectedIndices(); selectionByHand && ! tab.selection.empty() && ! idx.empty())
         {
             double first = 1.0e9;
@@ -3466,6 +4375,7 @@ namespace gl
             tab.selection.clear();
             tab.selected = -1;
             tab.cursor = first;
+            toString = -1;
         }
 
         // Chords keep their own (new) group numbers.
@@ -3475,7 +4385,8 @@ namespace gl
         for (auto n : clipboard)
         {
             n.start += tab.cursor;
-            n.tupletFrom += tab.cursor;
+            shiftTuplets (n, tab.cursor);
+            if (toString >= 0) n.string = toString;
             if (n.group >= 0)
             {
                 if (! groups.count (n.group)) groups[n.group] = proc.phrase.nextGroup++;
@@ -3524,15 +4435,45 @@ namespace gl
         if (std::abs (beats) < 1e-9) return 0.0;
 
         if (undoStep) pushUndo();
+        // Moved right into the notes after it (on its string): those and everything after them (all strings) move right
+        // as far as it goes past them, like a longer note pushes them. The phrase grows to hold it all.
+        if (beats > 0.0)
+        {
+            auto& notes = proc.phrase.notes;
+            auto chosen = [&idx] (int i) { return std::find (idx.begin(), idx.end(), i) != idx.end(); };
+            double push = 0.0, pushFrom = 1.0e9, end = 0.0;
+            for (int i : idx)
+            {
+                const auto& n = notes[(size_t) i];
+                const double nEnd = n.start + n.length;
+                for (int k = 0; k < (int) notes.size(); ++k)
+                    if (const auto& m = notes[(size_t) k]; ! chosen (k) && m.string == n.string
+                        && m.start >= n.start - 1.0e-9 && m.start < nEnd + beats - 1.0e-9)
+                    {
+                        push = std::max (push, nEnd + beats - std::max (m.start, nEnd));
+                        pushFrom = std::min (pushFrom, m.start);
+                    }
+                end = std::max (end, nEnd + beats);
+            }
+            for (int k = 0; k < (int) notes.size(); ++k)
+            {
+                auto& m = notes[(size_t) k];
+                if (push > 1.0e-9 && ! chosen (k) && m.start >= pushFrom - 1.0e-9)
+                {
+                    m.start += push;
+                    shiftTuplets (m, push);
+                }
+                end = std::max (end, m.start + m.length);
+            }
+            if (end > proc.phrase.lengthBeats)
+                growToHold (proc.phrase, end);
+        }
         std::vector<NoteEvent> moved;
         for (int i : idx)
         {
             auto& n = proc.phrase.notes[(size_t) i];
             n.start = std::min (n.start + beats, proc.phrase.lengthBeats - 0.05);
-            // Moving by one note of the same tuplet keeps it in its group; any other move takes the group along.
-            const bool insideGroup = tupletOn() && n.tuplet == tupletBox.getSelectedId()
-                                  && std::abs (n.tupletSpan - tupletSpanBeats()) < 1.0e-9 && std::abs (std::abs (beats) - stepBeats()) < 1.0e-9;
-            if (n.tuplet >= 2 && ! insideGroup) n.tupletFrom += beats;
+            shiftTuplets (n, beats);   // its tuplets go along
             moved.push_back (n);
         }
         // Moved left into the notes before it: those that ended where the selection started (all strings) now end where
@@ -3614,12 +4555,13 @@ namespace gl
                 n.start = from + (anchor - from) * ratio + (n.start - anchor);
                 n.length *= ratio;
                 if (n.tuplet >= 2) { n.tupletFrom = from + (n.tupletFrom - from) * ratio; n.tupletSpan *= ratio; }
+                for (auto& t : n.innerTuplets) { t.from = from + (t.from - from) * ratio; t.span *= ratio; }
                 changed.push_back (n);
             }
             else if (n.start >= to - 1.0e-9)
             {
                 n.start += shift;
-                if (n.tuplet >= 2) n.tupletFrom += shift;
+                shiftTuplets (n, shift);
             }
             end = std::max (end, n.start + n.length);
         }
@@ -3668,8 +4610,8 @@ namespace gl
         for (int i : idx)
         {
             auto& n = notes[(size_t) i];
-            // Never shorter than a 64th (a tuplet note: one of its own units).
-            const double shortest = n.tuplet >= 2 && n.tupletSpan > 0.0 ? n.tupletSpan / n.tuplet : 0.0625;
+            // Never shorter than a 64th (a tuplet note: its own 64th, a triplet 64th).
+            const double shortest = shortestLengthOf (n, proc.phrase.meterAt (proc.phrase.barAt (n.start)).beatUnit);
             n.length = std::max (shortest, n.length + beats);
             end = std::max (end, n.start + n.length);
             changed.push_back (n);
@@ -3680,10 +4622,8 @@ namespace gl
         selectMatching (changed);
         const auto& shown = changed.front();
         auto count = [] (double v) { return std::abs (v - std::round (v)) < 1.0e-6 ? juce::String ((int) std::lround (v)) : juce::String (v, 2); };
-        const juce::String units = shown.tuplet >= 2 && shown.tupletSpan > 0.0
-            ? count (shown.length / (shown.tupletSpan / shown.tuplet)) + " notes of its " + juce::String (shown.tuplet) + "-tuplet"
-            : count (shown.length * 64.0) + " 64ths";
-        statusLabel.setText ("Length: " + juce::String (shown.length, 4) + " beats (" + units + ")"
+        statusLabel.setText ("Length: " + lengthWords (shown, proc.phrase.meterAt (proc.phrase.barAt (shown.start)).beatUnit)
+                             + " = " + juce::String (shown.length, 4) + " beats"
                              + (blocked ? "   (the notes after it moved " + count (push * 64.0) + " 64ths later, on all strings)" : juce::String()),
                              juce::dontSendNotification);
     }
@@ -3800,6 +4740,12 @@ namespace gl
             else deleteSelection();
             return true;
         }
+        // Ctrl + R: the step editor for the selected notes' rhythm.
+        if (ctrl && ! mods.isShiftDown() && (code == 'R' || code == 'r'))
+        {
+            showRhythmEditor (selectionByHand ? selectedIndices() : std::vector<int> {});
+            return true;
+        }
         if (ctrl && (code == 'C' || code == 'c')) { copySelection(); return true; }
         if (ctrl && (code == 'X' || code == 'x')) { copySelection(); deleteSelection(); return true; }
         if (ctrl && (code == 'V' || code == 'v')) { pasteClipboard(); return true; }
@@ -3852,9 +4798,24 @@ namespace gl
         if ((code == 'B' || code == 'b') && ! ctrl && writeToggle.getToggleState()) { armBend (mods.isShiftDown() ? -1 : 1); return true; }
         if ((code == 'Q' || code == 'q') && ! ctrl) { quarterBend (mods.isShiftDown() ? -1 : 1); return true; }
         if ((code == 'T' || code == 't') && ! ctrl) { tapTempo(); return true; }
-        // A / D / S are held while clicking (hammer-on / pull-off / tap, see writeNote): taken here so the DAW does not get them.
+        // Shift + A / D: everything left / right of the mouse (or the cursor).
+        if ((code == 'A' || code == 'a') && ! ctrl && mods.isShiftDown()) { selectSide (-1); return true; }
+        if ((code == 'D' || code == 'd') && ! ctrl && mods.isShiftDown()) { selectSide (1); return true; }
+        // W / E: down / up stroke for the selected notes and the next ones (toggles).
+        if ((code == 'W' || code == 'w' || code == 'E' || code == 'e') && ! ctrl && ! mods.isShiftDown())
+        {
+            toggleKeyPick (code == 'W' || code == 'w' ? 1 : 2);
+            return true;
+        }
+        // A / D / S in Write mode: hammer-on / pull-off / tap for the notes written next (toggles, one at a time).
         if ((code == 'A' || code == 'a' || code == 'D' || code == 'd' || code == 'S' || code == 's') && ! ctrl
-            && writeToggle.getToggleState()) return true;
+            && writeToggle.getToggleState())
+        {
+            if (! mods.isShiftDown())
+                toggleKeyTechnique (code == 'A' || code == 'a' ? Technique::HammerOn
+                                  : code == 'D' || code == 'd' ? Technique::PullOff : Technique::Tap);
+            return true;   // taken here so the DAW does not get them
+        }
         if (code == juce::KeyPress::leftKey && ctrl)  { stepLength (-1); return true; }
         if (code == juce::KeyPress::rightKey && ctrl) { stepLength (1); return true; }
         if (code == juce::KeyPress::leftKey)  { nudgeSelection (-1, mods); return true; }
@@ -3943,7 +4904,7 @@ namespace gl
         return flowGroups ({
             { { &writeToggle, 110 } },
             { { &stepLabel, 40 }, { &stepBox, 80 } },
-            { { &tupletLabel, 48 }, { &tupletBox, 76 }, { &tupletSpanBox, 96 } },
+            { { &rhythmButton, 78 } },
             { { &techniqueLabel, 72 }, { &techniqueBox, 150 } },
             { { &velLabel, 60 }, { &velocity, 170 } },
             { { &bendUpButton, 92 }, { &bendDownButton, 110 }, { &bendQuarterButton, 76 } },
@@ -3951,7 +4912,7 @@ namespace gl
             { { &vibratoToggle, 74 }, { &vibShapeBox, 82 }, { &vibDepth, 200 }, { &vibRate, 170 }, { &vibSyncBox, 64 } },
             { { &letRingToggle, 80 }, { &palmMuteToggle, 90 } },
             { { &tremoloLabel, 56 }, { &tremoloBox, 76 } },
-            { { &strumDownToggle, 100 }, { &strumLabel, 44 }, { &strumMs, 150 } },
+            { { &strumLabel, 44 }, { &strumMs, 150 } },
             { { &chordButton, 90 }, { &directionBox, 120 }, { &nextStepButton, 76 } },
             { { &pickLabel, 32 }, { &pickBox, 76 } },
             { { &snapLabel, 40 }, { &snapBox, 80 } },

@@ -53,6 +53,7 @@ namespace gl
         int     order = 0;     // same beat: lower order goes first (note-off before bend before note-on)
         uint8_t data[3] = { 0, 0, 0 };
         int     size = 3;
+        float   slide = 0.0f;  // a pitch bend: how many semitones of it are a slide along the string (the fretboard shows it)
     };
 
     // Messages to send once before playback (MPE zone setup + pitch bend range for every string channel).

@@ -73,6 +73,10 @@ namespace gl::notation
         int tuplet = 0;                 // 0, or N of a tuplet: N notes in the time of tupletNormal (3:2, 6:4, 7:4, 5:3 ...)
         int tupletNormal = 0;
         bool tupletStart = false, tupletStop = false;
+        // Tuplets inside that one, outer to inner (a 5 in one note of a triplet): each its own bracket inside the one
+        // above. The written value is the real length times all their n / m.
+        struct InnerTuplet { int n = 0, normal = 0; bool start = false, stop = false; };
+        std::vector<InnerTuplet> innerTuplets;
         bool rest = false;
         bool hidden = false;            // a filler rest of the second voice: not drawn
         bool stemUp = true;

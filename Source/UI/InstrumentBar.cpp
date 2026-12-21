@@ -105,7 +105,7 @@ namespace gl
                 addSlider (legatoVel, legatoVelLabel, "Legato velocity", ParamIDs::legatoVelocity,
                     "Legato velocity\n"
                     "Hammer-ons and pull-offs are softer than picked notes. Their velocity is multiplied by this value.\n"
-                    "0.65 = 65% of the written velocity. Taps are not changed.");
+                    "0.65 = 65% of the written velocity. Taps too: they sound like hammer-ons.");
 
                 addToggle (thru, "MIDI thru", ParamIDs::passThrough,
                     "MIDI thru\n"

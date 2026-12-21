@@ -55,6 +55,13 @@ namespace gl
 
     std::string slideTypeName (SlideType s);
 
+    // A tuplet group: n even places in `span` beats, from `from` (beats from the phrase start).
+    struct TupletGroup
+    {
+        int    n = 0;
+        double span = 0.0, from = 0.0;
+    };
+
     struct NoteEvent
     {
         int    string = 0;
@@ -78,6 +85,9 @@ namespace gl
         int    tuplet = 0;             // written as a tuplet: one of `tuplet` notes filling tupletSpan beats (0 = no tuplet)
         double tupletSpan = 0.0;       // beats the group fills (1 .. 4)
         double tupletFrom = 0.0;       // where its group starts (beats from the phrase start)
+        // Tuplets inside that one, outer to inner (a 5 in one note of a triplet). Each lies on places of the group above
+        // it (or their halves, quarters ...). Empty without a tuplet. Plain splits (2 in a triplet's note) are no group.
+        std::vector<TupletGroup> innerTuplets;
 
         bool   vibrato = false;
         double vibratoDepth = 0.5;     // width in half steps, lowest to highest pitch (1 = half step, 2 = whole step)
@@ -176,6 +186,11 @@ namespace gl
         double endBeat() const;
     };
 
+    // Strums the chords of the given notes again (a chord = the notes on one spot; a note brings the rest of its chord,
+    // its group). pick 0 / 1 / 2 = none / down / up: the chords get that pick sign; up strums from the high string,
+    // none and down from the low one. pick -1 keeps each chord's direction. strumMs = the time across all its strings.
+    void strumChords (Phrase& p, const std::vector<int>& indices, int pick, double strumMs, double firstBpm);
+
     // Sounding pitch for a note, including harmonics. Bends/slides are added on top as pitch bend.
     int soundingNote (const NoteEvent& n, const Instrument& inst);
 
@@ -186,7 +201,31 @@ namespace gl
     // A tuplet of n notes in spanBeats is written with the note value that normally fills the span m times (m = the
     // span times 1, 2, 4 ... and at most n; at least the span): 7 in 1 beat = 7:4 16ths, 7 in 2 = 7:4 8ths, 5 in 3 = 5:3
     // quarters, 2 in 3 = 2:3. n == m is no tuplet at all.
+    // A span that is part of a unit (half a beat, a dotted beat = 1.5) is counted in its halves, quarters ... first:
+    // 3 in 0.5 = 3:2 (16ths), 3 in 1.5 = plain 8ths.
     int tupletNormal (int n, double spanBeats);
+    // How a tuplet is labelled (tab view, sheet music): "3", "7" for the usual ratio (7 in the time of 4); "5:3", "2:3" else.
+    std::string tupletLabel (int n, int normal);
+
+    // ---- Tuplets inside tuplets. A note's groups, outer to inner, are its "chain" (level 0 = tuplet / tupletSpan /
+    // tupletFrom, then innerTuplets). Two notes share a group of a level when their chains are the same up to it.
+    std::vector<TupletGroup> tupletChain (const NoteEvent& n);
+    void setTupletChain (NoteEvent& n, const std::vector<TupletGroup>& chain);
+    bool sameTupletGroup (const TupletGroup& a, const TupletGroup& b);
+    // The groups go along with a note that moves `beats` later.
+    void shiftTuplets (NoteEvent& n, double beats);
+    // The normal (m of n:m) of a level of a chain. Level 0: tupletNormal of its span in beats of the time signature
+    // (beatUnit). An inner level: of its span counted in the written places of the level above (3 in one note of a
+    // triplet = 3:2; 5 in it = 5:4). writtenPlace: one place's written length (quarter notes; a triplet 8th = 0.5).
+    int tupletNormalOf (const std::vector<TupletGroup>& chain, size_t level, int beatUnit, double* writtenPlace = nullptr);
+    // How deep a note sits in tuplets (0 = no tuplet), and the innermost group's places (0 when none).
+    int tupletDepth (const NoteEvent& n);
+    double tupletPlaceOf (const NoteEvent& n);
+    // The shortest a note may be: a 64th (1/16 beat), or in a tuplet its places halved down to a written 64th
+    // (a triplet 64th), as the sheet music can write it.
+    double shortestLengthOf (const NoteEvent& n, int beatUnit);
+    // The notes of a level's group this note is in (indices, by time); empty when it has no group there.
+    std::vector<int> tupletGroupAt (const Phrase& p, int note, int level);
 
     // ---- Plain-text save format (stored in the plugin state) ----
     std::string phraseToText (const Phrase& p);

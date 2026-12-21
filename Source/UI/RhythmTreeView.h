@@ -1,0 +1,91 @@
+#pragma once
+
+#include "Midi/Polyrhythm.h"
+#include "UI/Theme.h"
+
+#include <functional>
+#include <vector>
+
+namespace gl
+{
+    // What the step editor shows and changes: the Polyrhythm tab's selected layer, or notes of Play & Write (Rhythm...).
+    class RhythmTreeSource
+    {
+    public:
+        virtual ~RhythmTreeSource() = default;
+        virtual bool hasTree() const = 0;                               // false: nothing to show (emptyText)
+        virtual std::vector<PolyNode> treeSteps() const = 0;
+        // A changed tree (a group of one part is just that part). The source checks its limits and keeps it, with an
+        // Undo step; false = not taken (nothing changed).
+        virtual bool storeTree (std::vector<PolyNode> steps) = 0;
+        virtual double treeBeats() const = 0;                           // how long the whole tree lasts (beats)
+        virtual juce::Colour treeColour() const = 0;
+        virtual juce::String emptyText() const { return {}; }
+        virtual juce::String hintText() const = 0;                      // the line next to the path on top
+        virtual juce::String wholeName() const = 0;                     // the first chip of the path: "Whole cycle"
+        virtual juce::String stepName() const { return "Step"; }        // a top-level block: "Step 2"
+        virtual bool topIsLoops() const { return false; }               // the top level = a layer's loops
+        virtual bool usesChance() const { return true; }                // right click a hit: how often it plays
+        virtual bool splitKeepsRests() const { return false; }          // a split rest: rests (else hits)
+        virtual int  maxParts() const { return kMaxPolyGroup; }         // parts in one group at most
+        virtual float hitFlash (int) const { return 0.0f; }             // 0..1: the hit just sounded
+        virtual double playPhase() const { return -1.0; }               // the playhead: 0..1 of the whole, -1 = none
+        virtual bool ringsOn (int) const { return false; }              // a rest where a note before still sounds
+        virtual juce::String hitName (int hit) const { return juce::String (hit + 1); }
+        virtual juce::String hitTooltip (int hit, bool rest, double beats, int chance) const = 0;
+        virtual juce::String tooltipText() const = 0;                   // over no block
+        virtual void treeClicked() {}                                   // a click in it (keyboard focus for Undo)
+        virtual void treeResized() {}                                   // zoomed: its height may change
+    };
+
+    // The step editor: the steps as blocks over time, groups above their parts (one row per level), using the whole
+    // width. Ctrl + click a group to zoom into it (it fills the width; the path on top zooms out again), so groups inside
+    // groups never get small. Shift / Alt + left / right click: more / fewer beats or parts (its neighbours fill its
+    // time). Click a hit: silent / sound.
+    class RhythmTreeView : public juce::Component, public juce::TooltipClient
+    {
+    public:
+        explicit RhythmTreeView (RhythmTreeSource& s) : source (s) {}
+        int  heightFor() const;
+        void layerChanged() { zoom.clear(); repaint(); }   // another tree: back to its whole length
+        void paint (juce::Graphics&) override;
+        void mouseDown (const juce::MouseEvent&) override;
+        void mouseMove (const juce::MouseEvent&) override;
+        void mouseExit (const juce::MouseEvent&) override { hoverBlock = -1; repaint(); }
+        juce::String getTooltip() override;
+
+        // A block is found by its path: the step, then the part in each group below it.
+        using Path = std::vector<int>;
+        void split (const Path& path);     // a hit becomes 2 parts; a group gets one more part
+        void remove (const Path& path);    // the block goes; its group's other parts share its time
+        void addBeside (const Path& path); // one more beat right after it in its group (a step: one more step)
+        void fewerParts (const Path& path); // a group loses its last part
+        void zoomTo (const Path& path);    // a group fills the width (empty = the whole)
+        const Path& zoomed() const { return zoom; }
+
+    private:
+        struct Block
+        {
+            juce::Rectangle<float> area;
+            Path path;
+            bool group = false, rest = false;
+            int parts = 0, hit = -1, level = 0;   // hit: its number (a hit or rest, not a group)
+            bool isLoop = false;      // a loop of a layer with loops (the top level then)
+            int leaves = 0;           // a group: the hits under it
+            float thinnest = 0.0f;    // a group: the width of the thinnest hit under it (px)
+            double beats = 0.0;       // how long it lasts
+            int chance = 100;         // a hit: how often it plays
+        };
+        std::vector<Block> layoutBlocks() const;               // the zoomed node's parts and everything below them
+        std::vector<std::pair<juce::Rectangle<float>, Path>> crumbs() const;   // the path on top, each part clickable
+        juce::String crumbName (const Path& path) const;
+        int  blockAt (juce::Point<float> p) const;
+        bool validZoom();                                     // the zoomed group still there? (else back out)
+        void edit (const std::function<bool (std::vector<PolyNode>&)>& change);
+        void toggleGroupRests (const Path& path);   // all its hits silent, or (all silent already) all sound again
+        static constexpr float kTop = 30.0f, kLevel = 38.0f, kBlock = 32.0f;
+        RhythmTreeSource& source;
+        Path zoom;
+        int hoverBlock = -1;
+    };
+}

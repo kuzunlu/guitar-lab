@@ -17,7 +17,7 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    **Record guitar** writes the tracked notes into the phrase as editable tab (`PhraseRecorder`), with an optional
    1-bar count-in. **Step input:** in Write mode, fretboard clicks AND real-guitar notes (`TrackerPanel::onTrackedNote`
    -> `PhrasePanel::guitarNote`, only while this tab is open and Record guitar is off) are written at the cursor;
-   a click always moves the cursor one Step (holding A / D / S makes it a hammer-on / pull-off / tap, `writeNote`; Shift + click collects notes; Add chord writes them all at once, one Step
+   a click always moves the cursor one Step (A / D / S = toggles that set the Technique box to hammer-on / pull-off / tap, again = Normal, one at a time, `toggleKeyTechnique`; W / E = down / up stroke in the Pick box, also for notes selected by hand, again = none, `toggleKeyPick`; not held keys: a missed key-up left them stuck; Shift + click collects notes, letting go of Shift writes them in Write mode (`shiftChord`, checked in `timerTick`); Add chord writes them all at once, one Step
    long, and moves one Step; a note clicked in the tab view is replaced by the next note written (same spot and length),
    then **insert** is on (`insertMode`): each later note, chord or Enter rest first moves everything from the cursor on (all
    strings) right (`makeRoom`), until the cursor / selection is changed by hand, Undo or Write mode off; Backspace / Delete remove every note starting in the step before the cursor and move it back,
@@ -57,9 +57,14 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    the playhead (`playheadBeat` + time since `playheadMs`), snapped by the Snap box from the bar start, after the step
    before; done when taps = steps (lengths kept, cut at the next step on the string; later notes move with the last step;
    one Undo). Esc / the button / Play stopped / window closed = everything back, no Undo step.
+   The `TabView` is only as wide as its viewport (`PhrasePanel::placeTab` on every scroll; `tabContent` is the full, empty
+   width; `TabView::viewX` = where it starts): a component wider than ~16384 px stopped drawing on Windows (bar 21 zoomed in).
    Writing past the end of the phrase adds a bar (up to 512) instead of going back to bar 1. Practice/edit tools: loop a section (drag in the ruler), metronome, zoom, multi-select
-   (Ctrl + click, box drag), copy/cut/paste (at the cursor; with a selection made by hand, the selected notes go and the paste starts at the first of
-   them; pasted notes win: notes on their strings are cut or removed, `pasteClipboard`), move/transpose with buttons or keys. Export: MIDI, text tab, PDF tab, sheet music PDF,
+   (Ctrl + click, box drag; near or past the view's left / right edge the view scrolls, `Viewport::autoScroll` with
+   `beginDragAutoRepeat`, box points kept in whole-tab px; Shift + D / Shift + A = `selectSide`, all strings: from the
+   selection's first note on / up to its last note (their start columns, within 1e-3, stay in), no selection: notes starting
+   at / before the cursor), copy/cut/paste (at the cursor; with a selection made by hand, the selected notes go and the paste starts at the first of
+   them; pasted notes win: notes on their strings are cut or removed, `pasteClipboard`; notes copied from one string go to `tab.cursorString`, same frets, unless they replace a selection), move/transpose with buttons or keys. Export: MIDI, text tab, PDF tab, sheet music PDF,
    MusicXML, Guitar Pro 3 (`Midi/TabExport`). Gold chord names under the bar numbers show the harmony over time
    (`Midi/ChordTimeline`); "To Reharm Lab" sends them there. **Recommend** (below the controls): ideas for the chord at
    the cursor from the chords before it (`PhrasePanel::recommend`); click = into the chord builder + heard, double-click
@@ -69,9 +74,11 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    one step; ids 5, 1, 3, 4, 2): a written chord rings to the next half bar or bar line (plus 1 or 3 bars) and the cursor
    goes there. **Shorter / Longer** (Ctrl + Left / Right; Left / Right alone and < > move the first selected note to the next grid line, by the zoom, Shift = 64ths, Alt = 16ths, `nudgeSelection`; every
    edit lands on grid lines (selection drag: `moveFirst` snaps);
-   moved left, the notes that ended where the selection started, on all strings, end where it now starts: `moveSelection`): the end goes to the next / previous grid line (`stepLength`; a tuplet note: its unit) (growing into the next note on their string pushes it and everything after it, all strings, right: `makeRoom`); only the selected
+   moved left, the notes that ended where the selection started, on all strings, end where it now starts; moved right into the
+   notes after it on its string, those and everything after them, all strings, move right as far as it goes past them,
+   and the phrase grows: `moveSelection`): the end goes to the next / previous grid line (`stepLength`; a tuplet note: its unit) (growing into the next note on their string pushes it and everything after it, all strings, right: `makeRoom`); only the selected
    notes (each note of a chord has its own length); the phrase grows past the end. Pressing a note in the tab
-   view and dragging changes its length by the zoom's grid step (`lineStep`; a tuplet note by its own unit; right / up = longer, `TabView::onLengthDrag`, one undo step per drag); a plain
+   view and dragging moves its end as far as the mouse moves (`TabView::lengthNear`: a plain note in 64ths, coarser only under 4 px apart; a tuplet note in its own notes, their halves down to its 64th (`shortestLengthOf`), thirds and sixths; right = longer, left = shorter, up / down does nothing; a label at the end says the length, `lengthWords`; `TabView::onLengthDrag`, one undo step per drag; Shorter / Longer still go by the grid lines or tuplet halves); a plain
    click there selects only that note. A note of a selection of 2+ notes pressed and dragged moves the whole selection
   (`TabView::onMoveDrag`: across = grid steps (by the zoom), up / down = other strings with the same frets, one undo step; on release `movedNotesWin`
   cuts or removes the notes under it, like paste); a click without a drag selects only that note. Ctrl + wheel zooms keeping the view edge on the mouse's half (`setZoom` with an anchor); right-button drag pans
@@ -134,7 +141,7 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
 6. **Polyrhythm & Polymeter** (tab name) – layers of even steps over one shared cycle, or (**own length**,
    `PolyLayer::length` beats, 0 = the cycle; Offset = a knob, `OffsetSlider`: drag, Shift = 8x finer; + Layer under the rows adds a 1-step layer; Ctrl + D = `duplicateLayer` (copy under the selected one, new colour); X removes any layer, 0 layers is allowed; Length box: Cycle / 3..15 sixteenths or eighths / 1..16 beats) looping on
    their own (a polymeter: 5 vs 7 on 16ths). Time is in beats everywhere (`polyLayerBeats`, the audio clock, `polyPosition`);
-   `polyPeriod` = when all heard layers start together again (lcm in 1/`kPolyGrid` = 1/1680 beat, so 5s and 7s in a
+   `polyPeriod` = when all heard layers start together again (lcm in 1/`kPolyGrid` = 1/240240 beat = 1680 x 11 x 13, so 5s, 7s, 11s and 13s in a
    beat fit; muted layers and, when no heard layer uses it, the cycle do not count); **Full period** switch: the lanes go
    full width under the table and show `windowLength()` (the period, at most 256 beats) instead of one cycle (C1, C2... restart each period; only own lengths heard = the ruler counts their common unit, 1..35 sixteenths, total at the right); Length box =
    a unit sub-menu (`kLengthUnits`, `PolyLayer::lengthUnit` remembers it) x any count; a hit can play only sometimes
@@ -155,10 +162,11 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    Polyrhythm details: (`Midi/Polyrhythm`: up to 16 layers, 1-64 steps each,
    offset in beats (any amount; typed fractions like 1/3), sound, note, volume, mute / solo). **Split steps:** a layer's
    steps are a pattern (`PolyLayer::pattern`, text like `1 (2 3) 4 (5 6 7 8)`: numbers / x = hits, - = rest, a bracket
-   group shares ONE step's time evenly, groups in groups up to 8 deep (`kMaxPolyDepth`), 128 hits, 16 parts a group). Change it only with
+   group shares ONE step's time evenly, groups in groups up to 8 deep (`kMaxPolyDepth`), 128 hits, 31 parts a group, as in Play & Write). Change it only with
    `polySetPattern` / `polySetSteps` / `polySetParts` / `polyToggleRest`: they also fill the plain arrays the audio thread
    uses (`numHits`, `hitAt`, `hitLength`, `hitStep`, `hitRest`). `pulses` = steps (the Steps box). In the lanes (an overview, no brackets: nesting made them unreadable): click a dot = rest; drag it up / down = its
-   group gets more / fewer parts (Shift = that part on its own). **Step editor** (`RhythmTreeView`, under the lanes, full
+   group gets more / fewer parts (Shift = that part on its own). **Step editor** (`UI/RhythmTreeView`, shared with Play &
+   Write's Rhythm...: it shows a `RhythmTreeSource`, here `PolyrhythmPanel::LayerTree`, which keeps loops and checkpoints; under the lanes, full
    width, the selected layer): blocks over time, groups above their parts (one row per level); click a group = zoom in
    (it fills the width, the path on top zooms out), hover + = split / one more part, - = remove the block (the others
    share its time), click a hit = rest. It edits the tree (`polyStepsOf` / `polyStoreSteps`). The Pattern box shows the
@@ -172,15 +180,23 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    (`polyLineUps`). Learn box (`polyLesson`: what it is, where they meet, how to count on the `polyCountingGrid` (the
    smallest grid holding every hit, up to 48) with a grid table, exercises slow to fast). Practice: Speed up
    (`polyBpmAt`: +step every N cycles up to a goal), Gaps (`polyCycleSounds`: every layer but 1 silent in some cycles).
-   **Write to Play & Write** (`writePolyrhythm` via `PhrasePanel::writePolyrhythm`, one Undo): each heard layer on its own
-   string at its note (octaves moved to fit, frets 0-15), one note per hit, as long as the hit; tuplets (never nested):
-   plain layers when the steps are off the 64th grid and the cycle splits into groups of whole beats (1-8), split layers
-   per group directly in a step of whole beats; Gaps are not written.
+   **Write to Play & Write** (`writePolyrhythmAt` via `PhrasePanel::writePolyrhythm`, one Undo; one-to-one with the tab):
+   from the cursor's bar line (bar 1 in a pickup), each cycle / bar of the list becomes a phrase bar with its time
+   signature (`meterOfBeats`: 4 = 4/4, 3.5 = 7/8, 1.25 = 5/16; not possible = bars kept, `metersImpossible`), its own
+   tempo + Speed up become tempo changes (`polyBpmAt` per cycle; not with Follow tempo; bar 1 = the Tempo setting,
+   `PolyWriteResult::firstBpm`); after the written bars the old time signature and tempo come back. Then `writePolyrhythm`:
+   each layer's notes first, then strings (highest note first: a free string, frets 0-15, then to 24, octaves moved; none
+   left: a string whose layers never start a hit at the same moment, notes there end at the next start); `skipped` = the
+   rest, named in the status line. **As heard** switch (`asHeardToggle`, remembered): Gaps (`polyCycleSounds`) and chance
+   hits (`polyRolledIn`, as with Roll once) as they sound; off = every hit. Tuplets, also inside tuplets: the cycle in
+   groups of whole beats of the time signature (gcd of steps and beats; 3 steps in 2 beats = one group), every level by
+   `rhythmLeaves` (`Midi/RhythmTree`, the same as Play & Write's step editor); a layer late by part of such a group writes
+   no marks when those groups are tuplets; loops / bars: no marks. Tested in `testPolyWriteAt`, `testNestedTuplets`.
    **Re-time selection** (`polyRetimeNotes` via `PhrasePanel::retimeSelection`, editor hook `onRetime`): selected notes keep
    pitches, move onto the hits of the layers aimed at them (`PolyLayer::target`: 0 = Chords, 1..8 = string, -1 = not
    used; "To tab" column; saved as the L line's last field), notes in order, looping, each rings to the next hit; notes no
    layer aims at stay. **+ Layer from selection** (`polyLayerFromNotes`, hook `selectedNotes`): own-length layer, hits at
-   the note starts on the coarsest grid that holds them (1680 .. 105 units), whole beats long, at most 64 steps; its menu's
+   the note starts on the coarsest grid that holds them (1 .. 16 a beat, 11 and 13 too), whole beats long, at most 64 steps; its menu's
    "One layer per string" (`perString`) makes one layer per string, same length and start, `target` = that string.
 
 - **Polyrhythm playback** runs on the audio thread with its own clock in cycles (`renderPolyrhythm`, every hit on its exact

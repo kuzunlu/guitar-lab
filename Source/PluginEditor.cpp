@@ -135,9 +135,9 @@ GuitarLabEditor::GuitarLabEditor (GuitarLabProcessor& p)
     shapesPanel.onHeightChanged   = [this] { if (currentTab() == ShapesTab) layoutPage(); };
     phrasePanel.onHeightChanged   = [this] { if (currentTab() == PlayTab) layoutPage(); };
     polyPanel.onHeightChanged     = [this] { if (currentTab() == PolyTab) layoutPage(); };
-    polyPanel.onWrite             = [this] (int cycles)
+    polyPanel.onWrite             = [this] (int cycles, bool asHeard)
     {
-        phrasePanel.writePolyrhythm (proc.polyrhythm, cycles);
+        phrasePanel.writePolyrhythm (proc.polyrhythm, cycles, asHeard);
         tabs.setCurrentTabIndex (PlayTab);
     };
     polyPanel.onRetime            = [this] (int cycles)
@@ -368,13 +368,14 @@ void GuitarLabEditor::timerCallback()
 {
     const int strings = proc.instrument.numStrings();
     std::vector<int> frets ((size_t) strings);
-    std::vector<float> bends ((size_t) strings);
+    std::vector<float> bends ((size_t) strings), slides ((size_t) strings);
     std::set<MidiNote> sounding;
 
     for (int s = 0; s < strings; ++s)
     {
         frets[(size_t) s] = proc.soundingFret[(size_t) s].load();
         bends[(size_t) s] = proc.soundingBend[(size_t) s].load();
+        slides[(size_t) s] = proc.soundingSlide[(size_t) s].load();
         if (frets[(size_t) s] >= 0)
             sounding.insert (proc.instrument.noteAt ({ s, frets[(size_t) s] }));
     }
@@ -382,7 +383,7 @@ void GuitarLabEditor::timerCallback()
         if (proc.externalNotes[(size_t) n].load())
             sounding.insert (n);
 
-    fretboard.setSounding (frets, bends);
+    fretboard.setSounding (frets, bends, slides);
     piano.setSounding (sounding);
     if (sounding != lastChordNotes)
     {
