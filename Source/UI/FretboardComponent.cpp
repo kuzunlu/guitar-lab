@@ -334,32 +334,23 @@ namespace gl
         if (! pressed || ! onDrag)
             return;
 
-        const float dx = e.position.x - pressPoint.x;
-        const float dy = e.position.y - pressPoint.y;
-
-        double bend = 0.0, slide = 0.0;
-
-        if (std::abs (dy) >= std::abs (dx))
+        // Both at once, so one drag can chain them (slide to 9, then bend): up / down = a bend (up = the pitch goes up,
+        // down = like releasing a pre-bent string), along the string = a slide, from the press point. A small wobble
+        // is no move (a bend's hand drifting sideways, a slide's up and down).
+        auto fretUnder = [this] (float x)   // fractional fret under x, so slides glide smoothly (centre of fret f = f)
         {
-            // Up = the pitch goes up (a bend), down = it goes down (like releasing a pre-bent string).
-            bend = -dy / gapY() * 2.0;
-        }
-        else
-        {
-            // Fractional fret under the mouse, so slides glide smoothly.
-            double fretUnder = pressed->fret;
-            const float x = e.position.x;
-            if (x < board.getX()) fretUnder = 0.0;
-            else
-                for (int f = 1; f <= kNumFrets; ++f)
-                    if (x < fretX (f))
-                    {
-                        const float lo = fretX (f - 1), hi = fretX (f);
-                        fretUnder = (f - 0.5) + (x - lo) / (hi - lo); // centre of fret f = f
-                        break;
-                    }
-            slide = fretUnder - pressed->fret;
-        }
+            if (x < board.getX()) return 0.0;
+            for (int f = 1; f <= kNumFrets; ++f)
+                if (x < fretX (f))
+                {
+                    const float lo = fretX (f - 1), hi = fretX (f);
+                    return (f - 0.5) + (x - lo) / (hi - lo);
+                }
+            return (double) kNumFrets;
+        };
+        auto deadZone = [] (double v, double zone) { return std::abs (v) <= zone ? 0.0 : v - std::copysign (zone, v); };
+        const double bend = deadZone (-(e.position.y - pressPoint.y) / gapY() * 2.0, 0.3);
+        const double slide = deadZone (fretUnder (e.position.x) - fretUnder (pressPoint.x), 0.25);
 
         onDrag (*pressed, bend, slide);
     }

@@ -17,7 +17,7 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    **Record guitar** writes the tracked notes into the phrase as editable tab (`PhraseRecorder`), with an optional
    1-bar count-in. **Step input:** in Write mode, fretboard clicks AND real-guitar notes (`TrackerPanel::onTrackedNote`
    -> `PhrasePanel::guitarNote`, only while this tab is open and Record guitar is off) are written at the cursor;
-   a click always moves the cursor one Step (A / D / S = toggles that set the Technique box to hammer-on / pull-off / tap, again = Normal, one at a time, `toggleKeyTechnique`; W / E = down / up stroke in the Pick box, also for notes selected by hand, again = none, `toggleKeyPick`; not held keys: a missed key-up left them stuck; Shift + click collects notes, letting go of Shift writes them in Write mode (`shiftChord`, checked in `timerTick`); Add chord writes them all at once, one Step
+   a click always moves the cursor one Step (A / D / S = toggles that set the Technique box to hammer-on / pull-off / tap, again = Normal, one at a time, `toggleKeyTechnique`; F = palm mute on / off (also for notes selected by hand); W / E = down / up stroke in the Pick box, also for notes selected by hand, again = none, `toggleKeyPick`; not held keys: a missed key-up left them stuck; Shift + click collects notes, letting go of Shift writes them in Write mode (`shiftChord`, checked in `timerTick`); Add chord writes them all at once, one Step
    long, and moves one Step; a note clicked in the tab view is replaced by the next note written (same spot and length),
    then **insert** is on (`insertMode`): each later note, chord or Enter rest first moves everything from the cursor on (all
    strings) right (`makeRoom`), until the cursor / selection is changed by hand, Undo or Write mode off; Backspace / Delete remove every note starting in the step before the cursor and move it back,
@@ -35,10 +35,22 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    right-click = remove / `BendPoint::shape` (into that point, `curveAt`: 0 smooth, 1 straight, 2 slow start, 3 fast
    start); slides: drag start / end (`slideStart`, `slideEnd`, slide in = `slideInLength`), `slideShape`. `slideSpan`
    is the one place that knows a slide's usual start and end (renderer and strip). Saved at the end of the N line.
+   **Vibrato page** (`vibratoPage`, tabs `pageTab`): `NoteEvent::vibratoCurve` (BendPoints: position, width, shape) is the
+   width over the whole note, every wave touches it (`vibratoWidthAt` / `vibratoAt` in MidiRenderer, shared by the renderer
+   and the strip; empty curve = `vibratoDepth` after `vibratoDelay`, as before); `vibratoCycles` (0 = by the speed; a new
+   curve starts at 3, `makeVibratoCurve`), `vibratoWave` (0 smooth, 1 triangle, 2 square), `vibratoShape` = where it sits.
+   Right-click = `vibratoMenu`. The Width slider scales a drawn curve (its widest point); choosing a speed sets cycles to 0.
+   The strip's yellow line is the pitch as heard (`pitchAt`: bends, slides and vibrato). Height `kCurveHeight` (230);
+   `range` leaves room past the curve (2 half steps above its top, 1 below the note or 2 below a lower pitch), fixed while
+   a point is dragged, and a dragged point stays inside the strip (the room grows after the drag).
    While playing, the strip repaints each timer tick and draws the playhead (`playBeat`: `playheadBeat` + time since the block, at most 0.2 s) and a dot on the curve.
    Write mode off: Slide edits the slide into the selected note, Bend removes its bend. A press + drag on the neck in Write mode
    (`dragWrite`, `FretboardComponent::setDragHint` shows the dot and "bend full" / "slide to 12") writes on release: every
-   turn of the drag is one move, one Step each, picked once (`Turns`, 0.6 back = a turn; `dragSlides` = the kind it made;
+   turn of the drag is one move, one Step each, picked once (`Turns`, 0.6 back = a turn; the neck reports bend AND slide from
+   the press, with small dead zones; `DragWrite::add` cuts the drag into runs of one kind, a new run when the other kind goes
+   0.5 fret / 0.7 half step from where it rested, so one drag chains slides and bends; `moves()`, written by `writeMoves`;
+   Shift + press + drag = `forChord`: the moves are kept in `chordMoves` and written with the chord, the other chord notes
+   ring until the last move ends (oblique bends); a Shift press on a collected note takes it out only without a drag;
    the drag's speed is not used: slides are medium, a bend move takes the first 35% of its Step):
    bends in whole half steps (below the pressed pitch = fretted lower and pre-bent; Re-pick = each move after the first is a
    new picked note), or slides from fret to fret (10 -> 12 -> 10 = `SlideTo` chain, one note-on). Backspace cuts notes ringing into
@@ -78,7 +90,9 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    notes after it on its string, those and everything after them, all strings, move right as far as it goes past them,
    and the phrase grows: `moveSelection`): the end goes to the next / previous grid line (`stepLength`; a tuplet note: its unit) (growing into the next note on their string pushes it and everything after it, all strings, right: `makeRoom`); only the selected
    notes (each note of a chord has its own length); the phrase grows past the end. Pressing a note in the tab
-   view and dragging moves its end as far as the mouse moves (`TabView::lengthNear`: a plain note in 64ths, coarser only under 4 px apart; a tuplet note in its own notes, their halves down to its 64th (`shortestLengthOf`), thirds and sixths; right = longer, left = shorter, up / down does nothing; a label at the end says the length, `lengthWords`; `TabView::onLengthDrag`, one undo step per drag; Shorter / Longer still go by the grid lines or tuplet halves); a plain
+   view and dragging moves its end as far as the mouse moves (`TabView::lengthNear`: a plain note's end snaps to the grid lines of the zoom (`snap`, `lineStep`; finer = zoom in, a
+   finer length stays when zoomed out); a tuplet note in its own notes, and when they are 24 px apart or more, their
+   halves down to its 64th (`shortestLengthOf`), thirds and sixths; right = longer, left = shorter, up / down does nothing; a label at the end says the length, `lengthWords`; `TabView::onLengthDrag`, one undo step per drag; Shorter / Longer still go by the grid lines or tuplet halves); a plain
    click there selects only that note. A note of a selection of 2+ notes pressed and dragged moves the whole selection
   (`TabView::onMoveDrag`: across = grid steps (by the zoom), up / down = other strings with the same frets, one undo step; on release `movedNotesWin`
   cuts or removes the notes under it, like paste); a click without a drag selects only that note. Ctrl + wheel zooms keeping the view edge on the mouse's half (`setZoom` with an anchor); right-button drag pans
@@ -92,7 +106,10 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    in their own strip (`commandArea`, drawn in `paint`; it flows the same way, `layoutCommands`, the status text takes
    the rest of its row), then only writing settings: `layoutSettings` flows groups that
    stay together (a label and its box) left to right and starts a new row when a group does not fit; nothing is
-   squeezed and `heightFor (width)` counts the rows. Add new settings as a group there. The **Tonnetz** (switch, `PhrasePanel::updateTonnetz`) shows
+   squeezed and `heightFor (width)` counts the rows. Add new settings as a group there. **Every check box sits
+   together** (owner's wish) in the first two groups of `layoutSettings`: writing (Write mode, Vibrato, Let ring, Palm
+   mute, Re-pick), then playing and view (From cursor, Count-in, Loop section, Metronome, Backing, Curve, Tonnetz); the
+   vibrato controls get `vibratoLabel` instead. Put a new check box there too. The **Tonnetz** (switch, `PhrasePanel::updateTonnetz`) shows
    the chords before the cursor, like Recommend; `heightFor` makes the page taller for it. A double-click on a chord card
    sends no second click (`ChordStrip::mouseDown`), so it never moves to the next shape.
 3. **Chord Shapes** – type or pick any chord symbol (`Cmaj7`, `F#m7b5`, `G7#9`, `D/F#`, `E7alt`) and see every

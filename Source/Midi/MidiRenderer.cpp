@@ -74,28 +74,48 @@ namespace gl
         // Pitch offset (semitones) at "pos" (0..1) of the note. secondsPerBeat = the tempo (vibrato speed in Hz).
         double pitchOffset (const NoteEvent& n, double pos, double secondsPerBeat, double lengthBeats)
         {
-            double st = bendSlideAt (n, pos, lengthBeats);
-
-            if (n.vibrato && pos > n.vibratoDelay)
-            {
-                const double span = std::max (0.001, 1.0 - n.vibratoDelay);
-                const double vibPos = (pos - n.vibratoDelay) / span;
-                const double fadeIn = std::min (1.0, vibPos * 4.0);
-                // Whole waves from where the vibrato starts to the end of the note, so it always ends on the note's own
-                // pitch: the speed moves a little to fit (at most half a wave over the note).
-                const double vibBeats = span * n.length;
-                const double waves = n.vibratoPerBeat > 0.0 ? n.vibratoPerBeat * vibBeats : n.vibratoRateHz * vibBeats * secondsPerBeat;
-                const double whole = std::max (1.0, std::round (waves));
-                const double phase = 2.0 * kPi * whole * vibPos;
-                // Up: from the note to "width" above it and back (a guitar without a bar); down: below; around: both.
-                // Around crosses the note at full speed, so it gets smaller over its last half wave and settles there.
-                const double wave = n.vibratoShape == 1 ? 0.5 * std::sin (phase) * std::min (1.0, (1.0 - vibPos) * whole * 2.0)
-                                                        : 0.5 * (1.0 - std::cos (phase));
-                st += (n.vibratoShape == 2 ? -1.0 : 1.0) * n.vibratoDepth * fadeIn * wave;
-            }
-
-            return st;
+            return bendSlideAt (n, pos, lengthBeats) + vibratoAt (n, pos, secondsPerBeat);
         }
+    }
+
+    double vibratoWidthAt (const NoteEvent& n, double pos)
+    {
+        if (! n.vibrato) return 0.0;
+        if (! n.vibratoCurve.empty()) return std::max (0.0, bendAt (n.vibratoCurve, pos));
+        if (pos <= n.vibratoDelay) return 0.0;
+        const double vibPos = (pos - n.vibratoDelay) / std::max (0.001, 1.0 - n.vibratoDelay);
+        return n.vibratoDepth * std::min (1.0, vibPos * 4.0);   // fades in over its first quarter
+    }
+
+    double vibratoAt (const NoteEvent& n, double pos, double secondsPerBeat)
+    {
+        // A drawn curve covers the whole note (its width says where it shakes); else the waves start after the delay.
+        const double from = n.vibratoCurve.empty() ? n.vibratoDelay : 0.0;
+        if (! n.vibrato || pos <= from) return 0.0;
+        const double span = std::max (0.001, 1.0 - from);
+        const double vibPos = std::min (1.0, (pos - from) / span);
+        // Whole waves to the end of the note, so it always ends on the note's own pitch: a count of waves, or by the
+        // speed (which then moves a little to fit, at most half a wave over the note).
+        const double vibBeats = span * n.length;
+        const double waves = n.vibratoCycles > 0 ? (double) n.vibratoCycles
+                           : n.vibratoPerBeat > 0.0 ? n.vibratoPerBeat * vibBeats : n.vibratoRateHz * vibBeats * secondsPerBeat;
+        const double whole = std::max (1.0, std::round (waves));
+        const double u = whole * vibPos - std::floor (whole * vibPos);   // where in its wave, 0..1
+        // Up / Down: from the note (0) to the width (1) and back; Around: from +1/2 to -1/2 of it and back.
+        const bool around = n.vibratoShape == 1;
+        double w = 0.0;
+        if (n.vibratoWave == 1)        // triangle: straight up and down
+            w = around ? (u < 0.25 ? 2.0 * u : u < 0.75 ? 1.0 - 2.0 * u : 2.0 * u - 2.0) : 1.0 - std::abs (2.0 * u - 1.0);
+        else if (n.vibratoWave == 2)   // square: quick jumps between the two pitches, held in between
+            w = around ? 0.5 * std::clamp (8.0 * std::sin (2.0 * kPi * u), -1.0, 1.0)
+                       : std::clamp (0.5 - 3.0 * std::cos (2.0 * kPi * u), 0.0, 1.0);
+        else                           // smooth (sine)
+            w = around ? 0.5 * std::sin (2.0 * kPi * u) : 0.5 * (1.0 - std::cos (2.0 * kPi * u));
+        double width = vibratoWidthAt (n, pos);
+        // Around with the Width setting crosses the note at full speed, so it gets smaller over its last half wave and
+        // settles there (a drawn curve decides that itself).
+        if (around && n.vibratoCurve.empty()) width *= std::min (1.0, (1.0 - vibPos) * whole * 2.0);
+        return (n.vibratoShape == 2 ? -1.0 : 1.0) * width * w;
     }
 
     std::pair<double, double> slideSpan (const NoteEvent& n, double lengthBeats)

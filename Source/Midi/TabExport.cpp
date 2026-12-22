@@ -89,7 +89,22 @@ namespace gl
         return s;
     }
 
+    namespace
+    {
+        // Sections of notes with a mark (palm mute, let ring, tremolo picking): see markSections.
+        template <typename Marked>
+        std::vector<MarkSection> sectionsWhere (const Phrase& p, Marked marked);
+    }
+
     std::vector<MarkSection> markSections (const Phrase& p, bool palmMute)
+    {
+        return sectionsWhere (p, [palmMute] (const NoteEvent& n) { return palmMute ? n.palmMute : n.letRing; });
+    }
+
+    namespace
+    {
+    template <typename Marked>
+    std::vector<MarkSection> sectionsWhere (const Phrase& p, Marked marked)
     {
         std::vector<const NoteEvent*> notes;
         for (const auto& n : p.notes) notes.push_back (&n);
@@ -100,7 +115,7 @@ namespace gl
         double lastStart = 0.0;
         for (const auto* n : notes)
         {
-            if (! (palmMute ? n->palmMute : n->letRing))
+            if (! marked (*n))
             {
                 if (open && n->start > lastStart + 1e-6) open = false;   // an unmarked note in between
                 continue;
@@ -113,12 +128,15 @@ namespace gl
         }
         return out;
     }
+    }
 
     namespace
     {
-        const char* kLegend = "h = hammer-on, p = pull-off, t = tap, PM --- = palm mute, let ring --- = let ring, x = dead note, "
+        const char* kLegend = "h = hammer-on, p = pull-off, t = tap, PM --- = palm mute, let ring --- = let ring, "
+                              "TP --- = tremolo picking, x = dead note, "
                               "<12> = natural harmonic, PH = pinch harmonic, b2 = bend 2 half steps, pb = pre-bend, r = release, "
-                              "/ \\ = slides, ~ = vibrato";
+                              "/ \\ = slides, ~ = vibrato, |-3-| = tuplet (3 notes in the time of 2 ...), "
+                              "D / U = down / up pick stroke (a chord: strummed that way)";
 
         // A bar's number, with its time signature where one starts ("5 (7/8)"; bar 1 only when it is not 4/4).
         std::string barLabel (const Phrase& p, int b)
@@ -194,8 +212,28 @@ namespace gl
             int perBeat = 4, gridPerBar = 16, bars = 1, strings = 6;   // gridPerBar: of the longest bar
             std::vector<std::vector<double>> times;   // [bar][column] beats from the bar start
             std::vector<std::vector<std::vector<std::string>>> cells;
+            std::vector<std::vector<int>> picks;      // [bar][column] pick stroke there: 0 none, 1 down, 2 up
             int columns (int bar) const { return (int) times[(size_t) bar].size(); }
         };
+
+        // Every written tuplet group once, each level of tuplets inside tuplets: a bracket with its number over the tab.
+        struct TupletMark { int n = 0, level = 0; double from = 0.0, end = 0.0; };
+        std::vector<TupletMark> tupletMarks (const Phrase& p)
+        {
+            std::vector<TupletMark> out;
+            for (const auto& n : p.notes)
+            {
+                const auto chain = tupletChain (n);
+                for (size_t level = 0; level < chain.size(); ++level)
+                {
+                    const TupletMark t { chain[level].n, (int) level, chain[level].from, chain[level].from + chain[level].span };
+                    if (std::none_of (out.begin(), out.end(), [&t] (const TupletMark& o)
+                            { return o.level == t.level && o.n == t.n && std::abs (o.from - t.from) < 1e-6 && std::abs (o.end - t.end) < 1e-6; }))
+                        out.push_back (t);
+                }
+            }
+            return out;
+        }
 
         Grid buildGrid (const Phrase& p, const Instrument& inst)
         {
@@ -232,8 +270,12 @@ namespace gl
             }
 
             g.cells.resize ((size_t) g.bars);
+            g.picks.resize ((size_t) g.bars);
             for (int b = 0; b < g.bars; ++b)
+            {
                 g.cells[(size_t) b].assign ((size_t) g.columns (b), std::vector<std::string> ((size_t) g.strings));
+                g.picks[(size_t) b].assign ((size_t) g.columns (b), 0);
+            }
             for (const auto& n : p.notes)
             {
                 if (n.string < 0 || n.string >= g.strings) continue;
@@ -244,6 +286,7 @@ namespace gl
                 if (it == t.end() || std::abs (*it - rel) > 1e-6) continue;
                 auto& cell = g.cells[(size_t) bar][(size_t) (it - t.begin())][(size_t) n.string];
                 if (cell.empty()) cell = noteTabText (n, slideTargetFollows (p, n));
+                if (auto& pick = g.picks[(size_t) bar][(size_t) (it - t.begin())]; pick == 0) pick = n.pick;
             }
             return g;
         }
@@ -264,6 +307,10 @@ namespace gl
         const auto g = buildGrid (phrase, inst);
         const auto names = stringNames (inst, info.flats);
         const auto pmSections = markSections (phrase, true), ringSections = markSections (phrase, false);
+        const auto tremoloSections = sectionsWhere (phrase, [] (const NoteEvent& n) { return n.tremolo > 0; });
+        const auto tuplets = tupletMarks (phrase);
+        int tupletLevels = 0;
+        for (const auto& t : tuplets) tupletLevels = std::max (tupletLevels, t.level + 1);
         size_t nameW = 1;
         for (auto& n : names) nameW = std::max (nameW, n.size());
 
@@ -326,11 +373,12 @@ namespace gl
                 out << chordLine << "\n";
             }
 
-            // Let ring and palm mute: "let ring-----" / "PM------" over their sections, like a tab book.
-            for (const bool palm : { false, true })
+            // Let ring, palm mute and tremolo picking: "let ring-----" / "PM------" / "TP------" over their sections, like a
+            // tab book.
+            for (const int kind : { 0, 1, 2 })
             {
-                const auto secs = palm ? pmSections : ringSections;
-                const std::string label = palm ? "PM" : "let ring";
+                const auto& secs = kind == 0 ? ringSections : kind == 1 ? pmSections : tremoloSections;
+                const std::string label = kind == 0 ? "let ring" : kind == 1 ? "PM" : "TP";
                 std::string markLine (nameW + 1, ' ');
                 std::vector<size_t> labels;
                 int shown = -1;
@@ -354,6 +402,66 @@ namespace gl
                 }
                 markLine.erase (markLine.find_last_not_of (' ') + 1);
                 out << markLine << "\n";
+            }
+
+            // Where each column starts on these lines (after the string names), so marks can sit over their notes.
+            std::vector<std::vector<size_t>> colPos;
+            size_t lineEnd = nameW + 1;
+            for (int b = first; b < last; ++b)
+            {
+                colPos.emplace_back();
+                for (auto w : widths[(size_t) (b - first)]) { colPos.back().push_back (lineEnd); lineEnd += w; }
+                lineEnd += 1;   // the bar line
+            }
+
+            // Tuplets: "|--3--|" over their notes, one line per level (the outer group on top, groups inside below it).
+            for (int level = 0; level < tupletLevels; ++level)
+            {
+                std::string tupletLine (lineEnd + 8, ' ');
+                bool any = false;
+                for (const auto& t : tuplets)
+                {
+                    if (t.level != level) continue;
+                    size_t a = std::string::npos, z = 0;
+                    for (int b = first; b < last; ++b)
+                        for (int k = 0; k < g.columns (b); ++k)
+                            if (const double beat = phrase.barStart (b) + g.times[(size_t) b][(size_t) k];
+                                beat >= t.from - 1e-6 && beat < t.end - 1e-6)
+                            {
+                                a = std::min (a, colPos[(size_t) (b - first)][(size_t) k]);
+                                z = std::max (z, colPos[(size_t) (b - first)][(size_t) k] + widths[(size_t) (b - first)][(size_t) k] - 1);
+                            }
+                    if (a == std::string::npos) continue;
+                    any = true;
+                    const std::string num = std::to_string (t.n);
+                    z = std::max (z, a + num.size() + 1);
+                    if (z >= tupletLine.size()) tupletLine.resize (z + 1, ' ');
+                    for (size_t i = a; i <= z; ++i) tupletLine[i] = '-';
+                    tupletLine[a] = '|';
+                    tupletLine[z] = '|';
+                    tupletLine.replace (a + (z - a + 1 - num.size()) / 2, num.size(), num);
+                }
+                if (! any) continue;
+                tupletLine.erase (tupletLine.find_last_not_of (' ') + 1);
+                out << tupletLine << "\n";
+            }
+
+            // Pick strokes: D (down) or U (up) over their notes.
+            {
+                std::string pickLine (lineEnd, ' ');
+                bool any = false;
+                for (int b = first; b < last; ++b)
+                    for (int k = 0; k < g.columns (b); ++k)
+                        if (const int pick = g.picks[(size_t) b][(size_t) k]; pick != 0)
+                        {
+                            pickLine[colPos[(size_t) (b - first)][(size_t) k]] = pick == 1 ? 'D' : 'U';
+                            any = true;
+                        }
+                if (any)
+                {
+                    pickLine.erase (pickLine.find_last_not_of (' ') + 1);
+                    out << pickLine << "\n";
+                }
             }
 
             for (int s = 0; s < g.strings; ++s)
@@ -398,8 +506,12 @@ namespace gl
         const double minSlot = g.gridPerBar > 32 ? 1.8 : g.gridPerBar > 16 ? 3.6 : 5.5;   // an empty step (64ths: narrow)
 
         auto cellText = [&] (int b, int k, int s) { return g.cells[(size_t) b][(size_t) k][(size_t) s]; };
-        // Palm mute and let ring are written above the staff ("P.M. - - -", "let ring - - -"), not in the notes.
+        // Palm mute and let ring are written above the staff ("P.M. - - -", "let ring - - -"), not in the notes; so are
+        // tremolo picking ("T.P. - - -"), tuplet brackets with their numbers and pick strokes (rows of their own).
         const auto pmSections = markSections (phrase, true), ringSections = markSections (phrase, false);
+        const auto tremoloSections = sectionsWhere (phrase, [] (const NoteEvent& n) { return n.tremolo > 0; });
+        const auto tuplets = tupletMarks (phrase);
+        constexpr double rowGap = 9.0;   // one extra row above the staff
 
         // Every step of a bar is as wide as its widest note (busy bars get more room), like a printed tab book.
         std::vector<std::vector<double>> colW ((size_t) g.bars);
@@ -449,8 +561,22 @@ namespace gl
             const bool finalLine = last == g.bars;
             const double scale = std::max (finalLine ? std::min (1.6, avail / natural) : avail / natural, 0.2);
 
-            if (y - systemH < bottom) startPage();
-            const double top = y - 36.0;                     // highest string's line
+            // The rows these bars need above the staff: pick strokes (nearest), tuplet levels (inner below outer), tremolo.
+            const double from = phrase.barStart (first), to = phrase.barStart (last);
+            int levels = 0;
+            for (const auto& t : tuplets)
+                if (t.from < to - 1e-6 && t.end > from + 1e-6) levels = std::max (levels, t.level + 1);
+            bool picks = false;
+            for (int b = first; b < last; ++b)
+                for (int pick : g.picks[(size_t) b]) picks = picks || pick != 0;
+            const bool tremolo = std::any_of (tremoloSections.begin(), tremoloSections.end(),
+                                              [&] (const MarkSection& m) { return m.start < to - 1e-6 && m.end > from + 1e-6; });
+            const int pickRows = picks ? 1 : 0, rows = pickRows + levels + (tremolo ? 1 : 0);
+            const double extra = rows * rowGap;
+            auto rowY = [&] (int r, double staffTop) { return staffTop + 13.0 + r * rowGap; };
+
+            if (y - systemH - extra < bottom) startPage();
+            const double top = y - 36.0 - extra;             // highest string's line
             const double bottomLine = top - (g.strings - 1) * lineGap;
             const double end = tabX + natural * scale;
 
@@ -463,7 +589,9 @@ namespace gl
             pdf.line (tabX, top, tabX, bottomLine, 0.8);
 
             struct Mark { int section; double x0, x1; };
-            std::vector<Mark> palmMutes, rings;
+            std::vector<Mark> palmMutes, rings, tremolos;
+            std::vector<std::vector<double>> xs;   // [bar - first][column]: where each column is drawn
+            std::vector<double> barRight;
             auto extend = [] (std::vector<Mark>& marks, int section, double x0, double x1)
             {
                 if (section < 0) return;
@@ -479,12 +607,15 @@ namespace gl
                 pdf.text (bx + 2.0, top + 4.0, 6.5, false, barLabel (phrase, b));
 
                 double x = bx + 3.0 * scale;
+                xs.emplace_back();
+                barRight.push_back (bx + bw);
                 for (int k = 0; k < g.columns (b); ++k)
                 {
+                    xs.back().push_back (x);
                     const double beat = phrase.barStart (b) + g.times[(size_t) b][(size_t) k];
                     for (const auto& c : chords)
                         if (std::abs (c.start - beat) < 1e-6)
-                            pdf.text (x, top + 22.0, 9.0, true, c.name);   // chord name, above the bar numbers
+                            pdf.text (x, top + 22.0 + extra, 9.0, true, c.name);   // chord name, above everything else
 
                     double widest = 0.0;
                     for (int s = 0; s < g.strings; ++s)
@@ -500,13 +631,69 @@ namespace gl
                     const double cw = colW[(size_t) b][(size_t) k] * scale;
                     extend (palmMutes, sectionAt (pmSections, beat), x, x + std::max (widest, cw * 0.8));
                     extend (rings, sectionAt (ringSections, beat), x, x + std::max (widest, cw * 0.8));
+                    extend (tremolos, sectionAt (tremoloSections, beat), x, x + std::max (widest, cw * 0.8));
                     x += cw;
                 }
                 bx += bw;
             }
 
+            // Pick strokes over their notes: an open box (down) or a V (up), as in the sheet music.
+            if (picks)
+                for (int b = first; b < last; ++b)
+                    for (int k = 0; k < g.columns (b); ++k)
+                        if (const int pick = g.picks[(size_t) b][(size_t) k]; pick != 0)
+                        {
+                            const double px = xs[(size_t) (b - first)][(size_t) k] + 0.5, py = rowY (0, top), s = 4.5;
+                            if (pick == 1)
+                            {
+                                pdf.line (px, py, px, py + s, 0.7);
+                                pdf.line (px, py + s, px + s, py + s, 1.2);
+                                pdf.line (px + s, py + s, px + s, py, 0.7);
+                            }
+                            else
+                            {
+                                pdf.line (px, py + s, px + s / 2, py, 0.7);
+                                pdf.line (px + s / 2, py, px + s, py + s, 0.7);
+                            }
+                        }
+
+            // Tuplets: a bracket with its number over its notes, one row per level (groups inside under the outer one).
+            for (const auto& t : tuplets)
+            {
+                if (t.level >= levels) continue;
+                double x0 = -1.0, x1 = -1.0, lastRight = -1.0;
+                for (int b = first; b < last; ++b)
+                    for (int k = 0; k < g.columns (b); ++k)
+                    {
+                        const double beat = phrase.barStart (b) + g.times[(size_t) b][(size_t) k], cx = xs[(size_t) (b - first)][(size_t) k];
+                        if (beat >= t.from - 1e-6 && beat < t.end - 1e-6) { if (x0 < 0.0) x0 = cx; lastRight = barRight[(size_t) (b - first)]; }
+                        else if (beat >= t.end - 1e-6 && x1 < 0.0 && x0 >= 0.0) x1 = cx;
+                    }
+                if (x0 < 0.0) continue;
+                x0 -= 1.0;
+                x1 = (x1 >= 0.0 ? std::min (x1, lastRight) : lastRight) - 3.0;
+                x1 = std::max (x1, x0 + 8.0);
+                const double ry = rowY (pickRows + (levels - 1 - t.level), top) + 4.0;
+                pdf.line (x0, ry, x1, ry, 0.6);
+                pdf.line (x0, ry, x0, ry - 3.0, 0.6);
+                pdf.line (x1, ry, x1, ry - 3.0, 0.6);
+                const auto num = std::to_string (t.n);
+                const double w = PdfWriter::textWidth (num, 7.0), mid = (x0 + x1) / 2.0;
+                pdf.whiteBox (mid - w / 2.0 - 1.5, ry - 3.0, w + 3.0, 7.0);
+                pdf.text (mid - w / 2.0, ry - 2.5, 7.0, true, num);
+            }
+
+            // "T.P. - - -" over tremolo picking.
+            for (const auto& m : tremolos)
+            {
+                const double ty = rowY (pickRows + levels, top);
+                pdf.text (m.x0, ty, 6.5, true, "T.P.");
+                for (double dx = m.x0 + PdfWriter::textWidth ("T.P.", 6.5) + 3.0; dx + 2.0 <= m.x1; dx += 5.0)
+                    pdf.line (dx, ty + 2.0, dx + 2.5, ty + 2.0, 0.6);
+            }
+
             // "P.M. - - -" / "let ring - - -" above the staff over each section (markSections).
-            const double my = top + 12.0;
+            const double my = top + 12.0 + extra;
             for (const auto& m : palmMutes)
             {
                 pdf.text (m.x0, my, 6.5, true, "P.M.");
@@ -520,7 +707,7 @@ namespace gl
                     pdf.line (dx, my + 2.0, dx + 2.5, my + 2.0, 0.6);
             }
 
-            y -= systemH;
+            y -= systemH + extra;
             first = last;
         }
 

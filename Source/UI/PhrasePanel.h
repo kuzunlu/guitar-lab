@@ -123,6 +123,8 @@ namespace gl
 
     // Under the tab view: the selected note's pitch over its length. Bend points to drag (double-click adds one, right-click:
     // remove it or the shape of the move into it); a slide's start and end to drag, and its shape (right-click).
+    // Its Vibrato page: the vibrato's width as a curve with points the same way (every wave touches it), and in the
+    // right-click menu the count of waves, the wave (smooth, triangle, square) and where it sits (up, around, down).
     class CurveStrip : public juce::Component, public juce::TooltipClient
     {
     public:
@@ -151,6 +153,17 @@ namespace gl
         int hitAt (juce::Point<float> p) const;
         void edited (bool final);   // the note changed: heard / redrawn; final = one Undo step done, the panel updated
         void shapeMenu (int point);  // right-click
+        void vibratoMenu (int point);   // right-click on the Vibrato page
+
+        // The Vibrato page: points are the vibrato curve's (vibratoCurve), not the bend's.
+        bool vibratoPage = false;
+        juce::Rectangle<float> pageTab (bool vibrato) const;   // the two page tabs at the top right
+        double secondsPerBeat (const NoteEvent& n) const;      // the tempo at the note
+        double pitchAt (const NoteEvent& n, double pos) const; // as heard: bends, slides and vibrato
+        // Where the width curve is drawn at pos (lower: the bottom line of an Around vibrato), and the width a y means.
+        float widthY (const NoteEvent& n, double pos, double width, bool lower, const Range& r) const;
+        double widthAt (const NoteEvent& n, double pos, float y, const Range& r, bool fine) const;
+        static void makeVibratoCurve (NoteEvent& n);           // vibrato on, its curve from the Width setting, 3 waves
 
         int dragging = -1;          // as hitAt
         bool undoPushed = false;
@@ -316,7 +329,7 @@ namespace gl
         void placeTab();
         CurveStrip curve { *this };
         juce::ToggleButton curveToggle { "Curve" };   // the curve strip under the tab view
-        static constexpr int kCurveHeight = 132;
+        static constexpr int kCurveHeight = 230;
 
         juce::ToggleButton writeToggle { "Write mode" };
         juce::ComboBox directionBox;                     // Guitar: melody (one after another) / chord (stacked)
@@ -335,9 +348,27 @@ namespace gl
             void add (double v) { samples.push_back (v); }
             std::vector<int> path() const; // 0, then every turn and the end, rounded, without repeats
         };
-        struct DragWrite { int string = -1, fret = 0; double start = 0.0; Turns bend, slide; bool sliding = false; };
+        // One move of a drag: a slide (to = frets from the pressed fret) or a bend (to = half steps on the fret it is on).
+        struct NeckMove { bool slide = false; int to = 0, from = 0; };
+        // A drag is a chain of runs, each bends or slides (slide to 9, bend full, release, slide back to 7). A run ends
+        // when the other kind of move goes far enough from where it rested.
+        struct DragWrite
+        {
+            int string = -1, fret = 0;
+            double start = 0.0;       // the written note's start (a chord note: not written yet)
+            bool forChord = false;    // Shift held: a note of the chord being collected, its moves kept for it
+            struct Run { bool slide = false; int base = 0; double otherRest = 0.0; Turns turns; };
+            std::vector<Run> runs;
+            void add (double bend, double slide);
+            std::vector<NeckMove> moves() const;
+        };
         DragWrite dragWrite;
-        static bool dragSlides (const DragWrite& d);   // the drag's moves are slides (else bends)
+        // Writes a drag's moves from the note at (string, fret, start): bends shape that note (one Step each), slides
+        // write the next notes on its string. pressed = the first moves may bend below it (a pre-bend).
+        void writeMoves (int string, int fret, double start, const std::vector<NeckMove>& moves, bool pressed);
+        std::vector<std::pair<FretPos, std::vector<NeckMove>>> chordMoves;   // Shift + drag: a collected chord note's moves
+        bool shiftPressWasIn = false;   // that Shift press was on a note already collected (no drag = take it out)
+        juce::String movesText (const std::vector<NeckMove>& moves, int fret) const;   // "slide to 9, bend full"
         void addBendMove (NoteEvent& note, double target, double extra, int level);   // see applyArmedBend
         void quarterBend (int direction);  // Bend 1/4 button: the note before bends a quarter step further up / down
         struct MoveDrag { double beats = 0.0; int strings = 0; bool changed = false; };   // a selection dragged in the tab view
@@ -356,7 +387,7 @@ namespace gl
         juce::ToggleButton palmMuteToggle { "Palm mute" };
         juce::ComboBox vibShapeBox, vibSyncBox, tremoloBox;   // vibrato up / around / down; Hz or in time; tremolo picking speed
         juce::Label stepLabel, barsLabel, techniqueLabel, velLabel, tremoloLabel, strumLabel, statusLabel,
-                    pickLabel, timeLabel, keyLabel;
+                    pickLabel, timeLabel, keyLabel, vibratoLabel;   // vibratoLabel: names the vibrato controls (its switch is with the others)
 
         juce::TextButton playButton { "Play" }, clearButton { "Clear" }, undoButton { "Undo" },
                          chordButton { "Add chord" }, deleteButton { "Delete note" },

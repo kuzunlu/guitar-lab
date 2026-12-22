@@ -346,6 +346,9 @@ namespace gl
             out << ' ' << n.innerTuplets.size();   // tuplets inside its tuplet (added later)
             for (const auto& t : n.innerTuplets)
                 out << ' ' << t.n << ' ' << t.span << ' ' << t.from;
+            out << ' ' << n.vibratoWave << ' ' << n.vibratoCycles << ' ' << n.vibratoCurve.size();   // vibrato curve (added later)
+            for (const auto& b : n.vibratoCurve)
+                out << ' ' << b.position << ' ' << b.semitones << ' ' << b.shape;
             out << '\n';
         }
         return out.str();
@@ -489,12 +492,24 @@ namespace gl
                 if (int shape = 1; ls >> shape) n.slideShape = std::clamp (shape, 0, 3);
                 for (auto& b : n.bend)
                     if (int shape = 0; ls >> shape) b.shape = std::clamp (shape, 0, 3);
-                if (size_t inner = 0; ls >> inner && n.tuplet >= 2)
-                    for (size_t k = 0; k < inner && k < 8; ++k)
-                        if (TupletGroup t; ls >> t.n >> t.span >> t.from && t.n >= 2 && t.n <= 31 && t.span > 0.0)
-                            n.innerTuplets.push_back (t);
+                if (size_t inner = 0; ls >> inner)
+                    for (size_t k = 0; k < inner && k < 8; ++k)   // read all of them, so the fields after them line up
+                        if (TupletGroup t; ls >> t.n >> t.span >> t.from)
+                        {
+                            if (n.tuplet >= 2 && t.n >= 2 && t.n <= 31 && t.span > 0.0) n.innerTuplets.push_back (t);
+                        }
                         else
                             break;
+                if (int wave = 0, cycles = 0; ls >> wave >> cycles)
+                {
+                    n.vibratoWave = std::clamp (wave, 0, 2);
+                    n.vibratoCycles = std::clamp (cycles, 0, 64);
+                    if (size_t points = 0; ls >> points)
+                        for (size_t k = 0; k < points && k < 64; ++k)
+                            if (BendPoint b; ls >> b.position >> b.semitones >> b.shape)
+                                n.vibratoCurve.push_back ({ std::clamp (b.position, 0.0, 1.0), std::clamp (b.semitones, 0.0, 12.0),
+                                                            std::clamp (b.shape, 0, 3) });
+                }
                 p.notes.push_back (n);
             }
         }

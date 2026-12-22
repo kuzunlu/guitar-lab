@@ -95,6 +95,11 @@ namespace gl
         double vibratoDelay = 0.3;     // 0..1 of note length before vibrato starts
         int    vibratoShape = 0;       // 0 = up (above the note, a guitar without a bar), 1 = around it, 2 = down (below)
         double vibratoPerBeat = 0.0;   // waves per beat, in time with the tempo (2 = one a 8th); 0 = vibratoRateHz
+        int    vibratoWave = 0;        // 0 = smooth (sine), 1 = triangle, 2 = square (quick jumps, like a trill)
+        int    vibratoCycles = 0;      // whole waves over the note; 0 = by the speed (Hz or in time)
+        // The width over the note, drawn in the curve strip (position 0..1, semitones = the width there, shape = the move
+        // into it): every wave touches it. Empty = vibratoDepth after a short delay (vibratoDelay), as before.
+        std::vector<BendPoint> vibratoCurve;
 
         int    tremolo = 0;            // tremolo picking: picks per beat (4 = 16ths, 6 = 16th triplets, 8 = 32nds); 0 = off
 

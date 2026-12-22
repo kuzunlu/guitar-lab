@@ -27,7 +27,7 @@ endobj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R /F5 7 0 R /F6 8 0 R >> >> /Contents 10 0 R >>
 endobj
 10 0 obj
-<< /Length 4792 >>
+<< /Length 4968 >>
 stream
 BT /F2 18.00 Tf 50.00 786.00 Td (Lick in A minor) Tj ET
 BT /F1 9.50 Tf 50.00 768.00 Td (Tempo: 120 BPM     Tuning \(low to high\): E2 A2 D3 G3 B3 E4     Made with Guitar Lab) Tj ET
@@ -131,8 +131,9 @@ BT /F1 6.50 Tf 151.76 630.00 Td (let ring) Tj ET
 0.00 G 0.60 w 193.88 632.00 m 196.38 632.00 l S
 0.00 G 0.60 w 198.88 632.00 m 201.38 632.00 l S
 0.00 G 0.60 w 203.88 632.00 m 206.38 632.00 l S
-BT /F1 6.50 Tf 50.00 550.00 Td (h = hammer-on, p = pull-off, t = tap, PM --- = palm mute, let ring --- = let ring, x = dead note, <12> = natural harmonic, PH = pinch) Tj ET
-BT /F1 6.50 Tf 50.00 541.00 Td (harmonic, b2 = bend 2 half steps, pb = pre-bend, r = release, / \\ = slides, ~ = vibrato) Tj ET
+BT /F1 6.50 Tf 50.00 550.00 Td (h = hammer-on, p = pull-off, t = tap, PM --- = palm mute, let ring --- = let ring, TP --- = tremolo picking, x = dead note, <12> = natural) Tj ET
+BT /F1 6.50 Tf 50.00 541.00 Td (harmonic, PH = pinch harmonic, b2 = bend 2 half steps, pb = pre-bend, r = release, / \\ = slides, ~ = vibrato, |-3-| = tuplet \(3 notes in) Tj ET
+BT /F1 6.50 Tf 50.00 532.00 Td (the time of 2 ...\), D / U = down / up pick stroke \(a chord: strummed that way\)) Tj ET
 endstream
 endobj
 xref
@@ -151,5 +152,5 @@ xref
 trailer
 << /Size 11 /Root 1 0 R >>
 startxref
-5738
+5914
 %%EOF

@@ -203,18 +203,20 @@ namespace gl
 
     double TabView::lengthNear (double want) const
     {
-        // A plain note: whole 64ths (1/16 beat), coarser only when zoomed so far out that they are under 4 px apart.
+        // A plain note: its end goes to the nearest grid line you see (or a written tuplet's place), never before the
+        // first line after its start. Finer lines (down to 64ths): zoom in. Zoomed out again, a length stays as it is.
         if (! lengthTuplet)
         {
-            double unit = 0.0625;
-            while (unit * pxPerBeat < 4.0f && unit < 1.0) unit *= 2.0;
-            return std::max (0.0625, std::round (want / unit) * unit);
+            double end = snap (std::max (0.0, lengthStart + want));
+            if (end <= lengthStart + 1.0e-9) end = lineNext (lengthStart, 1);
+            return std::max (0.0625, end - lengthStart);
         }
-        // A tuplet note: its own notes, their halves down to its 64th, their thirds and sixths (2/3 of a triplet 8th).
-        // The sheet music writes a length between its places rounded (Notation).
-        double best = lengthShortest, gap = 1.0e9;
-        for (double unit : { lengthShortest, lengthStep / 3.0, lengthStep / 6.0 })
+        // A tuplet note: its own notes; zoomed in far enough to see them, their halves (down to its 64th), thirds and
+        // sixths (2/3 of a triplet 8th). The sheet music writes a length between its places rounded (Notation).
+        double best = lengthStep, gap = 1.0e9;
+        for (double unit : { lengthStep, lengthStep / 2.0, lengthStep / 3.0, lengthStep / 4.0, lengthStep / 6.0, lengthStep / 8.0 })
         {
+            if (unit < lengthShortest - 1.0e-12 || (unit < lengthStep && unit * pxPerBeat < 24.0f)) continue;   // finer: zoom in
             const double len = std::max (1.0, std::round (want / unit)) * unit;
             if (std::abs (len - want) < gap - 1.0e-12) { gap = std::abs (len - want); best = len; }
         }
@@ -1046,9 +1048,11 @@ namespace gl
             "A click always writes one note and moves the cursor on one Step.\n"
             "Press and DRAG on the neck: up = a bend (the neck shows how much: 1/2, full, 1 1/2...; drag back toward the start "
             "for a release); down = the pitch goes down (written as a pre-bend released: fretted lower, starting at the "
-            "pitch you clicked); sideways to another fret = a slide to that fret. It is written when you let go.\n"
+            "pitch you clicked); sideways to another fret = a slide to that fret. One drag can chain them: slide to 9, push "
+            "up for a bend, let it down, slide back... It is written when you let go.\n"
             "Shift + click collects notes (blue rings); when you let go of Shift they are written all at once as a chord and "
-            "the cursor moves on one Step (like Add chord).\n"
+            "the cursor moves on one Step (like Add chord). Shift + press a note and DRAG: that note bends or slides inside "
+            "the chord while the others ring on (an oblique bend: hold the B string, bend the G string a whole step).\n"
             "Guitar: melody / chord (next to Add chord) chooses whether the cursor moves on after each note from the real guitar.\n"
             "Backspace or Delete: with notes you selected in the tab view (click, box drag, Ctrl + A), deletes them. Otherwise "
             "removes the notes in the step before the cursor (all strings), shortens notes that ring "
@@ -1333,8 +1337,13 @@ namespace gl
 
         // --- Vibrato ---
         vibratoToggle.setTooltip ("Vibrato\nShakes the pitch up and down while the note rings. It starts after a short delay, "
-                                  "like a real player. Sent as pitch bend on the string's channel.");
+                                  "like a real player. Sent as pitch bend on the string's channel.\n"
+                                  "For more: the Curve strip's Vibrato page draws its width over the note (every wave touches "
+                                  "the curve), with a count of waves (3 by default), a smooth, triangle or square wave, and up, "
+                                  "around or down.");
         vibratoToggle.onClick = [this] { applyControlsToSelected(); };
+        label (vibratoLabel, "Vibrato", vibratoToggle.getTooltip() + "\nThe switch is with the other check boxes; these set its shape, "
+                                        "width and speed.");
         addAndMakeVisible (vibratoToggle);
 
         for (auto [name, id] : { std::pair { "Up", 1 }, { "Around", 2 }, { "Down", 3 } })
@@ -1407,7 +1416,8 @@ namespace gl
                                    "softer (plus a keyswitch / CC if set in MIDI settings).\n"
                                    "It goes with any technique: a palm-muted hammer-on or pull-off is fine.\n"
                                    "On = the notes you write are palm-muted. With notes selected, it turns palm mute on or off "
-                                   "for all of them. The tab shows it as 'P.M. - - -' above the strings, like a tab book.");
+                                   "for all of them. The tab shows it as 'P.M. - - -' above the strings, like a tab book.\n"
+                                   "Key: F switches it on / off (for the notes you selected and the next ones).");
         palmMuteToggle.onClick = [this] { applyControlsToSelected(); };
         addAndMakeVisible (palmMuteToggle);
 
@@ -2372,7 +2382,9 @@ namespace gl
         velocity.setValue (n.velocity, juce::dontSendNotification);
 
         vibratoToggle.setToggleState (n.vibrato, juce::dontSendNotification);
-        vibDepth.setValue (n.vibratoDepth, juce::dontSendNotification);
+        double widest = 0.0;   // a drawn width curve: its widest point
+        for (const auto& b : n.vibratoCurve) widest = std::max (widest, b.semitones);
+        vibDepth.setValue (widest > 0.0 ? widest : n.vibratoDepth, juce::dontSendNotification);
         vibRate.setValue (n.vibratoRateHz, juce::dontSendNotification);
         vibShapeBox.setSelectedId (n.vibratoShape + 1, juce::dontSendNotification);
         int sync = 1, trem = 1;
@@ -2441,7 +2453,16 @@ namespace gl
             if (pick)      n.pick = c.pick;
             if (velocity)  n.velocity = c.velocity;
             if (vibrato)   n.vibrato = c.vibrato;
-            if (depth)     n.vibratoDepth = c.vibratoDepth;
+            if (depth)
+            {
+                // A drawn width curve keeps its shape: it is scaled so its widest point is the new width.
+                double widest = 0.0;
+                for (const auto& b : n.vibratoCurve) widest = std::max (widest, b.semitones);
+                if (widest > 0.0)
+                    for (auto& b : n.vibratoCurve) b.semitones *= c.vibratoDepth / widest;
+                n.vibratoDepth = c.vibratoDepth;
+            }
+            if (rate || sync) n.vibratoCycles = 0;   // a speed chosen: by the speed again, not a count of waves
             if (rate)      n.vibratoRateHz = c.vibratoRateHz;
             if (ring)      n.letRing = c.letRing;
             if (shape)     n.vibratoShape = c.vibratoShape;
@@ -3520,6 +3541,7 @@ namespace gl
         const double bpm = proc.params.getRawParameterValue (ParamIDs::internalBpm)->load();
         // The Pick box: Up strums from the high string, None and Down from the low one.
         const int pick = juce::jlimit (0, 2, pickBox.getSelectedId() - 1);
+        const double chordAt = tab.cursor;
         proc.phrase.addChord (v, tab.cursor, length, (int) velocity.getValue(), pick != 2,
                               strumMs.getValue(), bpm, boxTechnique());
         for (auto& m : proc.phrase.notes)
@@ -3540,7 +3562,33 @@ namespace gl
             else tab.cursor = 0.0;
         }
 
+        // Shift + drag on a collected note: that string bends or slides while the others ring on (an oblique bend).
+        // Each move takes one Step, as on a single note; the rest of the chord rings until the last move is done.
+        const int group = proc.phrase.nextGroup - 1;
+        const double after = tab.cursor;
+        double chordEnd = chordAt + length;
+        std::vector<int> moved;
+        selectionByHand = false;   // the moves write after the chord, they replace nothing
+        for (const auto& [pos, moves] : chordMoves)
+            if (std::find (chordBuilder.begin(), chordBuilder.end(), pos) != chordBuilder.end())
+            {
+                writeMoves (pos.string, pos.fret, chordAt, moves, true);
+                chordEnd = std::max (chordEnd, tab.cursor);
+                moved.push_back (pos.string);
+            }
+        if (! moved.empty())
+        {
+            for (auto& m : proc.phrase.notes)
+                if (m.group == group && std::find (moved.begin(), moved.end(), m.string) == moved.end())
+                    m.length = std::max (m.length, chordEnd - chordAt);
+            tab.cursor = std::max (after, chordEnd);
+            growToHold (proc.phrase, tab.cursor + stepBeats());
+        }
+        else
+            tab.cursor = after;
+
         chordBuilder.clear();
+        chordMoves.clear();
         shapes.clear();
         prevShapeButton.setEnabled (false);
         nextShapeButton.setEnabled (false);
@@ -3632,11 +3680,13 @@ namespace gl
         if (shapes.empty())
         {
             chordBuilder.clear();   // no shape for this chord: the one before must not stay on the neck
+            chordMoves.clear();
             board.setMarks (marks());
             return;
         }
         shapeIndex =(which % (int) shapes.size() + (int) shapes.size()) % (int) shapes.size();
         chordBuilder = shapes[(size_t) shapeIndex].positions();
+        chordMoves.clear();
         board.setMarks (marks());
         ideaStrip.title = shapeTitle + "shape " + juce::String (shapeIndex + 1) + " of " + juce::String ((int) shapes.size())
                         + (shapeIndex == 0 ? " (the smoothest move)" : "") + "  -  double-click to write it";
@@ -3793,22 +3843,26 @@ namespace gl
     // -----------------------------------------------------------------------
     void PhrasePanel::fretPressed (FretPos pos, const juce::ModifierKeys& mods)
     {
+        dragWrite = {};
         if (mods.isShiftDown())
         {
-            // Toggle in the chord builder (one note per string).
-            auto same = std::find (chordBuilder.begin(), chordBuilder.end(), pos);
-            if (same != chordBuilder.end())
-                chordBuilder.erase (same);
-            else
+            // Into the chord builder (one note per string). A press on a note already in it takes it out on release,
+            // unless the press drags: then the drag is that note's bend or slide (written with the chord).
+            shiftPressWasIn = std::find (chordBuilder.begin(), chordBuilder.end(), pos) != chordBuilder.end();
+            if (! shiftPressWasIn)
             {
                 chordBuilder.erase (std::remove_if (chordBuilder.begin(), chordBuilder.end(),
                                                     [&] (FretPos p) { return p.string == pos.string; }), chordBuilder.end());
+                chordMoves.erase (std::remove_if (chordMoves.begin(), chordMoves.end(),
+                                                  [&] (const auto& c) { return c.first.string == pos.string; }), chordMoves.end());
                 chordBuilder.push_back (pos);
             }
+            dragWrite.string = pos.string;
+            dragWrite.fret = pos.fret;
+            dragWrite.forChord = true;
             shiftChord = true;
             board.setMarks (marks());
         }
-        dragWrite = {};
         if (! mods.isShiftDown() && writeToggle.getToggleState())
         {
             const size_t before = proc.phrase.notes.size();
@@ -3817,7 +3871,11 @@ namespace gl
             if (tab.selected >= 0 && tab.selected < (int) proc.phrase.notes.size())
                 if (const auto& n = proc.phrase.notes[(size_t) tab.selected];
                     n.string == pos.string && n.fret == pos.fret && n.bend.empty() && proc.phrase.notes.size() >= before)
-                    dragWrite = { pos.string, pos.fret, n.start };
+                {
+                    dragWrite.string = pos.string;
+                    dragWrite.fret = pos.fret;
+                    dragWrite.start = n.start;
+                }
         }
 
         proc.liveNoteOn (pos.string, pos.fret);
@@ -3858,46 +3916,65 @@ namespace gl
         return out;
     }
 
-    bool PhrasePanel::dragSlides (const DragWrite& d)
+    void PhrasePanel::DragWrite::add (double bend, double slide)
     {
-        // The kind of move the drag made; when it made both (a shaky hand), the one it did last.
-        const bool slid = d.slide.path().size() > 1, bent = d.bend.path().size() > 1;
-        return slid && (! bent || d.sliding);
+        if (runs.empty())
+        {
+            if (std::abs (slide) < 0.5 && std::abs (bend) < 0.5) return;   // not moved yet
+            runs.push_back ({ std::abs (slide) >= 0.5 && std::abs (slide) >= std::abs (bend), 0, 0.0, {} });
+        }
+        else if (const auto& r = runs.back(); std::abs ((r.slide ? bend : slide) - r.otherRest) >= (r.slide ? 0.7 : 0.5))
+        {
+            // The other kind of move began: a new run from where that one rested, this one rests where it is now.
+            runs.push_back ({ ! r.slide, (int) std::lround (r.otherRest), r.slide ? slide : bend, {} });
+        }
+        auto& r = runs.back();
+        r.turns.add ((r.slide ? slide : bend) - r.base);
+    }
+
+    std::vector<PhrasePanel::NeckMove> PhrasePanel::DragWrite::moves() const
+    {
+        std::vector<NeckMove> out;
+        for (const auto& r : runs)
+        {
+            const auto path = r.turns.path();
+            for (size_t k = 1; k < path.size(); ++k) out.push_back ({ r.slide, r.base + path[k], r.base + path[k - 1] });
+        }
+        return out;
+    }
+
+    juce::String PhrasePanel::movesText (const std::vector<NeckMove>& moves, int fret) const
+    {
+        auto name = [] (int v) { return v == 0 ? juce::String ("the note") : v > 0 ? bendAmountText (v) : bendAmountText (-v) + " below"; };
+        juce::String text;
+        for (const auto& m : moves)
+        {
+            juce::String move;
+            if (m.slide) move = "slide to " + juce::String (juce::jlimit (0, kNumFrets, fret + m.to));
+            else
+            {
+                const int v = juce::jlimit (-4, 4, m.to);
+                move = m.from == 0 ? (v > 0 ? "bend " + name (v) : "down to " + name (v))
+                                   : v > m.from ? "up to " + name (v) : v == 0 ? juce::String ("release") : "back to " + name (v);
+            }
+            text << (text.isEmpty() ? "" : ", ") << move;
+        }
+        return text;
     }
 
     void PhrasePanel::fretDragged (FretPos start, double bend, double slide)
     {
         proc.liveBend (start.string, bend + slide);
 
-        // Show what a release would write: every move of the drag (up and down = a bend in half steps, picked once;
-        // left and right = slides from fret to fret).
+        // Show what a release would write: every move of the drag, in order (up and down = a bend in half steps, picked
+        // once; along the string = slides from fret to fret; one drag may chain them).
         FretboardComponent::DragHint hint { start.string, start.fret + slide, (float) bend, {} };
-        // Back at the press point both are 0: the drag keeps its kind.
-        if (std::abs (bend) > 1.0e-9) dragWrite.sliding = false;
-        else if (std::abs (slide) > 1.0e-9) dragWrite.sliding = true;
-        if (dragWrite.sliding) dragWrite.slide.add (slide);
-        else                   dragWrite.bend.add (bend);
-
-        if (dragSlides (dragWrite))
-        {
-            const auto path = dragWrite.slide.path();
-            for (size_t k = 1; k < path.size(); ++k)
-                hint.label += (k == 1 ? "slide to " : ", to ") + juce::String (juce::jlimit (0, kNumFrets, start.fret + path[k]));
-        }
-        else
-        {
-            auto name = [] (int v) { return v == 0 ? juce::String ("the note") : v > 0 ? bendAmountText (v) : bendAmountText (-v) + " below"; };
-            const auto path = dragWrite.bend.path();
-            for (size_t k = 1; k < path.size(); ++k)
-            {
-                const int v = juce::jlimit (-4, 4, path[k]), before = path[k - 1];
-                const auto move = k == 1 ? (v > 0 ? "bend " + name (v) : "down to " + name (v))
-                                         : v > before ? "up to " + name (v) : v == 0 ? juce::String ("release") : "back to " + name (v);
-                hint.label += (k == 1 ? "" : ", ") + move;
-            }
-            if (start.fret == 0 && path.size() > 1 && *std::min_element (path.begin(), path.end()) < 0)
-                hint.label = "an open string cannot bend down";
-        }
+        dragWrite.add (bend, slide);
+        const auto moves = dragWrite.moves();
+        hint.label = movesText (moves, start.fret);
+        if (! moves.empty() && dragWrite.forChord) hint.label = "in the chord: " + hint.label;
+        if (start.fret == 0 && ! moves.empty() && ! moves.front().slide && moves.front().to < 0)
+            hint.label = "an open string cannot bend down";
         board.setDragHint (hint);
     }
 
@@ -3907,76 +3984,118 @@ namespace gl
         liveString = -1;
         board.setDragHint ({});
 
-        // Write mode: the drag becomes the written note's bend moves, or slides from fret to fret (one Step each).
         const auto d = dragWrite;
         dragWrite = {};
-        if (d.string < 0 || ! writeToggle.getToggleState())
-            return;
-        if (dragSlides (d))
+        const auto moves = d.moves();
+        if (d.forChord)
         {
-            // 10 -> 12 -> 10: the note slides to 12 and back, picked once (unless Re-pick is on).
-            const auto path = d.slide.path();
-            for (size_t k = 1; k < path.size(); ++k)
+            // A collected chord note: its moves are kept for it (written with the chord); a plain click on a note
+            // already collected takes it out.
+            const FretPos pos { d.string, d.fret };
+            chordMoves.erase (std::remove_if (chordMoves.begin(), chordMoves.end(),
+                                              [&] (const auto& c) { return c.first.string == pos.string; }), chordMoves.end());
+            if (! moves.empty())
             {
-                const int from = juce::jlimit (0, kNumFrets, d.fret + path[k - 1]), to = juce::jlimit (0, kNumFrets, d.fret + path[k]);
-                if (to == from) continue;
-                slideArmed = to > from ? 2 : -2;   // medium speed
-                bendArmed = 0;
-                writeNote ({ d.string, to });
+                chordMoves.push_back ({ pos, moves });
+                statusLabel.setText ("String " + juce::String (pos.string + 1) + " in the chord: " + movesText (moves, pos.fret)
+                                     + ". The other notes ring while it moves.", juce::dontSendNotification);
             }
+            else if (shiftPressWasIn)
+                chordBuilder.erase (std::remove (chordBuilder.begin(), chordBuilder.end(), pos), chordBuilder.end());
+            board.setMarks (marks());
             return;
         }
-
-        auto path = d.bend.path();
-        for (auto& v : path) v = juce::jlimit (-std::min (4, d.fret), 4, v);   // not below the open string
-        path.erase (std::unique (path.begin(), path.end()), path.end());
-        if (path.size() < 2)
+        // Write mode: the drag becomes the written note's bend moves and slides from fret to fret (one Step each).
+        if (d.string < 0 || ! writeToggle.getToggleState() || moves.empty())
             return;
-        // Below the pressed pitch: the note is fretted that much lower and starts bent up to it (a pre-bend).
-        const int low = -*std::min_element (path.begin(), path.end());
-        for (auto& v : path) v += low;
-        const double step = stepBeats();
-        const int moves = (int) path.size() - 1;
-        // Moves k .. k + count - 1 as a bend curve: each takes the start of its Step, then the pitch holds.
-        auto curve = [&] (int from, int count)
-        {
-            std::vector<BendPoint> beats { { 0.0, (double) path[(size_t) from] } };
-            for (int k = 0; k < count; ++k)
-            {
-                if (k > 0) beats.push_back ({ k * step, (double) path[(size_t) (from + k)] });
-                beats.push_back ({ (k + 0.35) * step, (double) path[(size_t) (from + k + 1)] });
-            }
-            beats.push_back ({ count * step, (double) path[(size_t) (from + count)] });
-            std::vector<BendPoint> out;
-            for (const auto& b : beats) out.push_back ({ b.position / (count * step), b.semitones });
-            if (std::all_of (out.begin(), out.end(), [] (const BendPoint& b) { return b.semitones == 0.0; })) out.clear();
-            return out;
-        };
-
-        std::vector<NoteEvent> extra;
-        for (auto& n : proc.phrase.notes)
-            if (n.string == d.string && n.fret == d.fret && std::abs (n.start - d.start) < 1e-9)
-            {
-                // Part of the note's own undo step (written on press). Re-pick: each move after the first is picked again.
-                n.fret -= low;
-                const bool repick = slidePickToggle.getToggleState();
-                n.length = (repick ? 1 : moves) * step;
-                n.bend = curve (0, repick ? 1 : moves);
-                for (int k = 1; repick && k < moves; ++k)
-                {
-                    NoteEvent again = n;
-                    again.start = n.start + k * step;
-                    again.technique = Technique::Normal;
-                    again.bend = curve (k, 1);
-                    extra.push_back (again);
-                }
-                tab.cursor = n.start + moves * step;
-                while (tab.cursor >= proc.phrase.lengthBeats - 1e-9 && proc.phrase.barCount() < kMaxBars)
-                    addBar (proc.phrase);
-                break;
-            }
-        proc.phrase.notes.insert (proc.phrase.notes.end(), extra.begin(), extra.end());
+        writeMoves (d.string, d.fret, d.start, moves, true);
         commit();
+    }
+
+    void PhrasePanel::writeMoves (int string, int fret, double start, const std::vector<NeckMove>& moves, bool pressed)
+    {
+        const double step = stepBeats();
+        int curFret = fret;
+        double curStart = start;
+        auto current = [&]() -> NoteEvent*
+        {
+            for (auto& n : proc.phrase.notes)
+                if (n.string == string && n.fret == curFret && std::abs (n.start - curStart) < 1e-9) return &n;
+            return nullptr;
+        };
+        for (size_t i = 0; i < moves.size();)
+        {
+            if (moves[i].slide)
+            {
+                // 10 -> 12 -> 10: the note slides to 12 and back, picked once (unless Re-pick is on); from the end of
+                // the note it is on.
+                const int to = juce::jlimit (0, kNumFrets, fret + moves[i].to);
+                ++i;
+                if (to == curFret) continue;
+                if (const auto* n = current()) tab.cursor = n->start + n->length;
+                slideArmed = to > curFret ? 2 : -2;   // medium speed
+                bendArmed = 0;
+                const double at = tab.cursor;
+                writeNote ({ string, to });
+                curFret = to;
+                curStart = at;
+                pressed = false;
+                continue;
+            }
+
+            // A run of bends on the note it is on.
+            std::vector<int> path { moves[i].from };
+            while (i < moves.size() && ! moves[i].slide) path.push_back (moves[i++].to);
+            auto* n = current();
+            if (n == nullptr) return;
+            // Below the pressed pitch (only right at the press): the note is fretted that much lower and starts bent up
+            // to it (a pre-bend). A note reached by a slide cannot bend below itself.
+            for (auto& v : path) v = juce::jlimit (pressed ? -std::min (4, curFret) : 0, 4, v);
+            path.erase (std::unique (path.begin(), path.end()), path.end());
+            if (path.size() < 2) continue;
+            const int low = -*std::min_element (path.begin(), path.end());
+            for (auto& v : path) v += low;
+            const int count = (int) path.size() - 1;
+            // Moves k .. k + c - 1 as a bend curve: each takes the start of its Step, then the pitch holds.
+            auto curve = [&] (int from, int c)
+            {
+                std::vector<BendPoint> beats { { 0.0, (double) path[(size_t) from] } };
+                for (int k = 0; k < c; ++k)
+                {
+                    if (k > 0) beats.push_back ({ k * step, (double) path[(size_t) (from + k)] });
+                    beats.push_back ({ (k + 0.35) * step, (double) path[(size_t) (from + k + 1)] });
+                }
+                beats.push_back ({ c * step, (double) path[(size_t) (from + c)] });
+                std::vector<BendPoint> out;
+                for (const auto& b : beats) out.push_back ({ b.position / (c * step), b.semitones });
+                if (std::all_of (out.begin(), out.end(), [] (const BendPoint& b) { return b.semitones == 0.0; })) out.clear();
+                return out;
+            };
+            // Part of the note's own undo step (written on press). Re-pick: each move after the first is picked again.
+            n->fret -= low;
+            curFret = n->fret;
+            const bool repick = slidePickToggle.getToggleState();
+            n->length = (repick ? 1 : count) * step;
+            n->bend = curve (0, repick ? 1 : count);
+            std::vector<NoteEvent> extra;
+            for (int k = 1; repick && k < count; ++k)
+            {
+                NoteEvent again = *n;
+                again.start = n->start + k * step;
+                again.technique = Technique::Normal;
+                again.bend = curve (k, 1);
+                extra.push_back (again);
+            }
+            tab.cursor = curStart + count * step;
+            if (! extra.empty())
+            {
+                curStart = extra.back().start;   // later moves go on from the last picked one
+                proc.phrase.notes.insert (proc.phrase.notes.end(), extra.begin(), extra.end());
+            }
+            while (tab.cursor >= proc.phrase.lengthBeats - 1e-9 && proc.phrase.barCount() < kMaxBars)
+                addBar (proc.phrase);
+            pressed = false;
+        }
     }
 
     std::vector<FretboardComponent::Mark> PhrasePanel::marks() const
@@ -4078,8 +4197,9 @@ namespace gl
     void PhrasePanel::timerTick()
     {
         if (curve.isVisible()) curve.update();
-        // Shift let go after Shift + clicks: in Write mode the collected chord is written, like Add chord.
-        if (shiftChord && ! juce::ModifierKeys::getCurrentModifiersRealtime().isShiftDown())
+        // Shift let go after Shift + clicks: in Write mode the collected chord is written, like Add chord (not while the
+        // mouse still holds a note on the neck: its drag is a bend or slide of the chord).
+        if (shiftChord && liveString < 0 && ! juce::ModifierKeys::getCurrentModifiersRealtime().isShiftDown())
         {
             shiftChord = false;
             if (writeToggle.getToggleState() && ! chordBuilder.empty())
@@ -4801,6 +4921,18 @@ namespace gl
         // Shift + A / D: everything left / right of the mouse (or the cursor).
         if ((code == 'A' || code == 'a') && ! ctrl && mods.isShiftDown()) { selectSide (-1); return true; }
         if ((code == 'D' || code == 'd') && ! ctrl && mods.isShiftDown()) { selectSide (1); return true; }
+        // F: palm mute on / off for the selected notes and the next ones (like the switch).
+        if ((code == 'F' || code == 'f') && ! ctrl && ! mods.isShiftDown())
+        {
+            palmMuteToggle.setToggleState (! palmMuteToggle.getToggleState(), juce::dontSendNotification);
+            memory.captureAll();
+            if (selectionByHand && ! tab.selection.empty()) applyControlsToSelected();
+            statusLabel.setText (juce::String ("Palm mute ") + (palmMuteToggle.getToggleState() ? "on" : "off")
+                                 + (selectionByHand && ! tab.selection.empty() ? " for the selected notes and the next ones."
+                                                                               : " for the next notes.") + " F again switches it back.",
+                                 juce::dontSendNotification);
+            return true;
+        }
         // W / E: down / up stroke for the selected notes and the next ones (toggles).
         if ((code == 'W' || code == 'w' || code == 'E' || code == 'e') && ! ctrl && ! mods.isShiftDown())
         {
@@ -4901,22 +5033,24 @@ namespace gl
 
     int PhrasePanel::layoutSettings (juce::Rectangle<int> area, bool apply)
     {
+        // Every check box together first (writing, then playing and view), then the rest.
         return flowGroups ({
-            { { &writeToggle, 110 } },
+            { { &writeToggle, 110 }, { &vibratoToggle, 74 }, { &letRingToggle, 80 }, { &palmMuteToggle, 90 }, { &slidePickToggle, 80 } },
+            { { &playFromCursorToggle, 98 }, { &countInToggle, 88 }, { &loopToggle, 104 }, { &metronomeToggle, 98 },
+              { &tapBackingToggle, 84 }, { &curveToggle, 70 }, { &tonnetzToggle, 80 } },
             { { &stepLabel, 40 }, { &stepBox, 80 } },
             { { &rhythmButton, 78 } },
             { { &techniqueLabel, 72 }, { &techniqueBox, 150 } },
             { { &velLabel, 60 }, { &velocity, 170 } },
             { { &bendUpButton, 92 }, { &bendDownButton, 110 }, { &bendQuarterButton, 76 } },
-            { { &slideUpButton, 92 }, { &slideDownButton, 104 }, { &slidePickToggle, 80 } },
-            { { &vibratoToggle, 74 }, { &vibShapeBox, 82 }, { &vibDepth, 200 }, { &vibRate, 170 }, { &vibSyncBox, 64 } },
-            { { &letRingToggle, 80 }, { &palmMuteToggle, 90 } },
+            { { &slideUpButton, 92 }, { &slideDownButton, 104 } },
+            { { &vibratoLabel, 56 }, { &vibShapeBox, 82 }, { &vibDepth, 200 }, { &vibRate, 170 }, { &vibSyncBox, 64 } },
             { { &tremoloLabel, 56 }, { &tremoloBox, 76 } },
             { { &strumLabel, 44 }, { &strumMs, 150 } },
             { { &chordButton, 90 }, { &directionBox, 120 }, { &nextStepButton, 76 } },
             { { &pickLabel, 32 }, { &pickBox, 76 } },
             { { &snapLabel, 40 }, { &snapBox, 80 } },
-            { { &tapKeysLabel, 60 }, { &tapKeysBox, 34 }, { &tapBackingToggle, 84 } },
+            { { &tapKeysLabel, 60 }, { &tapKeysBox, 34 } },
             { { &barsLabel, 52 }, { &barsBox, 90 }, { &pickupBox, 130 } },
             { { &timeLabel, 34 }, { &timeBox, 66 }, { &groupsBox, 96 } },
             { { &keyLabel, 28 }, { &keyBox, 120 } },
@@ -4927,14 +5061,14 @@ namespace gl
     {
         // Playing and recording, then editing, then getting the phrase out; the status text takes the rest of its row.
         return flowGroups ({
-            { { &playButton, 70 }, { &playFromCursorToggle, 98 }, { &recordButton, 112 }, { &countInToggle, 88 } },
-            { { &loopToggle, 104 }, { &metronomeToggle, 98 }, { &tempoBox, 40 }, { &tapButton, 44 } },
+            { { &playButton, 70 }, { &recordButton, 112 } },
+            { { &tempoBox, 40 }, { &tapButton, 44 } },
             { { &exportButton, 100 }, { &dragArea, 120 }, { &toReharmButton, 110 } },
             { { &undoButton, 60 }, { &clearButton, 60 } },
             { { &deleteButton, 90 }, { &cutButton, 44 }, { &copyButton, 50 }, { &pasteButton, 52 } },
             { { &editLabel, 66 }, { &earlierButton, 28 }, { &laterButton, 28 }, { &pitchUpButton, 32 }, { &pitchDownButton, 32 },
               { &shorterButton, 62 }, { &longerButton, 58 }, { &tapRhythmButton, 86 } },
-            { { &zoomLabel, 44 }, { &zoomOutButton, 28 }, { &zoomInButton, 28 }, { &zoomFitButton, 40 }, { &curveToggle, 70 } },
+            { { &zoomLabel, 44 }, { &zoomOutButton, 28 }, { &zoomInButton, 28 }, { &zoomFitButton, 40 } },
             { { &statusLabel, 260 } },
         }, area, apply, 16, &statusLabel);
     }
@@ -4983,8 +5117,6 @@ namespace gl
         prevShapeButton.setBounds (bottom.removeFromLeft (24));
         bottom.removeFromLeft (2);
         nextShapeButton.setBounds (bottom.removeFromLeft (24));
-        bottom.removeFromLeft (4);
-        tonnetzToggle.setBounds (bottom);
 
         tonnetz.setVisible (tonnetzToggle.getToggleState());
         if (tonnetzToggle.getToggleState())
@@ -5010,6 +5142,7 @@ namespace gl
     namespace
     {
         const char* const kShapeNames[] { "Smooth (slow start and end)", "Straight", "Slow start", "Fast start" };
+        const juce::Colour kVibratoColour { 0xffff7ab8 };   // pink: the vibrato's width curve and its points
     }
 
     NoteEvent* CurveStrip::note() const
@@ -5029,14 +5162,19 @@ namespace gl
         double low = 0.0, high = 0.0;
         for (int k = 0; k <= 200; ++k)
         {
-            const double st = bendSlideAt (n, k / 200.0, n.length);
-            low = std::min (low, st);
-            high = std::max (high, st);
+            const double pos = k / 200.0, st = bendSlideAt (n, pos, n.length), w = vibratoWidthAt (n, pos);
+            // The vibrato's reach too: its width curve lies above (Up), below (Down) or both (Around).
+            const double up = n.vibratoShape == 1 ? 0.5 * w : n.vibratoShape == 2 ? 0.0 : w;
+            const double down = n.vibratoShape == 1 ? 0.5 * w : n.vibratoShape == 2 ? w : 0.0;
+            low = std::min (low, st - down);
+            high = std::max (high, st + up);
         }
         for (const auto& b : n.bend) { low = std::min (low, b.semitones); high = std::max (high, b.semitones); }
-        low = std::floor (low) - 0.5;
-        high = std::ceil (high) + 0.5;
-        if (high - low < 3.0) high = low + 3.0;   // room to bend up
+        // Room past the curve, so a point can go further without the strip changing its scale: 2 half steps above the
+        // highest pitch (at 4, +5 and +6 show too), 1 below the note or 2 below a lower pitch.
+        low = std::floor (low) - (low < 0.0 ? 2.0 : 1.0);
+        high = std::ceil (high) + 2.0;
+        if (high - low < 4.0) high = low + 4.0;
         return { low, high };
     }
 
@@ -5069,11 +5207,67 @@ namespace gl
         return fine ? std::round (st * 100.0) / 100.0 : std::round (st * 4.0) / 4.0;
     }
 
+    juce::Rectangle<float> CurveStrip::pageTab (bool vibrato) const
+    {
+        const float right = (float) getWidth() - 14.0f;
+        return vibrato ? juce::Rectangle<float> (right - 70.0f, 3.0f, 70.0f, 18.0f) : juce::Rectangle<float> (right - 70.0f - 4.0f - 56.0f, 3.0f, 56.0f, 18.0f);
+    }
+
+    double CurveStrip::secondsPerBeat (const NoteEvent& n) const
+    {
+        return 60.0 / std::max (1.0, owner.proc.phrase.bpmAt (owner.proc.phrase.barAt (n.start), owner.proc.currentBpm()));
+    }
+
+    double CurveStrip::pitchAt (const NoteEvent& n, double pos) const
+    {
+        return bendSlideAt (n, pos, n.length) + vibratoAt (n, pos, secondsPerBeat (n));
+    }
+
+    float CurveStrip::widthY (const NoteEvent& n, double pos, double width, bool lower, const Range& rg) const
+    {
+        const double base = bendSlideAt (n, pos, n.length);
+        const double st = n.vibratoShape == 1 ? base + (lower ? -0.5 : 0.5) * width : n.vibratoShape == 2 ? base - width : base + width;
+        return yOf (st, rg);
+    }
+
+    double CurveStrip::widthAt (const NoteEvent& n, double pos, float y, const Range& rg, bool fine) const
+    {
+        const auto r = plot();
+        const double st = rg.low + (double) (r.getBottom() - y) / std::max (1.0f, r.getHeight()) * (rg.high - rg.low);
+        const double base = bendSlideAt (n, pos, n.length);
+        const double w = n.vibratoShape == 1 ? 2.0 * std::abs (st - base) : n.vibratoShape == 2 ? base - st : st - base;
+        return juce::jlimit (0.0, 6.0, fine ? std::round (w * 100.0) / 100.0 : std::round (w * 4.0) / 4.0);
+    }
+
+    void CurveStrip::makeVibratoCurve (NoteEvent& n)
+    {
+        // From what it does now: nothing until the delay, then up to the Width over a quarter of the rest, then held.
+        if (! n.vibrato) { n.vibrato = true; n.vibratoCurve.clear(); }
+        if (! n.vibratoCurve.empty()) return;
+        const double d = juce::jlimit (0.0, 0.9, n.vibratoDelay), w = juce::jlimit (0.1, 6.0, n.vibratoDepth);
+        n.vibratoCurve = { { 0.0, 0.0, 1 } };
+        if (d > 0.0) n.vibratoCurve.push_back ({ d, 0.0, 1 });
+        n.vibratoCurve.push_back ({ d + 0.25 * (1.0 - d), w, 1 });
+        n.vibratoCurve.push_back ({ 1.0, w, 1 });
+        if (n.vibratoCycles == 0) n.vibratoCycles = 3;   // the owner's default: 3 waves over the note
+    }
+
     int CurveStrip::hitAt (juce::Point<float> p) const
     {
         const auto* n = note();
         if (n == nullptr) return -1;
         const auto rg = range (*n);
+        if (vibratoPage)
+        {
+            for (int k = (int) n->vibratoCurve.size() - 1; k >= 0; --k)
+            {
+                const auto& b = n->vibratoCurve[(size_t) k];
+                for (bool lower : { false, true })
+                    if ((! lower || n->vibratoShape == 1) && p.getDistanceFrom ({ xOf (b.position), widthY (*n, b.position, b.semitones, lower, rg) }) < 9.0f)
+                        return k;
+            }
+            return -1;
+        }
         for (int k = (int) n->bend.size() - 1; k >= 0; --k)
             if (p.getDistanceFrom ({ xOf (n->bend[(size_t) k].position), yOf (n->bend[(size_t) k].semitones, rg) }) < 9.0f) return k;
         if (n->slide != SlideType::None && p.y > plot().getBottom() - 18.0f)
@@ -5095,6 +5289,9 @@ namespace gl
                 << ' ' << n->slideStart << ' ' << n->slideEnd << ' ' << n->slideInLength << ' ' << n->slideToFret << ' '
                 << n->slideDistance << ' ' << n->slideShape;
             for (const auto& b : n->bend) now << ' ' << b.position << ' ' << b.semitones << ' ' << b.shape;
+            now << " v " << (int) vibratoPage << ' ' << (int) n->vibrato << ' ' << n->vibratoDepth << ' ' << n->vibratoShape << ' '
+                << n->vibratoWave << ' ' << n->vibratoCycles << ' ' << n->vibratoRateHz << ' ' << n->vibratoPerBeat;
+            for (const auto& b : n->vibratoCurve) now << ' ' << b.position << ' ' << b.semitones << ' ' << b.shape;
         }
         return now;
     }
@@ -5141,7 +5338,29 @@ namespace gl
                             + juce::String (n->length, 3).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " beats");
         if (n->slide != SlideType::None) title << "  |  " << juce::String (slideTypeName (n->slide)).toLowerCase();
         if (! n->bend.empty()) title << "  |  bend";
-        g.drawText (title, juce::Rectangle<float> (12.0f, 3.0f, (float) getWidth() - 24.0f, 18.0f), juce::Justification::centredLeft);
+        if (n->vibrato)
+        {
+            title << "  |  vibrato: ";
+            if (n->vibratoCycles > 0) title << n->vibratoCycles << (n->vibratoCycles == 1 ? " wave" : " waves");
+            else if (n->vibratoPerBeat > 0.0) title << "in time";
+            else title << juce::String (n->vibratoRateHz, 1) << " Hz";
+            title << ", " << (n->vibratoWave == 1 ? "triangle" : n->vibratoWave == 2 ? "square" : "smooth")
+                  << ", " << (n->vibratoShape == 1 ? "around" : n->vibratoShape == 2 ? "down" : "up")
+                  << (n->vibratoCurve.empty() ? ", width " + juce::String (n->vibratoDepth, 2) : juce::String (", drawn width"));
+        }
+        g.drawText (title, juce::Rectangle<float> (12.0f, 3.0f, pageTab (false).getX() - 20.0f, 18.0f), juce::Justification::centredLeft);
+
+        // The two pages: bend (and slide) points, or the vibrato's width curve.
+        for (bool vib : { false, true })
+        {
+            const auto t = pageTab (vib);
+            const bool on = vib == vibratoPage;
+            g.setColour (on ? (vib ? kVibratoColour : theme::accent) : theme::panelLight);
+            g.fillRoundedRectangle (t, 4.0f);
+            g.setColour (on ? theme::onAccent : theme::textDim);
+            g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+            g.drawText (vib ? "Vibrato" : "Bend", t, juce::Justification::centred);
+        }
 
         // Pitch lines (half steps) and their names, the beat grid inside the note.
         g.setFont (juce::FontOptions (11.0f));
@@ -5186,17 +5405,42 @@ namespace gl
             }
         }
 
-        // The curve, as it sounds (bends and slides; vibrato is not drawn).
+        // The vibrato's width curve (each wave touches it): a line above, below or both sides of the bend curve.
+        if (n->vibrato)
+            for (bool lower : { false, true })
+            {
+                if (lower && n->vibratoShape != 1) continue;
+                juce::Path width;
+                for (int k = 0; k <= 240; ++k)
+                {
+                    const double pos = k / 240.0;
+                    const juce::Point<float> pt { xOf (pos), widthY (*n, pos, vibratoWidthAt (*n, pos), lower, rg) };
+                    if (k == 0) width.startNewSubPath (pt);
+                    else width.lineTo (pt);
+                }
+                g.setColour (kVibratoColour.withAlpha (vibratoPage ? 0.9f : 0.4f));
+                if (vibratoPage) g.strokePath (width, juce::PathStrokeType (1.6f));
+                else
+                {
+                    juce::Path dashed;
+                    const float dashes[] { 5.0f, 4.0f };
+                    juce::PathStrokeType (1.2f).createDashedStroke (dashed, width, dashes, 2);
+                    g.fillPath (dashed);
+                }
+            }
+
+        // The curve, as it sounds: bends, slides and the vibrato (fine enough to show every wave).
         juce::Path path;
-        for (int k = 0; k <= 240; ++k)
+        const int samples = std::max (240, (int) plot().getWidth());
+        for (int k = 0; k <= samples; ++k)
         {
-            const double pos = k / 240.0;
-            const juce::Point<float> pt { xOf (pos), yOf (bendSlideAt (*n, pos, n->length), rg) };
+            const double pos = k / (double) samples;
+            const juce::Point<float> pt { xOf (pos), yOf (pitchAt (*n, pos), rg) };
             if (k == 0) path.startNewSubPath (pt);
             else path.lineTo (pt);
         }
-        g.setColour (theme::accent);
-        g.strokePath (path, juce::PathStrokeType (2.2f));
+        g.setColour (theme::accent.withAlpha (vibratoPage ? 0.7f : 1.0f));
+        g.strokePath (path, juce::PathStrokeType (vibratoPage ? 1.6f : 2.2f));
 
         // The playhead while Play passes through the note: a line, and a dot on the curve at the pitch sounding now.
         if (const double play = playBeat(); play >= n->start && play < n->start + n->length)
@@ -5205,7 +5449,42 @@ namespace gl
             const float x = xOf (pos);
             g.setColour (theme::sounding);
             g.fillRect (x - 1.0f, r.getY(), 2.0f, r.getHeight());
-            g.fillEllipse (juce::Rectangle<float> (9.0f, 9.0f).withCentre ({ x, yOf (bendSlideAt (*n, pos, n->length), rg) }));
+            g.fillEllipse (juce::Rectangle<float> (9.0f, 9.0f).withCentre ({ x, yOf (pitchAt (*n, pos), rg) }));
+        }
+
+        // The Vibrato page: the width curve's points (an Around vibrato: on both lines), and the width while dragging.
+        if (vibratoPage)
+        {
+            for (int k = 0; k < (int) n->vibratoCurve.size(); ++k)
+                for (bool lower : { false, true })
+                {
+                    if (lower && n->vibratoShape != 1) continue;
+                    const auto& b = n->vibratoCurve[(size_t) k];
+                    const float size = hover == k || dragging == k ? 13.0f : 10.0f;
+                    const auto dot = juce::Rectangle<float> (size, size).withCentre ({ xOf (b.position), widthY (*n, b.position, b.semitones, lower, rg) });
+                    g.setColour (kVibratoColour);
+                    g.fillEllipse (dot);
+                    g.setColour (theme::background);
+                    g.drawEllipse (dot, 1.5f);
+                }
+            if (dragging >= 0 && dragging < (int) n->vibratoCurve.size())
+            {
+                const auto& b = n->vibratoCurve[(size_t) dragging];
+                g.setColour (theme::text);
+                g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+                g.drawText ("width " + juce::String (b.semitones, 2) + " at beat " + juce::String (b.position * n->length, 3),
+                            juce::Rectangle<float> (xOf (b.position) + 10.0f, widthY (*n, b.position, b.semitones, false, rg) - 20.0f, 170.0f, 16.0f),
+                            juce::Justification::centredLeft);
+            }
+            if (! n->vibrato || n->vibratoCurve.empty())
+            {
+                g.setColour (theme::textDim);
+                g.setFont (juce::FontOptions (12.0f));
+                g.drawText (n->vibrato ? "Double-click to draw this vibrato's width (it starts as 3 waves)."
+                                       : "No vibrato on this note: double-click to add one and draw its width.",
+                            r.reduced (8.0f, 4.0f), juce::Justification::topLeft);
+            }
+            return;   // bend points belong to the Bend page
         }
 
         // Bend points.
@@ -5249,12 +5528,21 @@ namespace gl
 
     void CurveStrip::mouseDown (const juce::MouseEvent& e)
     {
+        for (bool vib : { false, true })
+            if (pageTab (vib).contains (e.position))
+            {
+                vibratoPage = vib;
+                hover = -1;
+                repaint();
+                return;
+            }
         auto* n = note();
         if (n == nullptr) return;
         const int hit = hitAt (e.position);
         if (e.mods.isPopupMenu())
         {
-            shapeMenu (hit);
+            if (vibratoPage) vibratoMenu (hit);
+            else shapeMenu (hit);
             return;
         }
         dragging = hit;
@@ -5272,13 +5560,27 @@ namespace gl
             undoPushed = true;
         }
         const bool fine = e.mods.isShiftDown();
-        if (dragging >= 0 && dragging < (int) n->bend.size())
+        // A point stays inside the strip while dragged (the scale is fixed meanwhile); after the drag the strip makes room past it.
+        const juce::Point<float> at { e.position.x, juce::jlimit (plot().getY(), plot().getBottom(), e.position.y) };
+        if (vibratoPage)
+        {
+            if (dragging >= 0 && dragging < (int) n->vibratoCurve.size())
+            {
+                auto& c = n->vibratoCurve;
+                const double lowPos = dragging > 0 ? c[(size_t) dragging - 1].position + 0.001 : 0.0;
+                const double highPos = dragging + 1 < (int) c.size() ? c[(size_t) dragging + 1].position - 0.001 : 1.0;
+                auto& b = c[(size_t) dragging];
+                b.position = juce::jlimit (lowPos, highPos, posAt (e.position.x, *n, fine));
+                b.semitones = widthAt (*n, b.position, at.y, dragRange, fine);
+            }
+        }
+        else if (dragging >= 0 && dragging < (int) n->bend.size())
         {
             const double lowPos = dragging > 0 ? n->bend[(size_t) dragging - 1].position + 0.001 : 0.0;
             const double highPos = dragging + 1 < (int) n->bend.size() ? n->bend[(size_t) dragging + 1].position - 0.001 : 1.0;
             auto& b = n->bend[(size_t) dragging];
             b.position = juce::jlimit (lowPos, highPos, posAt (e.position.x, *n, fine));
-            b.semitones = juce::jlimit (-12.0, 12.0, semitonesAt (e.position.y, dragRange, fine));
+            b.semitones = juce::jlimit (-12.0, 12.0, semitonesAt (at.y, dragRange, fine));
         }
         else if (dragging == -2 || dragging == -3)
         {
@@ -5309,9 +5611,25 @@ namespace gl
     void CurveStrip::mouseDoubleClick (const juce::MouseEvent& e)
     {
         auto* n = note();
-        if (n == nullptr || hitAt (e.position) != -1) return;
+        if (n == nullptr || hitAt (e.position) != -1 || pageTab (false).contains (e.position) || pageTab (true).contains (e.position)) return;
         const bool fine = e.mods.isShiftDown();
         const auto rg = range (*n);
+        if (vibratoPage)
+        {
+            // A point on the width curve (a note without one gets it first, from what its vibrato does now).
+            owner.pushUndo();
+            makeVibratoCurve (*n);
+            const double pos = posAt (e.position.x, *n, fine);
+            BendPoint p { pos, widthAt (*n, pos, e.position.y, rg, fine), 0 };
+            auto& c = n->vibratoCurve;
+            if (auto same = std::find_if (c.begin(), c.end(), [&p] (const BendPoint& b) { return std::abs (b.position - p.position) < 1.0e-6; });
+                same != c.end())
+                same->semitones = p.semitones;
+            else
+                c.insert (std::find_if (c.begin(), c.end(), [&p] (const BendPoint& b) { return b.position > p.position; }), p);
+            edited (true);
+            return;
+        }
         BendPoint p { posAt (e.position.x, *n, fine), juce::jlimit (-12.0, 12.0, semitonesAt (e.position.y, rg, fine)), 0 };
         owner.pushUndo();
         if (n->bend.empty())
@@ -5392,9 +5710,81 @@ namespace gl
         });
     }
 
+    void CurveStrip::vibratoMenu (int point)
+    {
+        auto* n = note();
+        if (n == nullptr) return;
+        juce::PopupMenu menu;
+        if (point >= 0)
+        {
+            menu.addItem (1, n->vibratoCurve.size() > 2 ? "Remove this point" : "Remove the drawn width (back to the Width setting)");
+            if (point > 0)
+            {
+                menu.addSectionHeader ("The move into this point");
+                for (int s = 0; s < 4; ++s) menu.addItem (10 + s, kShapeNames[s], true, n->vibratoCurve[(size_t) point].shape == s);
+            }
+        }
+        menu.addSectionHeader ("Waves over the note");
+        for (int w : { 1, 2, 3, 4, 5, 6, 8, 10, 12, 16 })
+            menu.addItem (100 + w, juce::String (w) + (w == 1 ? " wave" : " waves"), true, n->vibrato && n->vibratoCycles == w);
+        menu.addItem (99, "By the speed setting (Hz or in time)", true, n->vibrato && n->vibratoCycles == 0);
+        menu.addSectionHeader ("Wave");
+        for (int w = 0; w < 3; ++w)
+            menu.addItem (200 + w, w == 0 ? "Smooth (sine)" : w == 1 ? "Triangle (straight up and down)" : "Square (quick jumps, like a trill)",
+                          true, n->vibrato && n->vibratoWave == w);
+        menu.addSectionHeader ("Where it sits");
+        for (int s = 0; s < 3; ++s)
+            menu.addItem (300 + s, s == 0 ? "Up: from the note up to the curve" : s == 1 ? "Around: as far above the note as below"
+                                                                                       : "Down: from the note down to the curve",
+                          true, n->vibrato && n->vibratoShape == s);
+        menu.addSeparator();
+        if (! n->vibratoCurve.empty() && point < 0) menu.addItem (2, "Remove the drawn width (back to the Width setting)");
+        if (n->vibrato) menu.addItem (3, "No vibrato on this note");
+        juce::Component::SafePointer<CurveStrip> safe (this);
+        const int selected = owner.tab.selected;
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea ({ juce::Desktop::getMousePosition(), juce::Desktop::getMousePosition() }),
+                            [safe, point, selected] (int id)
+        {
+            if (safe == nullptr || id == 0 || safe->owner.tab.selected != selected) return;
+            auto* m = safe->note();
+            if (m == nullptr) return;
+            safe->owner.pushUndo();
+            auto& c = m->vibratoCurve;
+            if (id == 1 && c.size() > 2 && point >= 0 && point < (int) c.size()) c.erase (c.begin() + point);
+            else if (id == 1 || id == 2) c.clear();
+            else if (id == 3) { m->vibrato = false; c.clear(); }
+            else if (id >= 10 && id < 14 && point > 0 && point < (int) c.size()) c[(size_t) point].shape = id - 10;
+            else
+            {
+                m->vibrato = true;
+                if (id == 99) m->vibratoCycles = 0;
+                else if (id > 100 && id <= 116) m->vibratoCycles = id - 100;
+                else if (id >= 200 && id < 203) m->vibratoWave = id - 200;
+                else if (id >= 300 && id < 303) m->vibratoShape = id - 300;
+            }
+            safe->edited (true);
+        });
+    }
+
     juce::String CurveStrip::getTooltip()
     {
         const auto* n = note();
+        for (bool vib : { false, true })
+            if (pageTab (vib).contains (getMouseXYRelative().toFloat()))
+                return vib ? "Vibrato page\nDraw the vibrato's width over the note: every wave reaches the pink curve. "
+                             "Right-click for the count of waves (3 by default), the wave (smooth, triangle, square) and where it "
+                             "sits (up, around, down)."
+                           : "Bend page\nBend points and the slide's start and end.";
+        if (vibratoPage)
+        {
+            if (hover >= 0)
+                return "Vibrato width point\nDrag: left / right = when, up / down = how wide (snaps to quarter steps; Shift = fine). "
+                       "Right-click: remove it, the move into it, and the vibrato's waves, wave and place.";
+            return "Vibrato\nThe pink curve is the vibrato's width over the note; every wave touches it (Up: above the note, "
+                   "Down: below, Around: half of it each way). Double-click to add a point (the first one also turns vibrato "
+                   "on and starts it as 3 waves). Drag the points. Right-click: waves over the note, the wave (smooth, "
+                   "triangle, square), where it sits, or remove the drawn width.";
+        }
         const juce::String how ("Curve\nThe selected note's pitch over its length (0 = its own pitch, +2 = a whole step up). ");
         if (n == nullptr) return how + "Select a note in the tab first.";
         if (hover >= 0)

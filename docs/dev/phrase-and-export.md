@@ -8,6 +8,10 @@ The phrase model, playback, recording, time and the exports. Moved from CLAUDE.m
   ring as sections above the strings (`markSections`: marked notes within a beat, an unmarked note in between ends it;
   `Notation`'s P.M. / let ring spans use the same rule); `noteTabText` never writes them. A palm-muted note still rings
   into a legato note written right after it (`MidiRenderer`).
+  Text tab and PDF tab also write, above the strings: tremolo picking as a "TP ---" / "T.P. - - -" section
+  (`sectionsWhere`, the same rule), every written tuplet group as a bracket with its number (`tupletMarks`, one row
+  per level, the outer group on top) and pick strokes over their column (`Grid::picks`: text D / U, PDF the square
+  and the V). The PDF gives each system only the rows it needs (`rowY`, `rowGap`).
 - **Built-in sound (`PluckSynth`)**: every note-on is a new pluck from its own velocity. One that comes while the voice's
   note is still HELD and ringing (a legato note: hammer-on, pull-off, tap) is struck darker (0.6 x the brightness), not a
   glide: going on from the ringing string made every legato note of a run quieter and duller than the one before.

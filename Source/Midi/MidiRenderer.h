@@ -70,4 +70,9 @@ namespace gl
     std::pair<double, double> slideSpan (const NoteEvent& n, double lengthBeats);
     // The note's bends and slides at pos (0..1), in semitones; no vibrato (the curve strip draws this).
     double bendSlideAt (const NoteEvent& n, double pos, double lengthBeats);
+    // The vibrato's width at pos (0..1): its drawn curve, else the Width setting faded in after the delay. Each wave
+    // touches it (Up: the note + width, Down: the note - width, Around: half of it each way). 0 without vibrato.
+    double vibratoWidthAt (const NoteEvent& n, double pos);
+    // The vibrato at pos (0..1), in semitones, on top of the bends. secondsPerBeat: the tempo (for a speed in Hz).
+    double vibratoAt (const NoteEvent& n, double pos, double secondsPerBeat);
 }

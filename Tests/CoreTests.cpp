@@ -1992,6 +1992,54 @@ static void testMidi()
         check (std::abs (shortestLengthOf (trip, 4) - 1.0 / 24.0) < 1e-12, "shortest: a triplet 8th = a triplet 64th");
     }
 
+    // A drawn vibrato curve: a count of waves, each touching the curve; around = half of it each way; saved.
+    {
+        NoteEvent v;
+        v.string = 0; v.fret = 5; v.start = 0.0; v.length = 2.0;
+        v.vibrato = true;
+        v.vibratoCycles = 3;
+        v.vibratoCurve = { { 0.0, 1.0, 1 }, { 1.0, 1.0, 1 } };
+        auto extent = [&v] (int& peaks)
+        {
+            double high = -9.0, low = 9.0, prev = 0.0, prevSlope = 0.0;
+            peaks = 0;
+            for (int k = 1; k <= 3000; ++k)
+            {
+                const double x = vibratoAt (v, k / 3000.0, 0.5);
+                high = std::max (high, x);
+                low = std::min (low, x);
+                if (prevSlope > 0.0 && x - prev <= 0.0) ++peaks;
+                prevSlope = x - prev;
+                prev = x;
+            }
+            return std::pair { low, high };
+        };
+        int peaks = 0;
+        auto [low, high] = extent (peaks);
+        check (peaks == 3 && std::abs (high - 1.0) < 1e-3 && low > -1e-9, "vibrato curve: 3 waves, each up to the curve");
+        check (std::abs (vibratoAt (v, 1.0, 0.5)) < 1e-9, "vibrato curve: ends on the note");
+        v.vibratoShape = 1;
+        std::tie (low, high) = extent (peaks);
+        check (std::abs (high - 0.5) < 1e-3 && std::abs (low + 0.5) < 1e-3, "vibrato curve: around = half the width each way");
+        v.vibratoShape = 2;
+        std::tie (low, high) = extent (peaks);
+        check (std::abs (low + 1.0) < 1e-3 && high < 1e-9, "vibrato curve: down = below the note");
+        v.vibratoShape = 0;
+        v.vibratoCurve = { { 0.0, 0.0, 1 }, { 1.0, 2.0, 1 } };   // growing: the 2nd wave's top is at half the note, width 1
+        for (int wave : { 0, 1, 2 })
+        {
+            v.vibratoWave = wave;
+            check (std::abs (vibratoAt (v, 0.5, 0.5) - 1.0) < 1e-9, "vibrato curve: smooth, triangle and square touch the curve");
+        }
+        Phrase vp;
+        vp.lengthBeats = 4.0;
+        vp.add (v);
+        const auto back = phraseFromText (phraseToText (vp));
+        check (back.notes.size() == 1 && back.notes[0].vibratoCurve.size() == 2 && back.notes[0].vibratoWave == 2
+               && back.notes[0].vibratoCycles == 3 && std::abs (back.notes[0].vibratoCurve[1].semitones - 2.0) < 1e-9,
+               "vibrato curve: saved");
+    }
+
     // Vibrato up / around / down, tremolo picking, chained bends.
     {
         Phrase vp;
@@ -4174,6 +4222,33 @@ static void testNestedTuplets()
         const auto& e = s.bars[0].voices[0].events;
         check (! e.empty() && e[0].tuplet == 5 && e[0].tupletStart, "short notes in a quintuplet: still a quintuplet");
         check (musicXmlBarsAreFull (phraseToMusicXml (h, guitar, info), 1, s.barTicks), "short notes in a quintuplet: MusicXML bar is full");
+    }
+
+    // Text tab and PDF tab: tuplet brackets (every level), pick strokes, tremolo picking.
+    {
+        Phrase h;
+        h.lengthBeats = 4.0;
+        h.notes = { note (0, 5, 0.0, t, { outer }), note (0, 7, t, t9, { outer, inner }), note (0, 8, t + t9, t9, { outer, inner }),
+                    note (0, 9, t + 2 * t9, t9, { outer, inner }), note (0, 10, 2 * t, t, { outer }), note (1, 12, 1.0, 1.0, {}),
+                    note (2, 3, 2.0, 2.0, {}) };
+        h.notes[0].pick = 1;
+        h.notes[4].pick = 2;
+        h.notes[6].tremolo = 4;
+        const auto text = phraseToTextTab (h, guitar, info);
+        std::istringstream lines (text);
+        std::string line, tupletLines, pickLine;
+        while (std::getline (lines, line))
+        {
+            if (line.find ('|') != std::string::npos && line.find ("-3-") != std::string::npos && line.find_first_not_of (" |-3") == std::string::npos)
+                tupletLines += line + "\n";
+            if (line.find ('D') != std::string::npos && line.find ('U') != std::string::npos && line.find_first_not_of (" DU") == std::string::npos)
+                pickLine = line;
+        }
+        check (std::count (tupletLines.begin(), tupletLines.end(), '\n') == 2, "text tab: a bracket line for the triplet and one for the triplet inside it");
+        check (! pickLine.empty() && pickLine.find ('D') < pickLine.find ('U'), "text tab: pick strokes D then U over their notes");
+        check (text.find ("TP-") != std::string::npos, "text tab: tremolo picking section");
+        const auto pdf = phraseToPdf (h, guitar, info);
+        check (pdf.find ("(T.P.) Tj") != std::string::npos && pdf.find ("(3) Tj") != std::string::npos, "pdf tab: tremolo and tuplet numbers");
     }
 
     // The step editor: the notes as a tree and back unchanged; then the last note split into a quintuplet.
