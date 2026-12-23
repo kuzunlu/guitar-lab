@@ -195,6 +195,7 @@ namespace gl
         std::vector<FretboardComponent::Mark> marks() const;
 
         void refresh();            // after the phrase was changed elsewhere
+        void showWriteState();     // Write mode off: the tab view and the edit buttons are greyed out and do nothing
         void restoreUi();          // after a project was loaded: the controls come back
         std::function<void (const juce::String&)> onSendChords; // "To Reharm Lab": the chords as a progression
         void timerTick();          // called by the editor ~30 times a second
@@ -400,7 +401,7 @@ namespace gl
         juce::Label tempoBox;                   // the internal tempo, typed in (whole BPM)
         std::vector<double> taps;               // when they were tapped (ms)
         void tapTempo();
-        void setTempo (int bpm);                // the internal tempo parameter (40..300)
+        void setTempo (int bpm);                // the internal tempo parameter (1..300)
         juce::TextButton zoomOutButton { "-" }, zoomInButton { "+" }, zoomFitButton { "Fit" },
                          copyButton { "Copy" }, cutButton { "Cut" }, pasteButton { "Paste" },
                          earlierButton { "<" }, laterButton { ">" }, pitchUpButton { "+1" }, pitchDownButton { "-1" },
@@ -466,12 +467,35 @@ namespace gl
         std::vector<FretPos> chordBuilder;
         bool shiftChord = false;               // Shift + click collected notes: letting go of Shift writes them (Write on)
         int restoreViewX = -1;                 // scroll position to put back after the first layout
-        juce::Rectangle<int> commandArea;      // the strip with play / record / edit / export (drawn in paint)
-        static constexpr int kTabViewHeight = 240; // the tab view at least (it gets the extra height of a tall window)
-        // The writing settings in groups that stay together (a label and its box...), in order: they flow left to right
-        // and a group that does not fit starts the next row (nothing is squeezed). Returns the rows used.
-        int layoutSettings (juce::Rectangle<int> area, bool apply);
-        int layoutCommands (juce::Rectangle<int> area, bool apply);   // the command strip flows the same way
+        juce::Rectangle<int> commandArea;      // the transport bar: play, record, tempo, playing switches, undo, export (drawn in paint)
+        juce::Rectangle<int> inspectorArea;    // the settings panel at the right (the part shown)
+        // The settings panel: a card (drawn by the box, with thin lines between its groups) that holds the controls
+        // (in `inspectorInner`) and the button that hides it. Hidden, it slides out to the right and leaves a thin
+        // strip with the button; the tab view gets the room and shows more bars (same zoom).
+        struct InspectorBox : juce::Component
+        {
+            std::vector<int> lines;            // y of the thin lines between its groups
+            void paint (juce::Graphics& g) override;
+        };
+        InspectorBox inspectorBox;
+        juce::Component inspectorInner;
+        juce::TextButton collapseButton;       // toggles: on = the settings panel is hidden
+        // The slide runs with the screen's frames (smooth); `inspectorMoving` while it runs.
+        std::function<void()> inspectorTick;
+        bool inspectorMoving = false;
+        juce::VBlankAttachment inspectorFrames { this, [this] (double) { if (inspectorMoving && inspectorTick) inspectorTick(); } };
+        float inspectorPos = 0.0f, inspectorFrom = 0.0f;   // 0 = shown .. 1 = hidden (eased while it moves)
+        double inspectorStart = 0.0;
+        static constexpr int kCollapsedWidth = 40;
+        int inspectorWidthNow() const { return kInspectorWidth - juce::roundToInt ((kInspectorWidth - kCollapsedWidth) * inspectorPos); }
+        void collapseClicked();
+        static constexpr int kTabRowHeight = 34;   // one string row of the tab view (the view is this tall per string)
+        int tabViewHeight() const { return 70 + kTabRowHeight * proc.instrument.numStrings(); }
+        static constexpr int kInspectorWidth = 288;
+        // Each returns what it needs (rows, or the height); apply = false only measures.
+        int layoutTransport (juce::Rectangle<int> area, bool apply);  // rows: 1, or 2 when the window is narrow
+        int layoutEditRow (juce::Rectangle<int> area, bool apply);    // rows of the edit buttons above the tab view
+        int layoutInspector (juce::Rectangle<int> area, bool apply);  // height of the settings panel
         bool loadingControls = false;
         int  liveString = -1;
 

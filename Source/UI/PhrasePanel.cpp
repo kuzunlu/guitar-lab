@@ -359,7 +359,9 @@ namespace gl
 
     void TabView::paint (juce::Graphics& g)
     {
-        g.fillAll (theme::panel);
+        // The tab view keeps the colours it had before the Studio Dark look (owner's wish); only the notes are new.
+        const juce::Colour viewBack { 0xff1f2229 }, gridCol { 0xff9aa0aa }, lineCol { 0xffd8d2c4 };
+        g.fillAll (viewBack);
 
         const int strings = proc.instrument.numStrings();
         const float rowH = (getHeight() - kTabTop - kTabBottom) / (float) strings;
@@ -420,7 +422,7 @@ namespace gl
             for (double b = s; b < s + len - 1e-9 && b <= toBeat + 1e-9; b += step)
             {
                 const bool barLine = b == s, beat = onGrid (b - s, 1.0);
-                g.setColour (barLine ? theme::textDim.withAlpha (0.7f) : theme::textDim.withAlpha (beat ? 0.25f : 0.1f));
+                g.setColour (barLine ? gridCol.withAlpha (0.7f) : gridCol.withAlpha (beat ? 0.25f : 0.1f));
                 g.drawVerticalLine ((int) beatToX (b), kTabTop, (float) getHeight());
             }
             const auto meter = meterText (bar), tempo = tempoText (bar);
@@ -492,7 +494,7 @@ namespace gl
         // String lines
         for (int s = 0; s < strings; ++s)
         {
-            g.setColour (theme::stringCol.withAlpha (0.35f));
+            g.setColour (lineCol.withAlpha (0.75f));   // the string lines stand out from the grid
             g.drawHorizontalLine ((int) (kTabTop + rowH * (s + 0.5f)), shownX (beatToX (0)), shownX (beatToX (length)));
         }
 
@@ -523,9 +525,15 @@ namespace gl
             g.drawVerticalLine ((int) x0, kTabTop, (float) getHeight() - kTabBottom);
         }
 
-        // Notes (zoomed far out: bars only, no text)
+        // Notes, one string row each: the label (fret and technique) in the top half, starting exactly where the note
+        // starts, and the length bar in the bottom half, so a label never hides how long a note is. A label with no
+        // room (the next note on its string starts first) is cut there. Zoomed far out: bars only, no text.
         const bool showText = pxPerBeat >= 14.0f;
         const auto& notes = proc.phrase.notes;
+        std::vector<std::vector<double>> startsOn ((size_t) strings);   // note starts per string, to find the next one
+        for (const auto& n : notes)
+            if (n.string < strings) startsOn[(size_t) n.string].push_back (n.start);
+        for (auto& v : startsOn) std::sort (v.begin(), v.end());
         for (int i = 0; i < (int) notes.size(); ++i)
         {
             const auto& n = notes[(size_t) i];
@@ -533,38 +541,47 @@ namespace gl
 
             const float x = beatToX (n.start);
             const float y = kTabTop + rowH * n.string;
+            const float mid = y + rowH * 0.5f;                 // the string line
             const float w = (float) n.length * pxPerBeat;
             const bool marked = i == selected || isSelected (i);
 
-            g.setColour (marked ? theme::accent.withAlpha (0.55f) : theme::noteBar);
-            g.fillRoundedRectangle (x, y + rowH * 0.3f, std::max (3.0f, w - 2.0f), rowH * 0.4f, 3.0f);
+            const float barTop = mid + 1.5f, barH = std::max (4.0f, rowH * 0.36f);
+            g.setColour (marked ? theme::accent.withAlpha (0.9f) : theme::noteBar);
+            g.fillRoundedRectangle (x, barTop, std::max (2.0f, w - 2.0f), barH, juce::jmin (3.0f, barH * 0.4f));
             // Tremolo picking: a small slash on the bar for every pick.
             if (n.tremolo > 0 && pxPerBeat / (float) n.tremolo >= 3.0f)
             {
-                g.setColour ((marked ? theme::accent : theme::text).withAlpha (0.7f));
+                g.setColour ((marked ? theme::onAccent : theme::text).withAlpha (0.7f));
                 for (double t = 0.0; t < n.length - 1.0e-9; t += 1.0 / n.tremolo)
                 {
                     const float tx = x + (float) t * pxPerBeat + 2.0f;
-                    g.drawLine (tx - 1.5f, y + rowH * 0.68f, tx + 1.5f, y + rowH * 0.32f, 1.2f);
+                    g.drawLine (tx - 1.5f, barTop + barH - 1.0f, tx + 1.5f, barTop + 1.0f, 1.2f);
                 }
             }
             if (! showText) continue;
 
             const auto text = juce::String (noteTabText (n, slideTargetFollows (proc.phrase, n)));
-            const juce::FontOptions font (juce::jmin (14.0f, rowH * 0.8f), juce::Font::bold);
-            const float tw = juce::GlyphArrangement::getStringWidth (font, text) + 6.0f;
+            const juce::FontOptions font (juce::jmin (16.0f, rowH * 0.5f), juce::Font::bold);
+            const float tw = juce::GlyphArrangement::getStringWidth (font, text) + 3.0f;
+            const auto& row = startsOn[(size_t) n.string];
+            const auto next = std::upper_bound (row.begin(), row.end(), n.start + 1.0e-9);
+            const float room = next == row.end() ? 1.0e6f : (float) (*next - n.start) * pxPerBeat - 2.0f;
 
-            g.setColour (theme::panel);
-            g.fillRect (x, y + 2, tw, rowH - 4);
-            g.setColour (marked ? theme::accent : theme::text);
-            g.setFont (font);
-            g.drawText (text, juce::Rectangle<float> (x, y, tw, rowH), juce::Justification::centred, false);
-
-            // Pick stroke, small, right after the fret: an open box (down) or a V (up), like the sheet music.
-            if (n.pick == 1 || n.pick == 2)
+            const auto labelArea = juce::Rectangle<float> (x, y, std::max (0.0f, std::min (tw, room)), mid - y);
             {
-                const float s = juce::jmin (8.0f, rowH * 0.45f);
-                const float px = x + tw + 1.0f, py = y + (rowH - s) * 0.5f;
+                juce::Graphics::ScopedSaveState keep (g);
+                g.reduceClipRegion (labelArea.toNearestIntEdges());
+                g.setColour (marked ? theme::accent : theme::text);
+                g.setFont (font);
+                g.drawText (text, labelArea.withWidth (tw), juce::Justification::bottomLeft, false);
+            }
+
+            // Pick stroke, small, right after the fret (when there is room): an open box (down) or a V (up).
+            if ((n.pick == 1 || n.pick == 2) && tw + juce::jmin (8.0f, rowH * 0.3f) + 2.0f <= room)
+            {
+                const float s = juce::jmin (8.0f, rowH * 0.3f);
+                const float px = x + tw + 1.0f, py = mid - s - 2.0f;
+                g.setColour (marked ? theme::accent : theme::text);
                 juce::Path mark;
                 if (n.pick == 1)
                 {
@@ -589,7 +606,7 @@ namespace gl
         for (const auto& b : tuplets)
         {
             if (! b.tag.intersects (clip.toFloat())) continue;
-            g.setColour (theme::panel);
+            g.setColour (viewBack);
             g.fillRoundedRectangle (b.tag, 3.0f);
             g.setColour (theme::timeSig);
             g.drawRoundedRectangle (b.tag, 3.0f, 1.0f);
@@ -606,7 +623,7 @@ namespace gl
             g.fillPath (dashed);
             if (const auto tag = selectionTag(); ! tag.isEmpty())
             {
-                g.setColour (theme::panel);
+                g.setColour (viewBack);
                 g.fillRoundedRectangle (tag, 3.0f);
                 g.setColour (theme::accent);
                 g.drawRoundedRectangle (tag, 3.0f, 1.0f);
@@ -1060,7 +1077,17 @@ namespace gl
             "Replace and insert: click a written note in the tab view, then play: your note replaces it (same spot and "
             "length). The notes you play after it are inserted: everything after them, on all strings, moves to the right "
             "(Enter inserts a rest). Click an empty place in the tab view to stop inserting.");
-        writeToggle.onClick = [this] { insertMode = false; };
+        writeToggle.onClick = [this]
+        {
+            insertMode = false;
+            if (! writeToggle.getToggleState())
+            {
+                tab.selection.clear();   // so the settings panel no longer changes notes either
+                tab.selected = -1;
+                tab.repaint();
+            }
+            showWriteState();
+        };
         addAndMakeVisible (writeToggle);
 
         directionBox.addItem ("Guitar: melody", 1);
@@ -1491,12 +1518,12 @@ namespace gl
                                          "With a loop section marked, Play stays inside it.");
         addAndMakeVisible (playFromCursorToggle);
         tapButton.setTooltip ("Tap tempo (key T)\nTap in time, at least twice: the tempo becomes the average of your last taps, "
-                              "rounded to a whole number (40 to 300 BPM). A pause of 2 seconds starts a new count.\n"
+                              "rounded to a whole number (1 to 300 BPM). A pause of 2 seconds starts a new count.\n"
                               "It sets the internal tempo (also in MIDI / Sound settings), used by Play, the metronome and "
                               "strums when the DAW does not set the tempo.");
         tapButton.onClick = [this] { tapTempo(); };
         addAndMakeVisible (tapButton);
-        tempoBox.setTooltip ("Tempo (BPM) at the cursor\nClick and type the tempo, then Enter: a whole number from 40 to 300. Or tap it with Tap.\n"
+        tempoBox.setTooltip ("Tempo (BPM) at the cursor\nClick and type the tempo, then Enter: a whole number from 1 to 300. Or tap it with Tap.\n"
                              "It is set from the cursor's bar on, until the next change (the ruler shows 'Tempo 140' where one starts): "
                              "in bar 1 it is the internal tempo (as in MIDI / Sound settings), in a later bar a tempo change.\n"
                              "Play, the metronome and count-in follow the changes; when the DAW plays with Sync on, its tempo rules. "
@@ -1507,6 +1534,13 @@ namespace gl
         tempoBox.onEditorShow = [this] { if (auto* ed = tempoBox.getCurrentTextEditor()) ed->setInputRestrictions (3, "0123456789"); };
         tempoBox.onTextChange = [this] { if (const int v = tempoBox.getText().getIntValue(); v > 0) setTempo (v); };
         addAndMakeVisible (tempoBox);
+
+        // The transport bar's look: round Play / Record buttons, the playing switches as pills.
+        playButton.getProperties().set ("look", "round");
+        recordButton.getProperties().set ("look", "round");
+        recordButton.getProperties().set ("icon", "record");
+        for (auto* t : { &playFromCursorToggle, &countInToggle, &loopToggle, &metronomeToggle, &tapBackingToggle })
+            t->getProperties().set ("look", "pill");
 
         exportButton.setTooltip ("Export\nSaves the phrase as a file:\n"
                                  "  - MIDI (.mid): every pitch bend, slide, vibrato and keyswitch, for your DAW.\n"
@@ -1857,6 +1891,7 @@ namespace gl
         tabViewport.setViewedComponent (&tabContent, false);
         tabViewport.onScroll = [this] { placeTab(); };
         tabViewport.setScrollBarsShown (false, true);
+        tabViewport.getHorizontalScrollBar().setColour (juce::ScrollBar::thumbColourId, theme::accent);
         tabViewport.getProperties().set ("tipOutside", true);   // its tooltips go above or below it (Tooltip.h)
         addAndMakeVisible (tabViewport);
 
@@ -1895,12 +1930,77 @@ namespace gl
         autoFit = w.phraseAutoFit;
         restoreViewX = w.phraseViewX;
         updateLoopButton();
+
+        // The settings panel's controls live in its card, so hiding it slides them out of view together.
+        for (juce::Component* c : std::initializer_list<juce::Component*> {
+                 &writeToggle, &stepLabel, &snapLabel, &stepBox, &snapBox, &rhythmButton, &techniqueLabel, &pickLabel,
+                 &techniqueBox, &pickBox, &velLabel, &velocity, &bendUpButton, &bendDownButton, &bendQuarterButton,
+                 &slideUpButton, &slideDownButton, &slidePickToggle, &letRingToggle, &palmMuteToggle, &vibratoToggle,
+                 &vibShapeBox, &vibSyncBox, &vibDepth, &vibRate, &tremoloLabel, &tremoloBox, &strumLabel, &strumMs,
+                 &chordButton, &directionBox, &nextStepButton, &barsLabel, &barsBox, &pickupBox, &timeLabel, &timeBox,
+                 &groupsBox, &keyLabel, &keyBox, &curveToggle, &tonnetzToggle })
+            inspectorInner.addChildComponent (c);   // keeps each control's own shown / hidden state
+        inspectorBox.addAndMakeVisible (inspectorInner);
+        collapseButton.setClickingTogglesState (true);
+        collapseButton.getProperties().set ("icon", "menu");
+        collapseButton.setTooltip ("Hide or show the settings\n"
+                                   "Slides the settings panel out to the right (and back). The tab view gets the room and "
+                                   "shows more bars at the same zoom. Everything set there stays as it is.");
+        collapseButton.onClick = [this] { collapseClicked(); };
+        inspectorBox.addAndMakeVisible (collapseButton);
+        addAndMakeVisible (inspectorBox);
+        inspectorTick = [this]
+        {
+            const double t = juce::jlimit (0.0, 1.0, (juce::Time::getMillisecondCounterHiRes() - inspectorStart) / 260.0);
+            const double e = t < 0.5 ? 2.0 * t * t : 1.0 - std::pow (-2.0 * t + 2.0, 2.0) * 0.5;   // ease in and out
+            const float to = collapseButton.getToggleState() ? 1.0f : 0.0f;
+            inspectorPos = inspectorFrom + (to - inspectorFrom) * (float) e;
+            if (t >= 1.0)
+            {
+                inspectorMoving = false;
+                inspectorPos = to;
+            }
+            resized();
+            if (t >= 1.0 && onHeightChanged) onHeightChanged();
+        };
+        memory.remember (collapseButton, "settingsHidden");
+        inspectorPos = collapseButton.getToggleState() ? 1.0f : 0.0f;
         refresh();
+    }
+
+    void PhrasePanel::collapseClicked()
+    {
+        // The tab keeps its zoom: a tab fitted to the width stays at the size it has now (it is not fitted again).
+        if (autoFit)
+        {
+            zoom = tab.pxPerBeat / kPxPerBeat;
+            autoFit = false;
+        }
+        inspectorFrom = inspectorPos;
+        inspectorStart = juce::Time::getMillisecondCounterHiRes();
+        inspectorMoving = true;
+    }
+
+    void PhrasePanel::InspectorBox::paint (juce::Graphics& g)
+    {
+        const auto r = getLocalBounds().toFloat();
+        g.setColour (theme::panel);
+        g.fillRoundedRectangle (r, 10.0f);
+        g.setColour (juce::Colour (0xff1f2229));
+        g.drawRoundedRectangle (r.reduced (0.5f), 10.0f, 1.0f);
+        if (getChildComponent (0) != nullptr && getChildComponent (0)->isVisible())
+            for (const int y : lines)
+                g.fillRect (14, y, kInspectorWidth - 28, 1);
     }
 
     void PhrasePanel::restoreUi()
     {
         memory.restoreAll();
+        if (! inspectorMoving)
+        {
+            inspectorPos = collapseButton.getToggleState() ? 1.0f : 0.0f;
+            resized();
+        }
         refresh();
     }
 
@@ -2204,7 +2304,7 @@ namespace gl
     void PhrasePanel::setTempo (int bpm)
     {
         // From the cursor's bar on: bar 1 (or the pickup) is the Tempo setting itself; a later bar gets a tempo change.
-        bpm = juce::jlimit (40, 300, bpm);
+        bpm = juce::jlimit (1, 300, bpm);
         const int bar = proc.phrase.barAt (tab.cursor);
         const double first = proc.params.getRawParameterValue (ParamIDs::internalBpm)->load();
         if (bar <= 0)
@@ -2240,7 +2340,7 @@ namespace gl
             return;
         }
         const double each = (taps.back() - taps.front()) / (double) (taps.size() - 1);
-        const int bpm = juce::jlimit (40, 300, (int) std::lround (60000.0 / each));
+        const int bpm = juce::jlimit (1, 300, (int) std::lround (60000.0 / each));
         setTempo (bpm);
         statusLabel.setText ("Tempo " + juce::String (bpm) + " BPM (from " + juce::String ((int) taps.size()) + " taps).", juce::dontSendNotification);
     }
@@ -2308,8 +2408,58 @@ namespace gl
         commit();
     }
 
+    void PhrasePanel::showWriteState()
+    {
+        // No clicks, keys or edit buttons reach the tab while Write mode is off (Play, Undo and the neck still work).
+        const bool on = writeToggle.getToggleState();
+        tabViewport.setAlpha (on ? 1.0f : 0.5f);
+        tabViewport.setEnabled (on);
+        for (auto* b : { &deleteButton, &cutButton, &copyButton, &pasteButton, &earlierButton, &laterButton, &pitchUpButton,
+                         &pitchDownButton, &shorterButton, &longerButton, &tapRhythmButton })
+            b->setEnabled (on);
+    }
+
     void PhrasePanel::commit()
     {
+        // One note per string at a time: two notes on one string that start together would both sound (one MIDI
+        // channel per string). Keep the selected one (just written or moved), else the newest; the other goes.
+        {
+            auto& notes = proc.phrase.notes;
+            std::vector<int> order ((size_t) notes.size());
+            for (int i = 0; i < (int) order.size(); ++i) order[(size_t) i] = i;
+            std::sort (order.begin(), order.end(), [&] (int a, int b)
+                       { const auto& x = notes[(size_t) a]; const auto& y = notes[(size_t) b];
+                         return x.string != y.string ? x.string < y.string : x.start != y.start ? x.start < y.start : a < b; });
+            std::vector<bool> gone (notes.size(), false);
+            auto chosen = [&] (int i) { return i == tab.selected || tab.isSelected (i); };
+            for (size_t k = 0; k + 1 < order.size(); ++k)
+            {
+                int a = order[k];
+                for (size_t m = k + 1; m < order.size(); ++m)
+                {
+                    const int b = order[m];
+                    if (notes[(size_t) b].string != notes[(size_t) a].string
+                        || std::abs (notes[(size_t) b].start - notes[(size_t) a].start) > 1.0e-6) break;
+                    if (gone[(size_t) a] || gone[(size_t) b]) continue;
+                    const bool keepA = chosen (a) && ! chosen (b);
+                    gone[(size_t) (keepA ? b : a)] = true;
+                    if (! keepA) a = b;
+                }
+            }
+            if (std::find (gone.begin(), gone.end(), true) != gone.end())
+            {
+                std::vector<int> newIndex (notes.size(), -1);
+                std::vector<NoteEvent> kept;
+                for (size_t i = 0; i < notes.size(); ++i)
+                    if (! gone[i]) { newIndex[i] = (int) kept.size(); kept.push_back (notes[i]); }
+                notes = std::move (kept);
+                auto remap = [&] (int i) { return i >= 0 && i < (int) newIndex.size() ? newIndex[(size_t) i] : -1; };
+                tab.selected = remap (tab.selected);
+                std::vector<int> sel;
+                for (int i : tab.selection) if (const int j = remap (i); j >= 0) sel.push_back (j);
+                tab.selection = sel;
+            }
+        }
         proc.phrase.sort();
         proc.phraseChanged();
         refresh();
@@ -3780,7 +3930,7 @@ namespace gl
         const auto r = writePolyrhythmAt (proc.phrase, proc.instrument, poly, tab.cursor, cycles, firstBpm, asHeard);
         if (r.firstBpm > 0.0)   // written from bar 1: its tempo is the Tempo setting
             if (auto* p = proc.params.getParameter (ParamIDs::internalBpm))
-                p->setValueNotifyingHost (p->convertTo0to1 ((float) juce::jlimit (40.0, 300.0, r.firstBpm)));
+                p->setValueNotifyingHost (p->convertTo0to1 ((float) juce::jlimit (1.0, 300.0, r.firstBpm)));
         // The cursor goes after it; the phrase grows so the cursor stays inside it (up to 512 bars).
         growToHold (proc.phrase, r.end);
         tab.cursor = std::min (r.end, proc.phrase.lengthBeats - stepBeats());
@@ -3829,15 +3979,6 @@ namespace gl
         statusLabel.setText (juce::String (count) + " notes re-timed to " + juce::String (polyName (poly)) + " ("
                              + juce::String (cycles) + (cycles == 1 ? " cycle" : " cycles") + "). Undo takes it back.",
                              juce::dontSendNotification);
-    }
-
-    int PhrasePanel::heightFor (int width)
-    {
-        // Tab view, command bar, the rows of settings (as many as this width needs), the ideas, the Tonnetz.
-        const int commandRows = layoutCommands ({ 12, 0, width - 24, 1000 }, false);
-        const int rows = layoutSettings ({ 6, 0, width - 12, 1000 }, false);
-        return 12 + kTabViewHeight + 6 + (commandRows * 30 + 4) + 6 + rows * 30 + kIdeasHeight + 4
-             + (tonnetzToggle.getToggleState() ? kTonnetzHeight + 4 : 0) + (curveToggle.getToggleState() ? kCurveHeight + 6 : 0);
     }
 
     // -----------------------------------------------------------------------
@@ -3964,12 +4105,19 @@ namespace gl
 
     void PhrasePanel::fretDragged (FretPos start, double bend, double slide)
     {
+        dragWrite.add (bend, slide);
+        // While a slide runs, the bend stays where it rested (a hand drifting up or down does not bend the sound),
+        // and while a bend runs, the fret stays where the slide stopped.
+        if (! dragWrite.runs.empty())
+        {
+            const auto& r = dragWrite.runs.back();
+            (r.slide ? bend : slide) = (double) std::lround (r.otherRest);
+        }
         proc.liveBend (start.string, bend + slide);
 
         // Show what a release would write: every move of the drag, in order (up and down = a bend in half steps, picked
         // once; along the string = slides from fret to fret; one drag may chain them).
         FretboardComponent::DragHint hint { start.string, start.fret + slide, (float) bend, {} };
-        dragWrite.add (bend, slide);
         const auto moves = dragWrite.moves();
         hint.label = movesText (moves, start.fret);
         if (! moves.empty() && dragWrite.forChord) hint.label = "in the chord: " + hint.label;
@@ -4258,9 +4406,9 @@ namespace gl
         const double bpm = proc.params.getRawParameterValue (ParamIDs::internalBpm)->load();
 
         juce::MidiMessageSequence seq;
-        seq.addEvent (juce::MidiMessage::tempoMetaEvent ((int) (60000000.0 / bpm)), 0);
+        seq.addEvent (juce::MidiMessage::tempoMetaEvent (std::min (0xFFFFFF, (int) (60000000.0 / bpm))), 0);   // a MIDI file holds 3.6 BPM at the slowest
         for (const auto& t : proc.phrase.tempos)   // and every tempo change, at its bar
-            seq.addEvent (juce::MidiMessage::tempoMetaEvent ((int) (60000000.0 / t.bpm)), std::round (proc.phrase.barStart (t.bar) * ppq));
+            seq.addEvent (juce::MidiMessage::tempoMetaEvent (std::min (0xFFFFFF, (int) (60000000.0 / t.bpm))), std::round (proc.phrase.barStart (t.bar) * ppq));
         seq.addEvent (juce::MidiMessage::timeSignatureMetaEvent (proc.phrase.beatsPerBar, proc.phrase.beatUnit), 0);
         for (const auto& m : proc.phrase.meters)   // and every change, at its bar
             seq.addEvent (juce::MidiMessage::timeSignatureMetaEvent (m.beatsPerBar, m.beatUnit), std::round (proc.phrase.barStart (m.bar) * ppq));
@@ -4991,11 +5139,13 @@ namespace gl
     void PhrasePanel::paint (juce::Graphics& g)
     {
         g.fillAll (theme::background);
-        // The command bar (play, record, edit, export) on a strip of its own, apart from the writing settings.
-        g.setColour (theme::panel);
-        g.fillRoundedRectangle (commandArea.toFloat(), 6.0f);
+
+        // The transport bar (play, record, tempo, playing switches, undo, export) across the whole width.
+        g.setColour (juce::Colour (0xff121418));
+        g.fillRect (commandArea);
         g.setColour (theme::outline);
-        g.drawRoundedRectangle (commandArea.toFloat().reduced (0.5f), 6.0f, 1.0f);
+        g.fillRect (commandArea.withHeight (1));
+        g.fillRect (commandArea.withTop (commandArea.getBottom() - 1));
     }
 
     namespace
@@ -5003,11 +5153,11 @@ namespace gl
         using FlowItem = std::pair<juce::Component*, int>;   // a control and its width
 
         // Lays groups of controls left to right; a group that does not fit starts the next row (a group is never split
-        // or squeezed). `stretch` (optional) takes the rest of its row. Returns the rows used.
+        // or squeezed). Returns the rows used.
         int flowGroups (const std::vector<std::vector<FlowItem>>& groups, juce::Rectangle<int> area, bool apply,
-                        int groupGap, juce::Component* stretch = nullptr)
+                        int groupGap, int rowHeight = 28)
         {
-            constexpr int itemGap = 4, rowHeight = 26, rowGap = 4;
+            constexpr int itemGap = 4, rowGap = 6;
             int rows = 1, x = area.getX(), y = area.getY();
             for (const auto& group : groups)
             {
@@ -5021,87 +5171,208 @@ namespace gl
                 }
                 for (const auto& [c, w] : group)
                 {
-                    const int shown = c == stretch ? std::max (w, area.getRight() - x) : w;
-                    if (apply) c->setBounds (x, y, shown, rowHeight);
-                    x += shown + itemGap;
+                    if (apply) c->setBounds (x, y, w, rowHeight);
+                    x += w + itemGap;
                 }
                 x += groupGap - itemGap;
             }
             return rows;
         }
+
+        // A row of controls, each centred in a row of height `rowHeight` (round buttons are taller than the rest).
+        struct TransportItem { juce::Component* c; int width, height; };
+
+        int itemsWidth (const std::vector<TransportItem>& items, int gap)
+        {
+            int w = -gap;
+            for (const auto& i : items) w += i.width + gap;
+            return w;
+        }
+
+        void placeItems (const std::vector<TransportItem>& items, int x, int y, int rowHeight, int gap)
+        {
+            for (const auto& i : items)
+            {
+                i.c->setBounds (x, y + (rowHeight - i.height) / 2, i.width, i.height);
+                x += i.width + gap;
+            }
+        }
     }
 
-    int PhrasePanel::layoutSettings (juce::Rectangle<int> area, bool apply)
+    int PhrasePanel::layoutTransport (juce::Rectangle<int> area, bool apply)
     {
-        // Every check box together first (writing, then playing and view), then the rest.
-        return flowGroups ({
-            { { &writeToggle, 110 }, { &vibratoToggle, 74 }, { &letRingToggle, 80 }, { &palmMuteToggle, 90 }, { &slidePickToggle, 80 } },
-            { { &playFromCursorToggle, 98 }, { &countInToggle, 88 }, { &loopToggle, 104 }, { &metronomeToggle, 98 },
-              { &tapBackingToggle, 84 }, { &curveToggle, 70 }, { &tonnetzToggle, 80 } },
-            { { &stepLabel, 40 }, { &stepBox, 80 } },
-            { { &rhythmButton, 78 } },
-            { { &techniqueLabel, 72 }, { &techniqueBox, 150 } },
-            { { &velLabel, 60 }, { &velocity, 170 } },
-            { { &bendUpButton, 92 }, { &bendDownButton, 110 }, { &bendQuarterButton, 76 } },
-            { { &slideUpButton, 92 }, { &slideDownButton, 104 } },
-            { { &vibratoLabel, 56 }, { &vibShapeBox, 82 }, { &vibDepth, 200 }, { &vibRate, 170 }, { &vibSyncBox, 64 } },
-            { { &tremoloLabel, 56 }, { &tremoloBox, 76 } },
-            { { &strumLabel, 44 }, { &strumMs, 150 } },
-            { { &chordButton, 90 }, { &directionBox, 120 }, { &nextStepButton, 76 } },
-            { { &pickLabel, 32 }, { &pickBox, 76 } },
-            { { &snapLabel, 40 }, { &snapBox, 80 } },
-            { { &tapKeysLabel, 60 }, { &tapKeysBox, 34 } },
-            { { &barsLabel, 52 }, { &barsBox, 90 }, { &pickupBox, 130 } },
-            { { &timeLabel, 34 }, { &timeBox, 66 }, { &groupsBox, 96 } },
-            { { &keyLabel, 28 }, { &keyBox, 120 } },
-        }, area, apply, 12);
+        // Left: play and record, the tempo, the playing switches. Right: undo, clear and getting the phrase out.
+        // One row when it fits, else the right part goes to a second row.
+        constexpr int gap = 6, rowHeight = 48;
+        const std::vector<TransportItem> left {
+            { &playButton, 40, 40 }, { &recordButton, 40, 40 }, { &tempoBox, 52, 30 }, { &tapButton, 48, 30 },
+            { &playFromCursorToggle, 92, 28 }, { &countInToggle, 76, 28 }, { &loopToggle, 98, 28 },
+            { &metronomeToggle, 90, 28 }, { &tapBackingToggle, 74, 28 } };
+        const std::vector<TransportItem> right {
+            { &undoButton, 58, 30 }, { &clearButton, 58, 30 }, { &exportButton, 88, 32 }, { &dragArea, 146, 32 },
+            { &toReharmButton, 118, 32 } };
+        const int lw = itemsWidth (left, gap) + 3 * 10, rw = itemsWidth (right, gap) + 10; // + the wider gaps between groups
+        const int rows = lw + 24 + rw <= area.getWidth() ? 1 : 2;
+        if (apply)
+        {
+            // Wider gaps after Record guitar, after Tap, and after Clear.
+            int x = area.getX();
+            const int y = area.getY();
+            placeItems ({ left[0], left[1] }, x, y, rowHeight, gap);
+            x += 40 + gap + 40 + 16;
+            placeItems ({ left[2], left[3] }, x, y, rowHeight, 4);
+            x += 52 + 4 + 48 + 16;
+            placeItems ({ left.begin() + 4, left.end() }, x, y, rowHeight, gap);
+
+            const int ry = rows == 1 ? y : y + rowHeight + 4;
+            int rx = rows == 1 ? area.getRight() - rw : area.getX();
+            placeItems ({ right[0], right[1] }, rx, ry, rowHeight, 4);
+            rx += 58 + 4 + 58 + 14;
+            placeItems ({ right.begin() + 2, right.end() }, rx, ry, rowHeight, gap);
+        }
+        return rows;
     }
 
-    int PhrasePanel::layoutCommands (juce::Rectangle<int> area, bool apply)
+    int PhrasePanel::layoutEditRow (juce::Rectangle<int> area, bool apply)
     {
-        // Playing and recording, then editing, then getting the phrase out; the status text takes the rest of its row.
+        // Editing the selection, moving it, tapping a rhythm, zooming.
         return flowGroups ({
-            { { &playButton, 70 }, { &recordButton, 112 } },
-            { { &tempoBox, 40 }, { &tapButton, 44 } },
-            { { &exportButton, 100 }, { &dragArea, 120 }, { &toReharmButton, 110 } },
-            { { &undoButton, 60 }, { &clearButton, 60 } },
-            { { &deleteButton, 90 }, { &cutButton, 44 }, { &copyButton, 50 }, { &pasteButton, 52 } },
-            { { &editLabel, 66 }, { &earlierButton, 28 }, { &laterButton, 28 }, { &pitchUpButton, 32 }, { &pitchDownButton, 32 },
-              { &shorterButton, 62 }, { &longerButton, 58 }, { &tapRhythmButton, 86 } },
-            { { &zoomLabel, 44 }, { &zoomOutButton, 28 }, { &zoomInButton, 28 }, { &zoomFitButton, 40 } },
-            { { &statusLabel, 260 } },
-        }, area, apply, 16, &statusLabel);
+            { { &deleteButton, 92 }, { &cutButton, 46 }, { &copyButton, 52 }, { &pasteButton, 54 } },
+            { { &editLabel, 66 }, { &earlierButton, 28 }, { &laterButton, 28 }, { &pitchUpButton, 34 }, { &pitchDownButton, 34 },
+              { &shorterButton, 64 }, { &longerButton, 60 } },
+            { { &tapRhythmButton, 88 }, { &tapKeysBox, 40 } },
+            { { &zoomLabel, 44 }, { &zoomOutButton, 30 }, { &zoomInButton, 30 }, { &zoomFitButton, 42 } },
+        }, area, apply, 14);
+    }
+
+    int PhrasePanel::layoutInspector (juce::Rectangle<int> area, bool apply)
+    {
+        // One column, top to bottom: writing, the note, bends and slides, vibrato and tremolo, chords, the form of the
+        // phrase, the views. Small captions sit over their boxes; thin lines (drawn in paint) split the groups.
+        constexpr int row = 28, caption = 15, gap = 8;
+        const int x = area.getX(), w = area.getWidth();
+        int y = area.getY();
+        std::vector<int> lines;
+
+        auto cols = [&] (std::initializer_list<juce::Component*> items, int h)
+        {
+            const int n = (int) items.size(), cw = (w - (n - 1) * 6) / n;
+            int i = 0;
+            for (auto* c : items)
+            {
+                if (c != nullptr && apply) c->setBounds (x + i * (cw + 6), y, cw, h);
+                ++i;
+            }
+            y += h + gap;
+        };
+        auto captions = [&] (std::initializer_list<juce::Label*> items)
+        {
+            if (apply)
+                for (auto* l : items)
+                    if (l != nullptr)
+                    {
+                        l->setFont (juce::FontOptions (12.0f));
+                        l->setColour (juce::Label::textColourId, theme::textDim);
+                        l->setJustificationType (juce::Justification::bottomLeft);
+                        l->setBorderSize ({ 0, 1, 0, 0 });
+                    }
+            const int n = (int) items.size();
+            const int cw = (w - (n - 1) * 6) / n;
+            int i = 0;
+            for (auto* l : items)
+            {
+                if (l != nullptr && apply) l->setBounds (x + i * (cw + 6), y, cw, caption);
+                ++i;
+            }
+            y += caption + 3;
+        };
+        auto line = [&] { lines.push_back (y + 2); y += 5 + gap; };
+
+        if (apply) writeToggle.setBounds (x + 32, y, w - 32, 26);   // the hide button sits before it
+        y += 26 + gap;
+        captions ({ &stepLabel, &snapLabel, nullptr });
+        cols ({ &stepBox, &snapBox, &rhythmButton }, row);
+        captions ({ &techniqueLabel, &pickLabel });
+        cols ({ &techniqueBox, &pickBox }, row);
+        captions ({ &velLabel });
+        cols ({ &velocity }, 24);
+        cols ({ &bendUpButton, &bendDownButton, &bendQuarterButton }, row);
+        cols ({ &slideUpButton, &slideDownButton, &slidePickToggle }, row);
+        cols ({ &letRingToggle, &palmMuteToggle }, 26);
+        line();
+        cols ({ &vibratoToggle, &vibShapeBox, &vibSyncBox }, row);
+        cols ({ &vibDepth }, 24);
+        cols ({ &vibRate }, 24);
+        captions ({ &tremoloLabel });
+        cols ({ &tremoloBox }, row);
+        line();
+        captions ({ &strumLabel });
+        cols ({ &strumMs }, 24);
+        cols ({ &chordButton, &directionBox, &nextStepButton }, row);
+        line();
+        captions ({ &barsLabel, nullptr });
+        cols ({ &barsBox, &pickupBox }, row);
+        captions ({ &timeLabel, nullptr });
+        cols ({ &timeBox, &groupsBox }, row);
+        captions ({ &keyLabel });
+        cols ({ &keyBox }, row);
+        line();
+        cols ({ &curveToggle, &tonnetzToggle }, 26);
+
+        if (apply) inspectorBox.lines = lines;
+        return y - gap - area.getY();
+    }
+
+    int PhrasePanel::heightFor (int width)
+    {
+        // The transport bar, then the left column (edit row, tab view, curve, ideas, Tonnetz) beside the settings panel.
+        const int transport = layoutTransport ({ 20, 0, width - 40, 1000 }, false) == 1 ? 60 : 112;
+        const int leftWidth = width - 40 - 16 - inspectorWidthNow();
+        const int editRows = layoutEditRow ({ 0, 0, leftWidth, 1000 }, false);
+        const int left = editRows * 34 + 4 + tabViewHeight() + 22 + (curveToggle.getToggleState() ? kCurveHeight + 10 : 0)
+                       + kIdeasHeight + (tonnetzToggle.getToggleState() ? 10 + kTonnetzHeight : 0);
+        const int right = layoutInspector ({ 0, 0, kInspectorWidth - 28, 1000 }, false) + 28;
+        return transport + 14 + std::max (left, right) + 16;
     }
 
     void PhrasePanel::resized()
     {
-        auto r = getLocalBounds().reduced (6);
+        auto r = getLocalBounds();
+        vibratoLabel.setVisible (false);   // the Vibrato switch names its group in the settings panel
+        showWriteState();
+        tapKeysLabel.setVisible (false);   // the key box next to Tap rhythm has the same tooltip
 
-        // The tab view comes first (right under the fretboard); it gets what the rest below does not need.
-        const int commandRows = layoutCommands ({ r.getX() + 6, 0, r.getWidth() - 12, 1000 }, false);
-        const int rows = layoutSettings ({ r.getX(), 0, r.getWidth(), 1000 }, false);
-        const int curveHeight = curveToggle.getToggleState() ? kCurveHeight + 6 : 0;
-        const int below = 6 + (commandRows * 30 + 4) + 6 + rows * 30 + kIdeasHeight + 4
-                        + (tonnetzToggle.getToggleState() ? kTonnetzHeight + 4 : 0) + curveHeight;
-        tabViewport.setBounds (r.removeFromTop (std::max (kTabViewHeight, r.getHeight() - below)));
-        r.removeFromTop (6);
+        const int transportRows = layoutTransport ({ 20, 0, r.getWidth() - 40, 1000 }, false);
+        commandArea = r.removeFromTop (transportRows == 1 ? 60 : 112);
+        layoutTransport (commandArea.reduced (20, 6), true);
+
+        r = r.withTrimmedTop (14).reduced (20, 0).withTrimmedBottom (16);
+        const int inspectorH = layoutInspector ({ 0, 0, kInspectorWidth - 28, 1000 }, false) + 28;
+        inspectorArea = r.removeFromRight (inspectorWidthNow()).withHeight (inspectorH);
+        inspectorBox.setBounds (inspectorArea);
+        inspectorInner.setBounds (0, 0, kInspectorWidth, inspectorH);
+        inspectorInner.setVisible (inspectorPos < 1.0f);
+        layoutInspector ({ 14, 14, kInspectorWidth - 28, inspectorH - 28 }, true);
+        collapseButton.setBounds (4, 11, 32, 32);   // room for the symbol while it turns
+        collapseButton.getProperties().set ("turn", inspectorPos);   // the symbol turns 90 degrees with the slide
+        collapseButton.repaint();
+        r.removeFromRight (16);
+
+        // The left column: the edit row, then the tab view (it takes the height the rest does not need).
+        const int editRows = layoutEditRow ({ 0, 0, r.getWidth(), 1000 }, false);
+        layoutEditRow (r.removeFromTop (editRows * 34 - 6), true);
+        r.removeFromTop (10);
+        tabViewport.setBounds (r.removeFromTop (tabViewHeight()));
+        statusLabel.setBounds (r.removeFromTop (22).withTrimmedTop (4));
+
         curve.setVisible (curveToggle.getToggleState());
         if (curveToggle.getToggleState())
         {
+            r.removeFromTop (10);
             curve.setBounds (r.removeFromTop (kCurveHeight));
-            r.removeFromTop (6);
         }
 
-        // The command bar, on a strip of its own (drawn in paint); it flows into as many rows as the width needs.
-        commandArea = r.removeFromTop (commandRows * 30 + 4);
-        r.removeFromTop (6);
-        layoutCommands (commandArea.reduced (6, 4), true);
-
-        // The writing settings: they flow into as many rows as the width needs.
-        layoutSettings (r.removeFromTop (rows * 30), true);
-
         auto e = r.removeFromTop (kIdeasHeight);
-        r.removeFromTop (4);
         auto buttons = e.removeFromLeft (330).withTrimmedTop (18);
         auto top = buttons.removeFromTop (24);
         recommendButton.setBounds (top.removeFromLeft (100));
@@ -5121,14 +5392,15 @@ namespace gl
         tonnetz.setVisible (tonnetzToggle.getToggleState());
         if (tonnetzToggle.getToggleState())
         {
-            tonnetz.setBounds (r.removeFromBottom (kTonnetzHeight));
-            r.removeFromBottom (4);
+            r.removeFromTop (10);
+            tonnetz.setBounds (r.removeFromTop (kTonnetzHeight));
         }
 
         e.removeFromLeft (4);
         ideaStrip.setBounds (e);
 
-        refresh();
+        if (inspectorMoving) placeTab();   // while the settings slide: only the tab view's width changes (smooth)
+        else refresh();
         if (restoreViewX >= 0 && tabViewport.getWidth() > 0)
         {
             tabViewport.setViewPosition (restoreViewX, 0);

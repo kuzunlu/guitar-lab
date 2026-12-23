@@ -33,7 +33,16 @@ namespace gl
         void resized() override;
         void paint (juce::Graphics&) override;
 
+        // The bar is two strips: the header (logo, then the editor's tabs and chord name, then version, Manual and
+        // MIDI / Sound at the right) and the instrument row under it (strings, tuning, scale, note names).
+        static constexpr int kHeaderHeight = 52;
+        int heightFor (int width) const;                  // header + the instrument row (one row, or two when narrow)
+        int logoRight() const;                            // where the editor's tabs may start
+        int headerRightStart() const { return versionLabel.getX(); }   // where the chord name must end
+
     private:
+        static juce::Font wordmarkFont();                    // the font of "GuitarLAB" at the top left
+        int  instrumentRows (int width) const;
         void stringsChanged();
         void presetChanged();
         void tuningComboChanged (int string);
@@ -55,7 +64,11 @@ namespace gl
         juce::ComboBox  scaleRootBox, scaleTypeBox;
         juce::ToggleButton namesToggle { "All note names" }, flatsToggle { "Flats" };
 
-        juce::TextButton midiButton { "MIDI / Sound..." }, manualButton { "Manual" };
+        juce::TextButton midiButton { "MIDI / Sound..." }, manualButton { "Manual" }, snapshotButton { "Snapshot" };
+        std::unique_ptr<juce::FileChooser> chooser;   // saving or opening a snapshot
+        void showSnapshotMenu();
+        void saveSnapshot();
+        void openSnapshot();
         juce::Label versionLabel;
 
         bool updating = false;

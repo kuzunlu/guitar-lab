@@ -9,7 +9,7 @@
 
 namespace gl
 {
-    // A 24-fret neck for 6, 7 or 8 strings. String 0 (highest) is drawn at the top, like tab.
+    // A 24-fret neck for 6, 7, 8 or 9 strings. String 0 (highest) is drawn at the top, like tab.
     class FretboardComponent : public juce::Component,
                                public juce::TooltipClient
     {

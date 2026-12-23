@@ -62,7 +62,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout GuitarLabProcessor::createLa
     layout.add (std::make_unique<AudioParameterBool>  (ParameterID { ParamIDs::sendMpe, 1 },        "Send MPE setup", true));
     layout.add (std::make_unique<AudioParameterBool>  (ParameterID { ParamIDs::syncToHost, 1 },     "Sync to host", false));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::internalBpm, 1 },    "Internal tempo",
-                    NormalisableRange<float> (40.0f, 300.0f, 1.0f), 100.0f, AudioParameterFloatAttributes().withLabel ("bpm")));
+                    NormalisableRange<float> (1.0f, 300.0f, 1.0f), 100.0f, AudioParameterFloatAttributes().withLabel ("bpm")));
     layout.add (std::make_unique<AudioParameterBool>  (ParameterID { ParamIDs::synthOn, 1 },        "Built-in sound", true));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::synthVolume, 1 },    "Sound volume",
                     NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.5f));
@@ -235,6 +235,9 @@ void GuitarLabProcessor::syncSettings()
     midiSettings.sendMpeConfig = params.getRawParameterValue (ParamIDs::sendMpe)->load() > 0.5f;
     midiSettings.legatoOverlap = params.getRawParameterValue (ParamIDs::legatoOverlap)->load() > 0.5f;
     midiSettings.legatoVelocityScale = params.getRawParameterValue (ParamIDs::legatoVelocity)->load();
+
+    // One channel per string, never past 16: with many strings the first channel moves down so they all fit.
+    midiSettings.firstChannel = std::max (1, std::min (midiSettings.firstChannel, 17 - instrument.numStrings()));
 
     // MPE only makes sense when strings start on channel 2 (channel 1 = master).
     if (midiSettings.firstChannel != 2)
@@ -1114,6 +1117,54 @@ void GuitarLabProcessor::getStateInformation (juce::MemoryBlock& destData)
 
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
+}
+
+namespace
+{
+    // Parts of the state that belong to the player, not to the music: a snapshot never carries them.
+    const char* const kPersonalState[] { "calibration", "calibrationDraft", "trainer" };
+}
+
+juce::String GuitarLabProcessor::snapshotText()
+{
+    juce::MemoryBlock block;
+    getStateInformation (block);
+    const auto xml = getXmlFromBinary (block.getData(), (int) block.getSize());
+    if (xml == nullptr) return {};
+    auto state = juce::ValueTree::fromXml (*xml);
+    auto extra = state.getChildWithName ("GuitarLabData");
+    for (const auto* id : kPersonalState) extra.removeProperty (id, nullptr);
+    state.setProperty ("guitarLabSnapshot", 1, nullptr);
+    return state.toXmlString();
+}
+
+bool GuitarLabProcessor::loadSnapshot (const juce::String& xmlText)
+{
+    auto incoming = juce::ValueTree::fromXml (xmlText);
+    if (! incoming.isValid() || ! (bool) incoming.getProperty ("guitarLabSnapshot", false)) return false;
+    auto extra = incoming.getChildWithName ("GuitarLabData");
+    if (! extra.isValid()) return false;
+    incoming.removeProperty ("guitarLabSnapshot", nullptr);
+
+    // This player's own calibration and Trainer scores stay: copy them from the state as it is now.
+    juce::MemoryBlock mine;
+    getStateInformation (mine);
+    if (const auto xml = getXmlFromBinary (mine.getData(), (int) mine.getSize()))
+    {
+        const auto own = juce::ValueTree::fromXml (*xml).getChildWithName ("GuitarLabData");
+        for (const auto* id : kPersonalState)
+        {
+            if (own.hasProperty (id)) extra.setProperty (id, own.getProperty (id), nullptr);
+            else                      extra.removeProperty (id, nullptr);
+        }
+    }
+
+    const auto xml = incoming.createXml();
+    if (xml == nullptr) return false;
+    juce::MemoryBlock block;
+    copyXmlToBinary (*xml, block);
+    setStateInformation (block.getData(), (int) block.getSize());   // the window refreshes itself (onStateLoaded)
+    return true;
 }
 
 void GuitarLabProcessor::setStateInformation (const void* data, int sizeInBytes)

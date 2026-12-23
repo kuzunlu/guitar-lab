@@ -133,13 +133,9 @@ namespace gl
         const int strings = inst.numStrings();
         const float gap = gapY();
 
-        // Open-string column and neck wood
-        g.setColour (theme::panel);
-        g.fillRect (juce::Rectangle<float> (board.getX() - kOpenColumn, board.getY(), kOpenColumn, board.getHeight()));
-
-        g.setGradientFill (juce::ColourGradient (theme::wood, board.getX(), board.getY(),
-                                                 theme::woodDark, board.getX(), board.getBottom(), false));
-        g.fillRect (juce::Rectangle<float> (board.getX(), board.getY(), fretX (kNumFrets) - board.getX(), board.getHeight()));
+        // The neck: one flat dark board (the open-string column stays the page colour)
+        g.setColour (theme::wood);
+        g.fillRoundedRectangle (juce::Rectangle<float> (board.getX(), board.getY(), fretX (kNumFrets) - board.getX(), board.getHeight()), 6.0f);
 
         // Practice range
         if (rangeLo >= 0 && rangeHi >= rangeLo)
@@ -151,7 +147,7 @@ namespace gl
         }
 
         // Inlays
-        g.setColour (theme::inlay.withAlpha (0.55f));
+        g.setColour (theme::inlay);
         for (int f : { 3, 5, 7, 9, 12, 15, 17, 19, 21, 24 })
         {
             const float x = (fretX (f - 1) + fretX (f)) * 0.5f;
@@ -183,18 +179,19 @@ namespace gl
         }
 
         // Frets and nut
-        g.setColour (theme::fretWire.withAlpha (0.76f));
-        for (int f = 1; f <= kNumFrets; ++f)
-            g.fillRect (juce::Rectangle<float> (fretX (f) - 1.0f, board.getY(), 2.0f, board.getHeight()));
+        g.setColour (juce::Colours::white);   // frets and strings: pure white (owner's wish)
+        for (int f = 1; f < kNumFrets; ++f)
+            g.fillRect (juce::Rectangle<float> (fretX (f) - 0.75f, board.getY(), 1.5f, board.getHeight()));
         g.setColour (theme::nut);
-        g.fillRect (juce::Rectangle<float> (board.getX() - 3.0f, board.getY(), 5.0f, board.getHeight()));
+        g.fillRoundedRectangle (juce::Rectangle<float> (board.getX() - 2.0f, board.getY(), 3.0f, board.getHeight()), 1.0f);
 
         // Fret numbers
         for (int f = 0; f <= kNumFrets; ++f)
         {
             const bool octave = (f % 12 == 0);
-            g.setColour (octave ? theme::accent : theme::textDim.brighter (0.18f));
-            g.setFont (juce::FontOptions (13.0f, octave ? juce::Font::bold : juce::Font::plain));
+            const bool marked = f == 3 || f == 5 || f == 7 || f == 9 || f == 15 || f == 17 || f == 19 || f == 21;
+            g.setColour (octave ? theme::accent : marked ? theme::text.withAlpha (0.85f) : theme::textDim);
+            g.setFont (juce::FontOptions (12.0f, octave ? juce::Font::bold : juce::Font::plain));
             const float cx = centreOf ({ 0, f }).x;
             g.drawText (juce::String (f), juce::Rectangle<float> (30.0f, kNumberRow).withCentre ({ cx, board.getBottom() + kNumberRow * 0.5f + 2 }),
                         juce::Justification::centred);
@@ -205,12 +202,12 @@ namespace gl
         {
             const float y = stringY (s);
             const float thick = 1.0f + 0.35f * s * (6.0f / (float) strings);
-            g.setColour (theme::stringCol.withAlpha (0.85f));
+            g.setColour (juce::Colour (0xffe3c27a));   // strings: warm bronze, clear against the white frets
             g.fillRect (juce::Rectangle<float> (board.getX() - kOpenColumn, y - thick * 0.5f,
                                                 fretX (kNumFrets) - board.getX() + kOpenColumn, thick));
 
-            g.setColour (theme::text);
-            g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+            g.setColour (theme::textDim.brighter (0.2f));
+            g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
             g.drawText (juce::String (midiNoteName (inst.tuning()[(size_t) s], preferFlats)),
                         juce::Rectangle<float> (4.0f, y - 9.0f, kNameColumn - 4.0f, 18.0f), juce::Justification::centredLeft);
         }
@@ -238,7 +235,7 @@ namespace gl
                 const auto pc = pitchClassOf (inst.noteAt ({ s, f }));
                 auto it = pcLayer.find (pc);
                 if (it != pcLayer.end())
-                    drawDot (g, centreOf ({ s, f }), dotR * 0.85f, it->second.withAlpha (0.9f),
+                    drawDot (g, centreOf ({ s, f }), dotR * 0.85f, it->second,
                              juce::String (pitchClassName (pc, preferFlats)), true);
             }
 
@@ -350,7 +347,9 @@ namespace gl
         };
         auto deadZone = [] (double v, double zone) { return std::abs (v) <= zone ? 0.0 : v - std::copysign (zone, v); };
         const double bend = deadZone (-(e.position.y - pressPoint.y) / gapY() * 2.0, 0.3);
-        const double slide = deadZone (fretUnder (e.position.x) - fretUnder (pressPoint.x), 0.25);
+        // A slide follows the mouse exactly once past its small wobble zone (no lag behind the mouse).
+        const double slideRaw = fretUnder (e.position.x) - fretUnder (pressPoint.x);
+        const double slide = std::abs (slideRaw) <= 0.25 ? 0.0 : slideRaw;
 
         onDrag (*pressed, bend, slide);
     }

@@ -69,8 +69,7 @@ namespace gl
 
         // --- Full calibration (empty after a quick calibration) ---
         std::array<std::array<PositionCalibration, kNumFrets + 1>, kMaxStrings> positions {};
-        std::array<int, kMaxStrings> lastFret { kNumFrets, kNumFrets, kNumFrets, kNumFrets,
-                                                kNumFrets, kNumFrets, kNumFrets, kNumFrets }; // guitars with 21/22 frets
+        std::array<int, kMaxStrings> lastFret = [] { std::array<int, kMaxStrings> a; a.fill (kNumFrets); return a; }(); // guitars with 21/22 frets
         std::array<std::array<float, kMaxStrings>, kMaxStrings> bleed {}; // hex: [string played][input] level ratio
         std::vector<ChordTemplate> chords;
         float typicalLevel = 0.0f;   // median pluck level over all measured spots

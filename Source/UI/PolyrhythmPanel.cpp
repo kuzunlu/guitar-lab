@@ -1048,9 +1048,6 @@ namespace gl
         note.onValueChange = [this] { changed(); };
         addAndMakeVisible (note);
 
-        target.addItem ("Chords", 1);
-        for (int s = 0; s < kMaxStrings; ++s) target.addItem ("String " + juce::String (s + 1), s + 2);
-        target.addItem ("Not used", 100);
         target.setTooltip ("To tab\nWhere this layer's hits go when you press 'Re-time selection': the notes selected in "
                            "Play & Write keep their pitches and move onto the hits.\n"
                            "Chords: the selected notes that no string layer takes, a chord (notes starting together) at a time.\n"
@@ -1065,6 +1062,7 @@ namespace gl
         volume.setSliderStyle (juce::Slider::LinearHorizontal);
         volume.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
         volume.setRange (0.0, 1.0, 0.01);
+        volume.setDoubleClickReturnValue (true, 0.8);   // double-click = back to the default
         volume.setTooltip ("Volume\nHow loud this layer is. Turn the layer you know down to test the other one.");
         volume.onValueChange = [this] { changed(); };
         addAndMakeVisible (volume);
@@ -1111,7 +1109,17 @@ namespace gl
             countBox.setEnabled (unitBox.getSelectedId() > 1);
         }
         note.setValue (l.note, juce::dontSendNotification);
+        // To tab: only the strings this guitar has (filled again when the string count changes).
+        const int strings = owner.proc.instrument.numStrings();
+        if (target.getNumItems() != strings + 2)
+        {
+            target.clear (juce::dontSendNotification);
+            target.addItem ("Chords", 1);
+            for (int s = 0; s < strings; ++s) target.addItem ("String " + juce::String (s + 1), s + 2);
+            target.addItem ("Not used", 100);
+        }
         target.setSelectedId (l.target < 0 ? 100 : l.target + 1, juce::dontSendNotification);
+        if (l.target >= strings) target.setText ("String " + juce::String (l.target + 1) + " (not on this guitar)", juce::dontSendNotification);
         volume.setValue (l.volume, juce::dontSendNotification);
         mute.setToggleState (l.muted, juce::dontSendNotification);
         solo.setToggleState (l.solo, juce::dontSendNotification);
@@ -1245,7 +1253,7 @@ namespace gl
         label (tempoLabel, "Tempo", tempoTip);
         tempo.setSliderStyle (juce::Slider::LinearHorizontal);
         tempo.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, 24);
-        tempo.setRange (20.0, 300.0, 1.0);
+        tempo.setRange (1.0, 300.0, 1.0);
         tempo.setTextValueSuffix (" BPM");
         tempo.setTooltip (tempoTip);
         tempo.onValueChange = [this] { poly.bpm = tempo.getValue(); changed(); };
@@ -1416,6 +1424,7 @@ namespace gl
                                "length seem to drift.\nOn: the lanes show the whole stretch until every layer starts together "
                                "again (5 against 7 sixteenths = 35 sixteenths), with each cycle marked (C1, C2...) and every "
                                "place the layers meet in gold. Very long periods show their first 256 beats.");
+        fullToggle.setToggleState (true, juce::dontSendNotification);   // on at first (a saved choice wins)
         fullToggle.onClick = [this] { changed (true); };   // the page is laid out again (the lanes move)
         addAndMakeVisible (fullToggle);
         addAndMakeVisible (addButton);
@@ -1441,7 +1450,7 @@ namespace gl
         label (rampToLabel, "to", rampTip);
         rampTo.setSliderStyle (juce::Slider::LinearHorizontal);
         rampTo.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, 24);
-        rampTo.setRange (20.0, 300.0, 1.0);
+        rampTo.setRange (1.0, 300.0, 1.0);
         rampTo.setTextValueSuffix (" BPM");
         rampTo.setTooltip (rampTip);
         rampTo.onValueChange = [this] { poly.rampTo = rampTo.getValue(); changed(); };
@@ -1473,6 +1482,7 @@ namespace gl
         volume.setSliderStyle (juce::Slider::LinearHorizontal);
         volume.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
         volume.setRange (0.0, 1.0, 0.01);
+        volume.setDoubleClickReturnValue (true, 0.8);   // double-click = back to the default
         volume.setTooltip (volumeTip);
         volume.onValueChange = [this] { poly.volume = (float) volume.getValue(); changed(); };
         addAndMakeVisible (volume);

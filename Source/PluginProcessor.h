@@ -90,6 +90,11 @@ public:
     void getStateInformation (juce::MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
 
+    // Snapshot files (.guitarlab): the whole plugin as a project saves it, to give to another Guitar Lab user.
+    // The file leaves out the sender's calibration and Trainer scores; opening one keeps this player's own.
+    juce::String snapshotText();
+    bool loadSnapshot (const juce::String& xmlText);   // false: not a Guitar Lab snapshot (nothing changes)
+
     // --- Shared state (message thread) ---
     juce::AudioProcessorValueTreeState params;
 
@@ -394,7 +399,7 @@ private:
     std::atomic<double> hostBpm { 0.0 };   // 0 = host has not told us
     double renderedBpm = 120.0;
 
-    std::array<int, gl::kMaxStrings> liveNotes { -1, -1, -1, -1, -1, -1, -1, -1 }; // message thread only
+    std::array<int, gl::kMaxStrings> liveNotes = [] { std::array<int, gl::kMaxStrings> a; a.fill (-1); return a; }(); // message thread only
 
     std::atomic<bool> internalPlaying { false };
     std::atomic<double> playStopAt { -1.0 };   // where Guitar Lab's own Play stops by itself, -1 = it loops

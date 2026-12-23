@@ -101,15 +101,22 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    `TabView::cursorString` (the row; a small box): a typed digit writes that fret there (`writeNote`, the cursor moves one Step; a quick
    second digit changes it to 10..24, `typedNote`), with or without Write mode. A control changed with notes selected
    (`applyControlsToSelected`) sets only that setting on EVERY selected note (found by comparing with the shown note).
-   Layout (owner's order): the tab view first (right under the fretboard; at least `kTabViewHeight`, it gets a tall
-   window's extra height), then the commands (play, record, undo, delete, cut/copy/paste, selection tools, zoom, export)
-   in their own strip (`commandArea`, drawn in `paint`; it flows the same way, `layoutCommands`, the status text takes
-   the rest of its row), then only writing settings: `layoutSettings` flows groups that
-   stay together (a label and its box) left to right and starts a new row when a group does not fit; nothing is
-   squeezed and `heightFor (width)` counts the rows. Add new settings as a group there. **Every check box sits
-   together** (owner's wish) in the first two groups of `layoutSettings`: writing (Write mode, Vibrato, Let ring, Palm
-   mute, Re-pick), then playing and view (From cursor, Count-in, Loop section, Metronome, Backing, Curve, Tonnetz); the
-   vibrato controls get `vibratoLabel` instead. Put a new check box there too. The **Tonnetz** (switch, `PhrasePanel::updateTonnetz`) shows
+   Layout ("Studio Dark", same controls as before, only placed differently): `layoutTransport` = the strip under the
+   neck (`commandArea`, drawn in `paint`): Play and Record guitar (round), tempo, Tap, the playing pills (From cursor,
+   Count-in, Loop section, Metronome, Backing), then Undo, Clear, Export..., Drag MIDI, To Reharm Lab; one row when it
+   fits, else two. Left column: `layoutEditRow` (Delete, Cut/Copy/Paste, moving the selection, Tap rhythm, Zoom), the
+   tab view (`tabViewHeight()`: `kTabRowHeight` per string, no growth), the status line, the curve strip, the chord ideas, the Tonnetz. Right column:
+   `layoutInspector` (`kInspectorWidth`, a card with captions over the boxes and lines between groups, `inspectorLines`):
+   Write mode; Step/Snap/Rhythm...; Technique/Pick; Velocity; bends; slides/Re-pick; Let ring/Palm mute; Vibrato and
+   Tremolo; Strum and the chord buttons; Bars/Pickup/Time/Groups/Key; Curve/Tonnetz. The controls live in `inspectorInner` inside `inspectorBox`
+   (the card); `collapseButton` (remembered as "settingsHidden") slides it out to a `kCollapsedWidth` strip with an
+   eased animation (`inspectorAnim`, `inspectorPos`); the tab view widens without being fitted again (`collapseClicked`).
+   A new setting must also go into the list that moves the controls into `inspectorInner` (end of the constructor). `layoutInspector (…, false)` only
+   measures; `heightFor (width)` = transport + the taller column. Put a new setting into the inspector group it belongs
+   to. **Notes in the tab view** (owner's "idea 1"): the label in the top half of the string row, starting at the
+   note's start and clipped at the next note on that string; the length bar in the bottom half (`noteBar`, accent
+   when selected), so a label never hides a short note. `commit()` keeps one note per string per start time (the
+   selected one, else the newest), whatever edit made the second one. Write mode off greys and disables the tab view and the edit buttons (`showWriteState`) and clears the selection. The **Tonnetz** (switch, `PhrasePanel::updateTonnetz`) shows
    the chords before the cursor, like Recommend; `heightFor` makes the page taller for it. A double-click on a chord card
    sends no second click (`ChordStrip::mouseDown`), so it never moves to the next shape.
 3. **Chord Shapes** – type or pick any chord symbol (`Cmaj7`, `F#m7b5`, `G7#9`, `D/F#`, `E7alt`) and see every

@@ -983,7 +983,7 @@ namespace gl
         }
         p.numLayers = count;   // 0 = every layer was removed
         p.cycleBeats = std::clamp (p.cycleBeats, 0.5, 64.0);
-        p.bpm = std::clamp (p.bpm, 20.0, 400.0);
+        p.bpm = std::clamp (p.bpm, 1.0, 400.0);
         p.gap = std::clamp (p.gap, 0, 2);
         p.rampEvery = std::max (1, p.rampEvery);
         p.midiChannel = std::clamp (p.midiChannel, 0, 16);

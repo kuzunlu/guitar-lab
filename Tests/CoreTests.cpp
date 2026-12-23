@@ -110,6 +110,19 @@ static void testInstrument()
     checkEq (g.noteAt ({ 6, 0 }), 35, "7-string low B1");
 
     checkEq ((int) g.positionsOf (64).size(), 6, "E4 appears on 6 strings of a 7-string (24 frets)");
+
+    g.setNumStrings (9);
+    checkEq (g.numStrings(), 9, "9 strings");
+    checkEq (g.noteAt ({ 8, 0 }), 25, "9-string low C#1");
+
+    // Transposing keeps the tuning's shape and stops at MIDI's ends (lowest string 0, highest fret 24 = 127).
+    g.setNumStrings (6);
+    g.transposeAll (-100);
+    checkEq (g.noteAt ({ 5, 0 }), 0, "transposed down to MIDI note 0");
+    checkEq (g.noteAt ({ 0, 0 }), 24, "the top string keeps its distance (E A D G B E shape)");
+    g.transposeAll (200);
+    checkEq (g.noteAt ({ 0, 24 }), 127, "transposed up until fret 24 of the top string is 127");
+    checkEq (g.noteAt ({ 5, 0 }), 79, "the low string keeps its distance");
 }
 
 static void testChordNames()

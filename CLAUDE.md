@@ -1,8 +1,8 @@
 # Guitar Lab
 
 A VST3 audio effect plugin with MIDI output (plus a standalone app) for guitarists. Built with C++20 and JUCE.
-Six tabs share one 24-fret neck (6, 7 or 8 strings, any tuning), a piano view at the bottom, and a
-**chord analyser** at the right of the tab row (names the chord of whatever sounds: "Chord: Cmaj7/E").
+Six tabs share one 24-fret neck (6 to 9 strings, any tuning), a piano view at the bottom, and a
+**chord analyser** in the header, right of the tabs (names the chord of whatever sounds: "Chord: Cmaj7/E").
 Tab order (= the `Tab` enum in `PluginEditor.h`, = the `addTab` order):
 
 1. **Guitar -> MIDI** (opens first) – real-time tracking of a real guitar (Mono / Poly / Hex), calibration wizard, presets.
@@ -100,16 +100,23 @@ Keep `Theory/`, `Midi/` and `Tracking/` free of JUCE, so they stay testable and 
 - **One scroll bar for the whole page** (`GuitarLabEditor::layoutPage`). Panels do not scroll up/down by themselves:
   a panel with a growing list reports `heightFor (width)` and calls `onHeightChanged`; the editor makes the page
   taller. Only the Play & Write tab view scrolls sideways.
-- **Look (`UI/Theme.h`, one `LookAndFeel` for all tabs):** rounded flat buttons and boxes, calm check boxes, a tab row
-  where the open tab is bold and underlined. `theme::primary (button)` fills a button with the accent colour: use it
+- **Look ("Studio Dark", `UI/Theme.h`, one `LookAndFeel` for all tabs):** dark flat colours, rounded buttons and boxes,
+  every ToggleButton drawn as a switch (it slides between off and on with an ease in and out, `toggleAnimation`). Component properties pick other looks: `look="pill"` (rounded toggle, the
+  Play & Write transport), `look="round"` (+ `icon="record"`: round Play / Stop / Record buttons), `look="icon"` +
+  `icon="manual" | "settings" | "snapshot"` (line icons in the header). The tabs are `HeaderTabs` in the header
+  (`InstrumentBar` draws the header, `kHeaderHeight`); the TabbedComponent's own bar is hidden and both are kept in step. The open tab's amber block slides to a clicked tab
+  (`HeaderTabs` timer, `tabPill` in the look). `theme::primary (button)` fills a button with the accent colour: use it
   only for the one or two main actions of a tab (Calibrate, Listen, Play, Reharmonize, Next...), so the eye finds them.
 - **Every control needs a detailed tooltip.** First line = short title (shown bold), then plain-English lines
   that explain what it does and when to use it. Components that change by hover (fretboard, piano, tab view,
   chord cards) implement `getTooltip()` to describe what is under the mouse.
 - In the Trainer tab, never show the scale layer or note names on the neck: it would give answers away.
-  The chord analyser at the right of the tab row is empty there for the same reason.
+  The chord analyser in the header is empty there for the same reason.
 - Plugin state (tuning, phrase, trainer stats, reharm input, keyswitches) is saved as plain text inside the
   `GuitarLabData` child of the parameter tree. Keep old fields readable when adding new ones.
+- **Snapshots** (header button, `proc.snapshotText()` / `proc.loadSnapshot()`): a `.guitarlab` file = the whole state
+  XML, without `calibration`, `calibrationDraft` and `trainer` (they belong to the person). Opening one keeps the
+  receiver's own values for those. A new personal field goes into `kPersonalState` in `PluginProcessor.cpp`.
 
 ## Versioning and releases
 

@@ -37,6 +37,14 @@ namespace gl
                     make ("F Standard (F Bb Eb Ab Db Gb Bb Eb)", { 29, 34, 39, 44, 49, 54, 58, 63 }),
                 };
 
+            case 9:
+                return {
+                    make ("Standard (C# F# B E A D G B E)", { 25, 30, 35, 40, 45, 50, 55, 59, 64 }),
+                    make ("Drop B (B F# B E A D G B E)",    { 23, 30, 35, 40, 45, 50, 55, 59, 64 }),
+                    make ("B Standard (B E A D G C F A D)", { 23, 28, 33, 38, 43, 48, 53, 57, 62 }),
+                    make ("C Standard (C F Bb Eb Ab Db Gb Bb Eb)", { 24, 29, 34, 39, 44, 49, 54, 58, 63 }),
+                };
+
             default:
                 return {
                     make ("Standard (E A D G B E)",        { 40, 45, 50, 55, 59, 64 }),
@@ -84,8 +92,11 @@ namespace gl
 
     void Instrument::transposeAll (int semitones)
     {
+        if (openNotes.empty()) return;
+        const auto [lo, hi] = std::minmax_element (openNotes.begin(), openNotes.end());
+        const int shift = std::clamp (semitones, -*lo, (127 - kNumFrets) - *hi);
         for (auto& n : openNotes)
-            n = std::clamp (n + semitones, 0, 127 - kNumFrets);
+            n += shift;
     }
 
     bool Instrument::isValid (FretPos p) const

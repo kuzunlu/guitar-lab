@@ -1,7 +1,7 @@
 # Guitar Lab
 
 A VST3 plugin (and standalone app) for Windows that turns a real guitar into MIDI, and adds practice and
-writing tools around one shared fretboard (6, 7 or 8 strings, any tuning).
+writing tools around one shared fretboard (6 to 9 strings, any tuning).
 
 ![Guitar Lab](docs/manual/img/00-opens-on.jpg)
 

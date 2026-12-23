@@ -427,7 +427,7 @@ namespace gl
             else if (tag == "B")
             {
                 Phrase::TempoChange t;
-                if (ls >> t.bar >> t.bpm && t.bar >= 1 && t.bpm >= 20.0 && t.bpm <= 400.0) p.tempos.push_back (t);
+                if (ls >> t.bar >> t.bpm && t.bar >= 1 && t.bpm >= 1.0 && t.bpm <= 400.0) p.tempos.push_back (t);
             }
             else if (tag == "K")
             {

@@ -8,7 +8,7 @@
 namespace gl
 {
     constexpr int kMinStrings = 6;
-    constexpr int kMaxStrings = 8;
+    constexpr int kMaxStrings = 9;
     constexpr int kNumFrets   = 24;
 
     // A spot on the neck. String 0 is the HIGHEST-pitched string (like tab: top line = high E).
@@ -37,7 +37,7 @@ namespace gl
         int  numStrings() const { return (int) openNotes.size(); }
         int  numFrets() const   { return kNumFrets; }
 
-        // Replaces the tuning. Size must be 6..8, otherwise it is ignored and false is returned.
+        // Replaces the tuning. Size must be 6..9, otherwise it is ignored and false is returned.
         bool setTuning (const std::vector<MidiNote>& newOpenNotes);
         const std::vector<MidiNote>& tuning() const { return openNotes; }
 
@@ -47,7 +47,8 @@ namespace gl
         // Switch string count: loads the first ("Standard") preset for that count.
         void setNumStrings (int count);
 
-        // Shifts every string by semitones (for example -1 = "Eb standard" from E standard).
+        // Shifts every string by semitones (for example -1 = "Eb standard" from E standard). The tuning keeps its shape:
+        // the shift stops where the lowest string reaches MIDI note 0 or the highest string's fret 24 reaches 127.
         void transposeAll (int semitones);
 
         MidiNote noteAt (FretPos p) const { return openNotes[(size_t) p.string] + p.fret; }

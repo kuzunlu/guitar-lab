@@ -6,7 +6,7 @@ namespace gl
 {
     namespace
     {
-        constexpr int kLowestTuningNote = 12;               // C0
+        constexpr int kLowestTuningNote = 0;                // the lowest MIDI note (C-1)
         constexpr int kHighestTuningNote = 127 - kNumFrets; // so fret 24 is still a valid MIDI note
 
         void fillNoteBox (juce::ComboBox& box, bool flats)
@@ -38,6 +38,8 @@ namespace gl
                     addAndMakeVisible (s);
                     sliderAttachments.add (new APVTS::SliderAttachment (proc.params, id, s));
                     s.setNumDecimalPlacesToDisplay (2); // after the attachment, which sets the range
+                    if (auto* p = proc.params.getParameter (id))   // double-click = back to the default
+                        s.setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
                 };
 
                 auto addToggle = [this] (juce::ToggleButton& b, const juce::String& name, const char* id, const juce::String& tip)
@@ -233,6 +235,7 @@ namespace gl
         stringsBox.addItem ("6 strings", 6);
         stringsBox.addItem ("7 strings", 7);
         stringsBox.addItem ("8 strings", 8);
+        stringsBox.addItem ("9 strings", 9);
         stringsBox.onChange = [this] { stringsChanged(); };
         const juce::String stringsTip = "Number of strings\n"
             "6 = normal guitar. 7 = adds a low B string. 8 = adds a low F# and a low B.\n"
@@ -321,6 +324,21 @@ namespace gl
             juce::URL ("https://github.com/kuzunlu/guitar-lab/releases/latest").launchInDefaultBrowser(); // the zip has the manual
         };
         addAndMakeVisible (manualButton);
+        manualButton.getProperties().set ("look", "icon");
+        manualButton.getProperties().set ("icon", "manual");
+        midiButton.getProperties().set ("look", "icon");
+        midiButton.getProperties().set ("icon", "settings");
+        snapshotButton.getProperties().set ("look", "icon");
+        snapshotButton.getProperties().set ("icon", "snapshot");
+        snapshotButton.setTooltip ("Snapshot (share with another Guitar Lab user)\n"
+            "Save a snapshot: writes everything in Guitar Lab now into one .guitarlab file: the tabs in Play & Write, the "
+            "rhythms, Reharm Lab, the tuning, tempo, tracking and MIDI settings, and every tab's settings.\n"
+            "Open a snapshot: someone sends you that file, you open it here, and your Guitar Lab becomes the same.\n"
+            "Your own calibration and Trainer scores are never sent and never replaced.");
+        snapshotButton.onClick = [this] { showSnapshotMenu(); };
+        addAndMakeVisible (snapshotButton);
+        stringsLabel.setVisible (false);   // the boxes say what they are ("6 strings", "Standard (...)"); the tooltips stay on the boxes
+        tuningLabel.setVisible (false);
 
        #ifndef GUITAR_LAB_VERSION
         #define GUITAR_LAB_VERSION "dev"
@@ -468,42 +486,177 @@ namespace gl
 
     void InstrumentBar::paint (juce::Graphics& g)
     {
-        g.fillAll (theme::panel);
+        g.fillAll (theme::background);
+
+        // The name: "Guitar" in white and "LAB" in amber, in a smooth modern font.
+        const auto font = wordmarkFont();
+        const float guitarW = juce::GlyphArrangement::getStringWidth (font, "Guitar");
+        g.setFont (font);
+        g.setColour (theme::text);
+        g.drawText ("Guitar", juce::Rectangle<float> (20.0f, 0.0f, guitarW + 2.0f, (float) kHeaderHeight), juce::Justification::centredLeft, false);
+        g.setColour (theme::accent);
+        g.drawText ("LAB", juce::Rectangle<float> (20.0f + guitarW, 0.0f, 60.0f, (float) kHeaderHeight), juce::Justification::centredLeft, false);
+
+        g.setColour (theme::outline);
+        g.fillRect (0, kHeaderHeight - 1, getWidth(), 1);
+    }
+
+    // -----------------------------------------------------------------------
+    // Snapshots: the whole plugin in one file, for another Guitar Lab user
+    // -----------------------------------------------------------------------
+    void InstrumentBar::showSnapshotMenu()
+    {
+        juce::PopupMenu m;
+        m.addItem (1, "Save a snapshot... (to send to another Guitar Lab user)");
+        m.addItem (2, "Open a snapshot...");
+        juce::Component::SafePointer<InstrumentBar> safe (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&snapshotButton), [safe] (int choice)
+        {
+            if (safe == nullptr) return;
+            if (choice == 1) safe->saveSnapshot();
+            if (choice == 2) safe->openSnapshot();
+        });
+    }
+
+    void InstrumentBar::saveSnapshot()
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Save a Guitar Lab snapshot",
+                                                       juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+                                                           .getChildFile ("My Guitar Lab.guitarlab"),
+                                                       "*.guitarlab");
+        juce::Component::SafePointer<InstrumentBar> safe (this);
+        chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
+                              [safe] (const juce::FileChooser& fc)
+        {
+            if (safe == nullptr) return;
+            auto file = fc.getResult();
+            if (file == juce::File()) return;
+            file = file.withFileExtension ("guitarlab");
+            const bool ok = file.replaceWithText (safe->proc.snapshotText(), false, false, "\n");
+            if (! ok)
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Snapshot not saved",
+                                                        "Could not write " + file.getFullPathName() + ".");
+        });
+    }
+
+    void InstrumentBar::openSnapshot()
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Open a Guitar Lab snapshot",
+                                                       juce::File::getSpecialLocation (juce::File::userDocumentsDirectory),
+                                                       "*.guitarlab");
+        juce::Component::SafePointer<InstrumentBar> safe (this);
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                              [safe] (const juce::FileChooser& fc)
+        {
+            if (safe == nullptr) return;
+            const auto file = fc.getResult();
+            if (! file.existsAsFile()) return;
+            // It replaces everything (Undo cannot take it back): ask first.
+            auto options = juce::MessageBoxOptions::makeOptionsOkCancel (juce::MessageBoxIconType::QuestionIcon,
+                "Open this snapshot?",
+                "Everything in Guitar Lab is replaced by the snapshot \"" + file.getFileNameWithoutExtension() + "\": the tabs, "
+                "rhythms, Reharm Lab, tuning, tempo and all settings. Undo cannot take this back.\n\n"
+                "Your calibration and your Trainer scores stay as they are.",
+                "Open it", "Cancel", safe.getComponent());
+            juce::AlertWindow::showAsync (options, [safe, file] (int result)
+            {
+                if (safe == nullptr || result != 1) return;
+                if (! safe->proc.loadSnapshot (file.loadFileAsString()))
+                    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Not a Guitar Lab snapshot",
+                        file.getFileName() + " is not a snapshot saved by Guitar Lab. Nothing was changed.");
+            });
+        });
+    }
+
+    int InstrumentBar::logoRight() const
+    {
+        return 20 + (int) std::ceil (juce::GlyphArrangement::getStringWidth (wordmarkFont(), "GuitarLAB"));
+    }
+
+    juce::Font InstrumentBar::wordmarkFont()
+    {
+        // Segoe UI Variable (Windows 11), semibold; Windows falls back to its standard font where it is missing.
+        return juce::Font (juce::FontOptions ("Segoe UI Variable Display", 21.0f, juce::Font::plain).withStyle ("Semibold"));
+    }
+
+    namespace
+    {
+        constexpr int kRowHeight = 30, kRowGap = 6, kTuningBox = 54;
+    }
+
+    // Widths of the left group (strings, tuning, -1 / +1, one box per string) and the right group (scale, names).
+    int InstrumentBar::instrumentRows (int width) const
+    {
+        int strings = 0;
+        for (auto* box : stringTuning) if (box->isVisible()) ++strings;
+        const int left  = 100 + 6 + 170 + 6 + 32 + 2 + 32 + 10 + strings * (kTuningBox + 2);
+        const int right = 76 + 66 + 4 + 160 + 12 + 126 + 66;
+        return left + 24 + right <= width - 48 ? 1 : 2;
+    }
+
+    int InstrumentBar::heightFor (int width) const
+    {
+        const int rows = instrumentRows (width);
+        return kHeaderHeight + 8 + rows * kRowHeight + (rows - 1) * kRowGap + 8;
     }
 
     void InstrumentBar::resized()
     {
-        auto r = getLocalBounds().reduced (6, 4);
-        auto top = r.removeFromTop (26);
-        r.removeFromTop (4);
-        auto bottom = r.removeFromTop (26);
+        // Header: version, Manual and MIDI / Sound at the right (the editor puts its tabs and chord name in the rest).
+        auto head = getLocalBounds().removeFromTop (kHeaderHeight).reduced (20, 10);
+        midiButton.setBounds (head.removeFromRight (32));
+        head.removeFromRight (6);
+        manualButton.setBounds (head.removeFromRight (32));
+        head.removeFromRight (6);
+        snapshotButton.setBounds (head.removeFromRight (32));
+        head.removeFromRight (10);
+        versionLabel.setBounds (head.removeFromRight (64));
 
-        stringsLabel.setBounds (top.removeFromLeft (52));
+        // The instrument row (two rows when the window is narrow).
+        const int rows = instrumentRows (getWidth());
+        auto area = getLocalBounds().withTrimmedTop (kHeaderHeight + 8).reduced (24, 0);
+        auto top = area.removeFromTop (kRowHeight);
+        area.removeFromTop (kRowGap);
+        auto bottom = rows == 2 ? area.removeFromTop (kRowHeight) : top;
+
+        // The right group first, so the tuning box can take what is left on a shared row.
+        auto right = bottom;
+        flatsToggle.setBounds (right.removeFromRight (66));
+        namesToggle.setBounds (right.removeFromRight (126));
+        right.removeFromRight (12);
+        if (rows == 2)
+        {
+            auto r = bottom;
+            scaleLabel.setBounds (r.removeFromLeft (76));
+            scaleRootBox.setBounds (r.removeFromLeft (66));
+            r.removeFromLeft (4);
+            scaleTypeBox.setBounds (r.removeFromLeft (160));
+        }
+        else
+        {
+            scaleTypeBox.setBounds (right.removeFromRight (160));
+            right.removeFromRight (4);
+            scaleRootBox.setBounds (right.removeFromRight (66));
+            scaleLabel.setBounds (right.removeFromRight (76));
+            top.setRight (right.getRight() - 24);
+        }
+
         stringsBox.setBounds (top.removeFromLeft (100));
-        top.removeFromLeft (10);
-        tuningLabel.setBounds (top.removeFromLeft (50));
-        presetBox.setBounds (top.removeFromLeft (250));
-        top.removeFromLeft (4);
+        top.removeFromLeft (6);
+        int strings = 0;
+        for (auto* box : stringTuning) if (box->isVisible()) ++strings;
+        const int presetWidth = juce::jlimit (150, 260, top.getWidth() - (6 + 66 + 10 + strings * (kTuningBox + 2)));
+        presetBox.setBounds (top.removeFromLeft (presetWidth));
+        top.removeFromLeft (6);
         downButton.setBounds (top.removeFromLeft (32));
+        top.removeFromLeft (2);
         upButton.setBounds (top.removeFromLeft (32));
         top.removeFromLeft (10);
         for (auto* box : stringTuning)
             if (box->isVisible())
             {
-                box->setBounds (top.removeFromLeft (62));
+                box->setBounds (top.removeFromLeft (kTuningBox));
                 top.removeFromLeft (2);
             }
-
-        midiButton.setBounds (bottom.removeFromRight (130));
-        bottom.removeFromRight (6);
-        manualButton.setBounds (bottom.removeFromRight (70));
-        versionLabel.setBounds (bottom.removeFromRight (150));
-        scaleLabel.setBounds (bottom.removeFromLeft (76));
-        scaleRootBox.setBounds (bottom.removeFromLeft (90));
-        bottom.removeFromLeft (4);
-        scaleTypeBox.setBounds (bottom.removeFromLeft (180));
-        bottom.removeFromLeft (10);
-        namesToggle.setBounds (bottom.removeFromLeft (130));
-        flatsToggle.setBounds (bottom.removeFromLeft (70));
     }
 }

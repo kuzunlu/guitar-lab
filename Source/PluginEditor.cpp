@@ -29,31 +29,36 @@ GuitarLabEditor::GuitarLabEditor (GuitarLabProcessor& p)
     tabs.addTab ("Reharm Lab",    theme::panel, &reharmPanel,  false);
     tabs.addTab ("Trainer",       theme::panel, &trainerPanel, false);
     tabs.addTab ("Polyrhythm & Polymeter", theme::panel, &polyPanel, false);
-    tabs.getTabbedButtonBar().getTabButton (TrackerTab)->setTooltip (
+    for (int i = 0; i < tabs.getNumTabs(); ++i)
+        headerTabs.addTab (tabs.getTabNames()[i], theme::background, -1);
+    headerTabs.getTabButton (TrackerTab)->setTooltip (
         "Guitar -> MIDI\nPlay your real guitar and turn it into MIDI in real time: notes, bends, slides, vibrato and velocity. "
         "Use Mono for single notes, Poly for chords on a normal guitar, or Hex for one input per string. "
         "Calibrate it to your guitar first.");
-    tabs.getTabbedButtonBar().getTabButton (PlayTab)->setTooltip (
+    headerTabs.getTabButton (PlayTab)->setTooltip (
         "Play & Write\nPlay the fretboard live (bends and slides with the mouse) and write MIDI phrases with "
         "hammer-ons, pull-offs, bends, slides, vibrato, harmonics and strummed chords.");
-    tabs.getTabbedButtonBar().getTabButton (ShapesTab)->setTooltip (
+    headerTabs.getTabButton (ShapesTab)->setTooltip (
         "Chord Shapes\nType or pick any chord (Cmaj7, F#m7b5, G7#9, D/F#...) and see every way to play it on your guitar "
         "and tuning, as chord diagrams. Click one to hear it and see it on the fretboard.");
-    tabs.getTabbedButtonBar().getTabButton (ReharmTab)->setTooltip (
+    headerTabs.getTabButton (ReharmTab)->setTooltip (
         "Reharm Lab\nType a progression (like I V vi IV), or play it on the guitar or the fretboard, and get tritone subs, "
         "borrowed chords, passing diminished chords and more, with voicings you can actually play. "
         "Recommend suggests the next chord, the key and the scales that fit.");
-    tabs.getTabbedButtonBar().getTabButton (TrainerTab)->setTooltip (
+    headerTabs.getTabButton (TrainerTab)->setTooltip (
         "Trainer\nQuizzes on note names, finding notes, arpeggios and intervals. Focus on any strings and frets "
         "(like only the 4th string, or past the 12th fret). It learns your weak spots.");
-    tabs.getTabbedButtonBar().getTabButton (PolyTab)->setTooltip (
+    headerTabs.getTabButton (PolyTab)->setTooltip (
         "Polyrhythm & Polymeter\nStack any number of rhythms with their own offsets and sounds: polyrhythms (3 against 2, "
         "5:4, 2 to 8... in the same time) and polymeters (groups that loop on their own, like 5 against 7 on 16ths). "
         "Split steps into faster parts. See them as polygons and lanes, hear them, learn how to count them (slow to fast), "
         "and write them into Play & Write.");
-    tabs.setTabBarDepth (34);
+    tabs.setTabBarDepth (0);                       // the buttons are in the header (headerTabs)
+    tabs.getTabbedButtonBar().setVisible (false);
+    headerTabs.onChange = [this] (int index) { tabs.setCurrentTabIndex (index); };
     tabs.onChange = [this]
     {
+        headerTabs.setCurrentTabIndex (currentTab(), false);
         proc.uiState.setProperty ("tab", currentTab(), nullptr);
         layoutPage();
         page.setViewPosition (0, 0);
@@ -64,9 +69,10 @@ GuitarLabEditor::GuitarLabEditor (GuitarLabProcessor& p)
     content.addAndMakeVisible (tabs);
 
     chordName.setJustificationType (juce::Justification::centredRight);
-    chordName.setFont (juce::FontOptions (17.0f, juce::Font::bold));
+    chordName.setFont (juce::FontOptions (16.0f, juce::Font::bold));
     chordName.setColour (juce::Label::textColourId, theme::accent);
-    content.addAndMakeVisible (chordName); // after the tabs, so it sits on top of the empty end of the tab row
+    content.addAndMakeVisible (headerTabs); // after the top bar, so they sit on its header
+    content.addAndMakeVisible (chordName);
 
     // The whole page scrolls (one scroll bar for everything), instead of lists scrolling inside the panels.
     page.setViewedComponent (&content, false);
@@ -178,6 +184,7 @@ GuitarLabEditor::GuitarLabEditor (GuitarLabProcessor& p)
     setResizeLimits (1100, 560, 2400, 1500); // smaller windows scroll
     setSize (juce::jlimit (1100, 2400, savedWidth), juce::jlimit (560, 1500, savedHeight));
     tabs.setCurrentTabIndex (juce::jlimit (0, tabs.getNumTabs() - 1, (int) proc.uiState.getProperty ("tab", (int) TrackerTab)));
+    headerTabs.setCurrentTabIndex (currentTab(), false);
 
     instrumentChanged();
     startTimerHz (30);
@@ -202,6 +209,7 @@ void GuitarLabEditor::reloadAll()
     trackerPanel.restoreUi();
     polyPanel.restoreUi();
     tabs.setCurrentTabIndex (juce::jlimit (0, tabs.getNumTabs() - 1, (int) proc.uiState.getProperty ("tab", (int) TrackerTab)));
+    headerTabs.setCurrentTabIndex (currentTab(), false);
     instrumentBar.refresh();
     reharmPanel.refresh();
     shapesPanel.refresh();
@@ -227,6 +235,7 @@ void GuitarLabEditor::instrumentChanged()
         shapesPanel.refresh();
         phrasePanel.refresh();
         trackerPanel.refresh();
+        polyPanel.refresh();   // its To tab boxes list this guitar's strings
         resized(); // the fretboard height depends on the string count
     }
     updateDisplay();
@@ -466,24 +475,27 @@ void GuitarLabEditor::layoutPage()
     const int strings = proc.instrument.numStrings();
     const int boardHeight = juce::jlimit (180, 340, 30 * strings + 40);
     const int pianoHeight = juce::jlimit (70, 120, getHeight() / 9);
-    const int fixed = 64 + boardHeight + pianoHeight;
+    // Room for the scroll bar is always kept, so a tab that needs it does not make everything shift sideways.
+    const int width = getWidth() - page.getScrollBarThickness();
+    const int fixed = instrumentBar.heightFor (width) + boardHeight + pianoHeight;
 
     // The tab area fills the window, or is as tall as the open panel needs (then the page scrolls).
-    // With a scroll bar the page is a little narrower, which can change what the panel needs.
-    auto tabsHeight = [&] (int width) { return std::max (getHeight() - fixed, tabs.getTabBarDepth() + 4 + panelHeight (width - 4)); };
-    int width = getWidth();
-    int tabsH = tabsHeight (width);
-    if (fixed + tabsH > getHeight())
-    {
-        width -= page.getScrollBarThickness();
-        tabsH = tabsHeight (width);
-    }
+    auto tabsHeight = [&] (int w) { return std::max (getHeight() - fixed, tabs.getTabBarDepth() + 4 + panelHeight (w - 4)); };
+    const int tabsH = tabsHeight (width);
     content.setSize (width, fixed + tabsH);
 
     auto r = content.getLocalBounds();
-    instrumentBar.setBounds (r.removeFromTop (64));
+    instrumentBar.setBounds (r.removeFromTop (instrumentBar.heightFor (width)));
     piano.setBounds (r.removeFromBottom (pianoHeight));
     fretboard.setBounds (r.removeFromTop (boardHeight));
     tabs.setBounds (r);
-    chordName.setBounds (r.getX() + r.getWidth() - 420, r.getY(), 412, tabs.getTabBarDepth()); // empty end of the tab row
+
+    // The header: the tabs after the logo, the chord name in the space up to the version number.
+    const int tabsX = instrumentBar.logoRight() + 16, headEnd = instrumentBar.headerRightStart();
+    int tabsWidth = 0;
+    for (int i = 0; i < headerTabs.getNumTabs(); ++i)
+        if (auto* b = headerTabs.getTabButton (i)) tabsWidth += b->getBestTabLength (32) + 2;
+    tabsWidth = juce::jmin (tabsWidth + 8, headEnd - tabsX - 120);
+    headerTabs.setBounds (tabsX, (gl::InstrumentBar::kHeaderHeight - 38) / 2, tabsWidth, 38);
+    chordName.setBounds (headerTabs.getRight() + 12, 0, juce::jmax (0, headEnd - headerTabs.getRight() - 24), gl::InstrumentBar::kHeaderHeight);
 }
