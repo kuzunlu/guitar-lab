@@ -2,6 +2,7 @@
 
 #include "PluginProcessor.h"
 #include "UI/RhythmTreeView.h"
+#include "UI/StillPicture.h"
 #include "UI/Theme.h"
 #include "UI/UiMemory.h"
 
@@ -20,6 +21,10 @@ namespace gl
         juce::String getTooltip() override;
     private:
         PolyrhythmPanel& owner;
+        StillPicture back, front;            // under and over the hand's trail
+        std::vector<PolyLineUp> ups;         // of the cycle that starts at upsAt
+        double upsAt = 0.0;
+        int upsRhythm = 0, upsPlaces = 0;    // the rhythm they belong to (Worked::version); +1 when they moved
     };
 
     // Lanes: one row per layer (next to its controls), the cycle from left to right, a cell per step and a dot per hit.
@@ -50,6 +55,10 @@ namespace gl
         // A press on a hit: a click (no drag) makes it silent; a drag up / down splits its step.
         int dragLayer = -1, dragHit = -1, dragStartY = 0, dragBase = 1, dragParts = 1;
         bool dragging = false, dragOwn = false;
+        StillPicture still;
+        std::vector<PolyLineUp> ups;         // of the part shown (upsFrom, upsLength)
+        double upsFrom = 0.0, upsLength = 0.0;
+        int upsRhythm = 0;
         PolyLayer before;                    // the layer when the drag started (each move starts from it)
     };
 
@@ -67,6 +76,34 @@ namespace gl
         PolyrhythmPanel& owner;
         PolyLesson lesson;
         int grid = 0;
+    };
+
+    // The selected layer's bars, one block each, as wide as it is long (only there when the layer has more than one bar).
+    // On top: what they change. - / + on a block: one step shorter / longer; a click: its time signature and more.
+    class BarsView : public juce::Component, public juce::TooltipClient
+    {
+    public:
+        explicit BarsView (PolyrhythmPanel& o);
+        static constexpr int kHeight = 78;
+        void refresh();
+        void paint (juce::Graphics&) override;
+        void resized() override;
+        void mouseDown (const juce::MouseEvent&) override;
+        void mouseMove (const juce::MouseEvent&) override { repaint(); }
+        void mouseExit (const juce::MouseEvent&) override { repaint(); }
+        juce::String getTooltip() override;
+        void setBar (int bar, double beats);
+        void stepBar (int bar, int steps);        // Alt + click: this many steps longer (negative: shorter)
+        void addBar (int after);
+        void removeBar (int bar);
+        void keepOnly (int bar);                  // the other bars go away
+        juce::String effectText() const;          // "Only layer 1 changes..."
+    private:
+        juce::Rectangle<float> blockArea (int bar) const;
+        int  barAt (juce::Point<float> p) const;
+        void showMenu (int bar);
+        PolyrhythmPanel& owner;
+        juce::TextButton addButton { "+ Bar" }, sameButton { "Same hits in every bar" };
     };
 
     // The controls of one layer: hits, offset, sound, note, volume, mute, solo, remove.
@@ -152,8 +189,8 @@ namespace gl
         int  heightFor (int width) const;
 
         std::function<void()> onHeightChanged;
-        std::function<void (int cycles, bool asHeard)> onWrite;   // "Write to Play & Write" (asHeard: Gaps and chance hits as they sound)
-        std::function<void (int cycles)> onRetime;  // "Re-time selection": the notes selected in Play & Write onto the hits
+        std::function<void (int cycles, bool asHeard, bool accents)> onWrite;   // "Write to Play & Write" (asHeard: Gaps and chance hits as they sound)
+        std::function<void (int cycles, bool accents)> onRetime;  // "Re-time selection": the notes selected in Play & Write onto the hits
         std::function<std::vector<int>()> selectedNotes;   // the notes selected in Play & Write (indices into proc.phrase)
 
         // Your own presets: a snapshot of everything on the tab (the rhythm, tempo, practice settings, Full period, how
@@ -163,6 +200,9 @@ namespace gl
         bool saveSnapshot (const juce::String& name);
         bool loadSnapshot (const juce::File& file);
         void refreshPresetBox();
+        // Every rhythm to choose from (the flags in Play & Write): your own presets, then the built-in ones.
+        struct RhythmChoice { juce::String name; std::string text; bool own = false; };
+        std::vector<RhythmChoice> rhythmChoices() const;
 
         void resized() override;
         void paint (juce::Graphics&) override;
@@ -182,14 +222,31 @@ namespace gl
         bool  layerDragging() const { return draggingLayer >= 0; }
         int   draggedLayer() const { return draggingLayer; }
         bool  sliding() const;                      // rows still easing to their places
+        bool running() const;             // playing: on its own, or under the tab (Play & Write's Rhythm switch)
         double position() const;          // beats since Play (smooth, between audio blocks); -1 = stopped
         double beatMs() const;            // how long a beat lasts now (ms)
         double windowStart() const;       // where the part shown in the lanes starts (the cycle / period playing; beats)
         double windowLength() const;
         double layerPhase (int layer, double pos) const;   // where a layer is in its phrase (0..1), bars included      // beats the lanes show: one cycle, or (Full period) until all start together again
         static constexpr double kMaxWindow = 256.0;   // longer periods: the lanes show their first 256 beats
-        // How long ago (ms) this hit last sounded; a large number when it has not (stopped, rest, a silent cycle).
-        double msSinceHit (int layer, int step, double pos) const;
+        // Calls f (beat, hit, flash) for every hit of a layer that just sounded and still glows (flash 1 = now, 0 = gone).
+        void forEachFlash (int layer, double pos, const std::function<void (double, int, float)>& f) const;
+        double silentLayers (double pos) const;   // a bit for every layer that a Gaps cycle leaves out at `pos`
+        // What the pictures need from the rhythm, worked out once after every change (not every frame). It compares the
+        // rhythm itself, so no change can be missed.
+        struct Worked
+        {
+            int version = 0;                            // +1 with every change
+            Polyrhythm rhythm;
+            int grid = 0;                               // polyCountingGrid
+            double period = 0.0;                        // polyPeriod
+            juce::String name;
+            std::vector<std::vector<double>> starts;    // each layer: where its steps start (shares of its phrase), then 1
+            std::vector<double> hitsPerBeat;            // each layer: hits that sound
+            int heard = 0;                              // layers you hear
+        };
+        const Worked& worked() const;
+        void flashButton (juce::TextButton& b, const juce::String& text);   // a short message on a button, then its name again
         void changed (bool layersChanged = false);   // a setting changed: tell the audio thread, redraw, new Learn text
         void togglePlay();
         void removeLayer (int index);
@@ -205,6 +262,7 @@ namespace gl
         bool keyPressed (const juce::KeyPress&) override;   // Ctrl + Z, Ctrl + Y (Ctrl + Shift + Z)
 
     private:
+        friend class BarsView;   // resets the step editor's zoom when the first bar is added or the last one goes
         void frame();
         void rebuildRows();
         void addLayer();
@@ -212,33 +270,33 @@ namespace gl
         void showPattern();           // the selected layer's pattern into the Pattern box (unless it is being typed in)
         void applyPattern();          // the typed pattern into the selected layer
 
+        juce::Label flagLabel;   // several rhythms under the tab: which one is open here
+        juce::String flagTextLong, flagTextShort;   // by the room there is
         juce::TextButton playButton { "Play" }, addButton { "+ Layer" }, writeButton { "Write to Play & Write" },
                          undoButton { "Undo" }, redoButton { "Redo" };
         juce::ComboBox diceBox;                            // hits with a chance: a new roll every time, or rolled once
         juce::TextButton rerollButton { "Re-roll" };
         juce::TextButton retimeButton { "Re-time selection" }, fromNotesButton { "+ Layer from selection" };
-        void flashButton (juce::TextButton& b, const juce::String& text);   // a short message on a button, then its name again
-        juce::Label loopsLabel;                            // "Layer 1 loops"
-        juce::Slider loopsBox;                             // the selected layer's loops (1..8)
-        juce::TextButton copyLoopButton { "Same as loop 1" };
+        juce::ToggleButton barToggle { "Bar view" };       // the selected layer's bars show above the step editor (only a view)
         juce::ToggleButton asHeardToggle { "As heard" };   // Write to Play & Write: Gaps and chance hits as they sound
+        juce::ToggleButton keepAccentsToggle { "Keep accents while writing" };   // Write to Play & Write, Re-time selection: the accents go along
         juce::ToggleButton fullToggle { "Full period" };   // the lanes show the whole period, not one cycle (full width)
         int rowsTop = 0;   // where the layer table's ruler starts (the rows are under it)
 
         juce::Slider tempo, cycle, volume, rampTo;
+        juce::TextButton stepBeatButton { "1 step = ..." };   // counts the rhythm in other beats: the same sound, another BPM
+        void showStepBeatMenu();
         juce::Label tempoLabel, cycleLabel, volumeLabel, rampToLabel, gapLabel, patternLabel;
         juce::TextEditor patternBox;
-        juce::Label barsLabel;
-        juce::TextEditor barsBox;     // changing meters: "7/8 9/8" (empty = every cycle is the Cycle length)
-        void applyBars();
         juce::ComboBox presetBox, rampStepBox, rampEveryBox, gapBox, writeCyclesBox, midiBox;
         juce::TextEditor presetName;          // "Save as preset...": the name, typed where the preset box is
         juce::Array<juce::File> snapshotFiles;
         static constexpr int kSaveSnapshotId = 10000, kSnapshotId = 20000, kDeleteSnapshotId = 30000;
-        juce::ToggleButton accentToggle { "Accent hit 1" }, rampToggle { "Speed up" }, followToggle { "Follow tempo" };
+        juce::ToggleButton accentToggle { "Accent bar starts" }, rampToggle { "Speed up" }, followToggle { "Follow tempo" };
 
         PolygonView polygon { *this };
         LanesView lanes { *this };
+        BarsView bars { *this };
         LearnView learn { *this };
         // The step editor shows the selected layer's steps (it is shared with Play & Write's Rhythm...).
         struct LayerTree : RhythmTreeSource
@@ -253,7 +311,12 @@ namespace gl
             juce::String hintText() const override;
             juce::String wholeName() const override { return "Whole cycle"; }
             bool topIsLoops() const override;
-            float hitFlash (int hit) const override;
+            std::vector<double> topShares() const override;
+            void topBlockChanging (int index, bool added) override { topIndex = index; topAdded = added; }
+            int  topIndex = -1;       // the bar that goes away, or the one a new bar comes after
+            bool topAdded = false;
+            void forEachFlash (const std::function<void (int, float)>& f) const override;
+            int  treeVersion() const override;
             double playPhase() const override;
             juce::String hitTooltip (int hit, bool rest, double beats, int chance) const override;
             juce::String tooltipText() const override;
@@ -274,6 +337,7 @@ namespace gl
         void  placeRows();                           // the rows' bounds from their slots
         static constexpr double kSlideMs = 200.0;
         bool wasPlaying = false;
+        mutable Worked workedOut;
         juce::VBlankAttachment vblank;
         UiMemory memory { proc.uiState, "Polyrhythm" }; // last member: see UiMemory
     };

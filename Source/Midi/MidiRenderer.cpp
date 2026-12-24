@@ -264,6 +264,7 @@ namespace gl
                 if (isLegato (n.technique)) vel *= s.legatoVelocityScale;   // hammer-on, pull-off and tap alike
                 if (n.palmMute) vel *= s.palmMuteVelocityScale;
                 if (n.technique == Technique::DeadNote) vel *= s.deadNoteVelocityScale;
+                if (n.accent) vel = std::min (127.0, vel * s.accentVelocityScale);
 
                 const int pitch = std::clamp (soundingNote (n, inst), 0, 127);
 

@@ -114,6 +114,8 @@ private:
     int  currentTab() const { return tabs.getCurrentTabIndex(); }
     void layoutPage();             // sizes the page; it scrolls when the open tab needs more height than the window
     // The app's Undo / Redo: the phrase, polyrhythm and Reharm Lab as they were, and the tab the change was made on.
+    void offerCrashedCopy();       // Autosave: after a crash, asks whether to bring the kept copy back
+    bool crashAsked = false;       // once per window, when it is on the screen
     void undoStep();
     void redoStep();
     void applyStep (const GuitarLabProcessor::PanelWork::AppStep& step);

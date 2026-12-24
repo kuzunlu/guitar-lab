@@ -64,6 +64,7 @@ add_library(GuitarLabCore STATIC
     Source/Midi/SheetMusic.cpp
     Source/Midi/Polyrhythm.cpp
     Source/Midi/RhythmTree.cpp
+    Source/Midi/RhythmTrack.cpp
     Source/Tracking/PitchDetector.cpp
     Source/Tracking/Spectrum.cpp
     Source/Tracking/Calibration.cpp

@@ -103,11 +103,11 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    (`applyControlsToSelected`) sets only that setting on EVERY selected note (found by comparing with the shown note).
    Layout ("Studio Dark", same controls as before, only placed differently): `layoutTransport` = the strip under the
    neck (`commandArea`, drawn in `paint`): Play and Record guitar (round), tempo, Tap, the playing pills (From cursor,
-   Count-in, Loop section, Metronome, Backing), then Undo, Clear, Export..., Drag MIDI, To Reharm Lab; one row when it
+   Count-in, Loop section, Metronome, Rhythm, Backing), then Undo, Clear, Export..., Drag MIDI, To Reharm Lab; one row when it
    fits, else two. Left column: `layoutEditRow` (Delete, Cut/Copy/Paste, moving the selection, Tap rhythm, Zoom), the
    tab view (`tabViewHeight()`: `kTabRowHeight` per string, no growth), the status line, the curve strip, the chord ideas, the Tonnetz. Right column:
    `layoutInspector` (`kInspectorWidth`, a card with captions over the boxes and lines between groups, `inspectorLines`):
-   Write mode; Step/Snap/Rhythm...; Technique/Pick; Velocity; bends; slides/Re-pick; Let ring/Palm mute; Vibrato and
+   Write mode; Step/Snap/Rhythm...; Technique/Pick; Velocity/Accent; bends; slides/Re-pick; Let ring/Palm mute; Vibrato and
    Tremolo; Strum and the chord buttons; Bars/Pickup/Time/Groups/Key; Curve/Tonnetz. The controls live in `inspectorInner` inside `inspectorBox`
    (the card); `collapseButton` (remembered as "settingsHidden") slides it out to a `kCollapsedWidth` strip with an
    eased animation (`inspectorAnim`, `inspectorPos`); the tab view widens without being fitted again (`collapseClicked`).
@@ -171,26 +171,32 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    a unit sub-menu (`kLengthUnits`, `PolyLayer::lengthUnit` remembers it) x any count; a hit can play only sometimes
    (`PolyNode::chance` / `hitChance`, "3?50" in the pattern, right-click in the step editor; `Polyrhythm::rollOnce` false =
    the audio thread rolls `polyDice` each time round, true = `polyRolledIn (p, layer, hit, loop)` (a hash of `rollSeed`,
-   Re-roll = a new seed); writing to Play & Write writes every hit); Length = `countBox` x `unitBox`; **Loops**
-   (`PolyLayer::loops` 1..8, `polySetLoops` / `polyCopyLoop` / `polyLoopSteps`): the pattern is one top-level group per
-   loop, `polyLayerBeats` = one loop x loops, so audio / lanes / period need nothing special; Steps = steps per loop;
-   `RhythmTreeView::edit` keeps `loops` = the top-level count (Shift + click on a loop adds one);
-   **Bars** (changing meters, `Polyrhythm::bars` / `numBars`, `B` line; Bars box, `polyParseBars` / `polyBarsText`): bars
-   in turn; `polyBarAt` / `polyBarStart` / `polyBarLength` / `polySequenceBeats`; a "Cycle" layer spreads over each bar
-   (with loops: loop bar % loops). ALL hit timing goes through `polyForEachHit` (template, no allocation: audio, lanes,
+   Re-roll = a new seed); writing to Play & Write writes every hit); Length = `countBox` x `unitBox`; **bars of
+   one layer** (`PolyLayer::loops` 1..16 = how many; the code says loops): the pattern is one top-level group per bar, all as long
+   (`polyBaseBeats`), or with `ownBars` each its own length (`barBeats`, `N` line): 7/8 then 9/8. Only that layer changes.
+   `polyAddBar` / `polyRemoveBar` / `polySetBarBeats` (steps keep their size when they fit) / `polyCopyLoop`; `polyLayerBeats` = all
+   its bars, `hitAt` = shares of that, so audio / lanes / period need nothing special. Hidden until wanted (the owner finds
+   bars complicated): the **Bar view** switch (`barToggle`, only a view: it never changes the rhythm; its text says "(2 bars)" when the
+   layer has several) shows `BarsView` right above the step editor. Clicks as in the step editor: Alt + click / right click = one step
+   more / fewer (the steps keep their size), Shift + click / right click = one bar more / fewer, click = a menu (length, copy, remove,
+   keep only this bar). `effectText` says what changes; over a bar the line shows the clicks. With one bar a new length becomes the layer's own Length. The rhythm's own bars (cycle numbers, Gaps, Speed up, time
+   signatures: `polyBarAt` / `polyBarStart` / `polyBarLength` / `polySequenceBeats`) follow `polyBarLayer` = the first heard layer with
+   `ownBars`, else every cycle is `cycleBeats`. An older text's `B` line (one bar list for all) becomes these bars on every
+   "Cycle" layer in `polyFromText` (sounds the same; `testOldBarList`, `testLayerBars`).
+   **1 step = ...** (`stepBeatButton`, `polySetStepBeats`): the same sound counted in other beats (lengths, offsets and BPM scaled together). ALL hit timing goes through `polyForEachHit` (template, no allocation: audio, lanes,
    line-ups, flashes, writing) - use it for anything new; `PolyrhythmPanel::layerPhase` = where a layer is (ring,
    step editor); cycle numbers for Gaps / Speed up = `polyBarAt`; `polyLineUps (p, fromBeat)` = line-ups in that cycle;
    the lanes show the cycle that is playing (`windowStart`), so own-length layers move from cycle to cycle (the first hit of
-   each loop is a bigger dot (7 px) with a bigger cross over it in a lighter shade of the layer colour; no marks, since vertical lines = where layers meet); own-length rings in the picture are dashed and turn on their own clock; writing fills the cycles
+   each bar is a bigger dot (7 px) with a bigger cross over it in a lighter shade of the layer colour; no marks, since vertical lines = where layers meet); own-length rings in the picture are dashed and turn on their own clock; writing fills the cycles
    written with each layer's loops. Presets include polymeters (`polyApplyPreset`: lengths, patterns, sounds). Own presets ("Save as preset...", My presets, Delete submenu): `saveSnapshot` / `loadSnapshot`, a `.glpoly` file = `polyToText` + a `VIEW full writeCycles` line (the parser skips unknown tags), saved with LF line endings (a CR would turn a trailing rest into a hit), in `%APPDATA%/Guitar Lab/Rhythm presets`.
-   Polyrhythm details: (`Midi/Polyrhythm`: up to 16 layers, 1-64 steps each,
+   Polyrhythm details: (`Midi/Polyrhythm`: up to 16 layers, 1-256 steps each, a cycle / own length of up to 256 beats (`kMaxPolyBeats`),
    offset in beats (any amount; typed fractions like 1/3), sound, note, volume, mute / solo). **Split steps:** a layer's
    steps are a pattern (`PolyLayer::pattern`, text like `1 (2 3) 4 (5 6 7 8)`: numbers / x = hits, - = rest, a bracket
-   group shares ONE step's time evenly, groups in groups up to 8 deep (`kMaxPolyDepth`), 128 hits, 31 parts a group, as in Play & Write). Change it only with
+   group shares ONE step's time evenly, groups in groups up to 8 deep (`kMaxPolyDepth`), 1024 hits, 31 parts a group, as in Play & Write). Change it only with
    `polySetPattern` / `polySetSteps` / `polySetParts` / `polyToggleRest`: they also fill the plain arrays the audio thread
    uses (`numHits`, `hitAt`, `hitLength`, `hitStep`, `hitRest`). `pulses` = steps (the Steps box). In the lanes (an overview, no brackets: nesting made them unreadable): click a dot = rest; drag it up / down = its
    group gets more / fewer parts (Shift = that part on its own). **Step editor** (`UI/RhythmTreeView`, shared with Play &
-   Write's Rhythm...: it shows a `RhythmTreeSource`, here `PolyrhythmPanel::LayerTree`, which keeps loops and checkpoints; under the lanes, full
+   Write's Rhythm...: it shows a `RhythmTreeSource`, here `PolyrhythmPanel::LayerTree`, which keeps the bars and checkpoints; under the lanes, full
    width, the selected layer): blocks over time, groups above their parts (one row per level); click a group = zoom in
    (it fills the width, the path on top zooms out), hover + = split / one more part, - = remove the block (the others
    share its time), click a hit = rest. It edits the tree (`polyStepsOf` / `polyStoreSteps`). The Pattern box shows the
@@ -198,7 +204,7 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    the others slide out of its way and it eases into place on release (`dragLayer` / `dropLayer`, `rowSlot`, ease in-out
    200 ms), then `moveLayer`. Colours belong to the layer (`PolyLayer::colour`, saved; a new layer gets an unused one). **Undo / Redo** (buttons, Ctrl + Z / Y = the app's Undo): `changed()`
    remembers `proc.work.polyCurrent` (the state before) with `proc.rememberStep (5, &polyCurrent)`; it starts a new step after a 0.5 s pause or a `checkpoint()` (a click, preset,
-   pattern, layer added / removed), so a slider or split drag is one step. `PolygonView` = one ring per
+   pattern, layer added / removed), so a slider or split drag is one step. Drawing: only what moves is drawn every frame; the rest is a `StillPicture` (redrawn when its key changes), and `worked()` keeps what is worked out from the rhythm until it changes. Measure with `GuitarLabScreenshots <folder> --speed`. The audio thread's rhythms get their room once (`polyReserve`), so copying never allocates. `PolygonView` = one ring per
    layer (outside = layer 1), steps as polygon corners, split hits along the edges, a hand and a running dot per layer;
    `LanesView` = one row per layer next to its `LayerRow` controls, a cell per step; gold = where layers meet
    (`polyLineUps`). Learn box (`polyLesson`: what it is, where they meet, how to count on the `polyCountingGrid` (the
@@ -211,16 +217,17 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    `PolyWriteResult::firstBpm`); after the written bars the old time signature and tempo come back. Then `writePolyrhythm`:
    each layer's notes first, then strings (highest note first: a free string, frets 0-15, then to 24, octaves moved; none
    left: a string whose layers never start a hit at the same moment, notes there end at the next start); `skipped` = the
-   rest, named in the status line. **As heard** switch (`asHeardToggle`, remembered): Gaps (`polyCycleSounds`) and chance
+   rest, named in the status line. **Keep accents while writing** switch (`keepAccentsToggle`, also Re-time selection): `polyAccented` hits become `NoteEvent::accent`
+   at velocity 80 for all; off = no accents, velocity 100. **As heard** switch (`asHeardToggle`, remembered): Gaps (`polyCycleSounds`) and chance
    hits (`polyRolledIn`, as with Roll once) as they sound; off = every hit. Tuplets, also inside tuplets: the cycle in
    groups of whole beats of the time signature (gcd of steps and beats; 3 steps in 2 beats = one group), every level by
    `rhythmLeaves` (`Midi/RhythmTree`, the same as Play & Write's step editor); a layer late by part of such a group writes
-   no marks when those groups are tuplets; loops / bars: no marks. Tested in `testPolyWriteAt`, `testNestedTuplets`.
+   no marks when those groups are tuplets; several bars: no marks. Tested in `testPolyWriteAt`, `testNestedTuplets`.
    **Re-time selection** (`polyRetimeNotes` via `PhrasePanel::retimeSelection`, editor hook `onRetime`): selected notes keep
    pitches, move onto the hits of the layers aimed at them (`PolyLayer::target`: 0 = Chords, 1..8 = string, -1 = not
    used; "To tab" column; saved as the L line's last field), notes in order, looping, each rings to the next hit; notes no
    layer aims at stay. **+ Layer from selection** (`polyLayerFromNotes`, hook `selectedNotes`): own-length layer, hits at
-   the note starts on the coarsest grid that holds them (1 .. 16 a beat, 11 and 13 too), whole beats long, at most 64 steps; its menu's
+   the note starts on the coarsest grid that holds them (1 .. 16 a beat, 11 and 13 too), whole beats long, at most 256 steps; its menu's
    "One layer per string" (`perString`) makes one layer per string, same length and start, `target` = that string.
 
 - **Polyrhythm playback** runs on the audio thread with its own clock in cycles (`renderPolyrhythm`, every hit on its exact
@@ -231,6 +238,32 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
   in the project) and calls `proc.polyChanged()`; the audio thread copies it with a try-lock. The panel reads
   `polyPosition` / `polyPositionMs` / `polyCyclesPerMs` and moves on smoothly between blocks (`VBlankAttachment`).
   Play stops when the tab is hidden or the window is closed (like the Reharm Lab's Play).
+- **Rhythms under the tab** (Play & Write's Rhythm switch, `rhythmToggle`): the flags are in the phrase (`Phrase::rhythms`,
+  `rhythmOn`, `openRhythm`; text lines Y, W, w), so Undo, projects and snapshots have them. At most `kMaxRhythmFlags`. One flag is
+  **open**: its rhythm is `proc.polyrhythm` (the Polyrhythm tab), its text in the phrase is empty; `proc.openRhythm (flag)` swaps
+  (that tab's `flagLabel` says which one it edits when there are several). `Midi/RhythmTrack` turns the flags into parts
+  (`rhythmParts`, part i = flag i, each from its flag to the next), their tempos (`heardTempos`, `atHeardTempos`) and their hits as
+  notes (`rhythmNotes`, for the MIDI file). `proc.updateRhythmBars()` (from `phraseChanged` / `polyChanged`) makes `underParts` and
+  hands a copy to the audio thread (`underShared` -> `audioUnder`, fixed places: no allocation).
+  While the phrase plays (own Play or the DAW), `renderPolyrhythm` takes Play's position: `polyUnderPhrase` cuts the block into the
+  spans where each part sounds (again every round of the phrase; `playEnd` = a loop section's end or a selection's end). Tempo =
+  the part's (not with its Follow tempo; before the first flag the first one's): `tempoAt` on the audio thread, `playBpmAt` /
+  `renderBpm` on the message thread; Speed up counts from the flag; with Sync on the DAW's tempo. `phrase.tempos` and the Internal
+  tempo stay as they are, only unused (`heardPhrase()` = the phrase with the tempos Play has, for files and strums; `tempoNow()` =
+  bar 1's, `tempoAtCursor()`). `setTempo` changes the rhythm at the cursor. `proc.rhythmLevel` = the Rhythm volume slider.
+  Flags in the view: `TabView::rhythmFlags` (drag = move, click = `showRhythmMenu`). `polyWithPlay` = a rhythm runs with Play
+  now, so the Polyrhythm tab's picture moves (while the open one sounds) and its Stop stops Play.
+  **Bars from** (`barsFromBox`, `proc.rhythmBarsFrom`: -2 own, -1 the rhythm, 0.. a layer): while Rhythm is on the phrase really has the
+  rhythm's time signatures (`polyBarsUnderPhrase`, a bar = `polyBarAsMeter`, groups from the layer's hits), so the metronome, bar
+  numbers and files need nothing special. `Phrase::rhythmBars` keeps its own bars, keys and tempos as text (saved and undone with the
+  phrase, lines R and O); `proc.updateRhythmBars()` (from `phraseChanged` / `polyChanged`) makes them again from there every time, so
+  never edit `phrase.meters` while `rhythmBars.on()`. `polyOwnBarsBack` = back (keeps a length, keys and tempos changed meanwhile).
+  Checked in `testRhythmTrack`, `testPolyBarsUnderPhrase`, `testPolyUnderPhrase` and the screenshot tool's `--check-ui`.
+- **Sections** (`Phrase::sections`, text lines S; `SectionStrip` over the tab view, not greyed with Write mode off): a section goes
+  to the next one. Click = `jumpToSection` (Play and a loop go along), right click / empty place = `showSectionMenu`. A new time
+  signature or pickup moves sections and flags along with the notes (`setMeterFrom`, `setPickup`). Markers in the MIDI file.
+- **Following Play** (`followPlay`, from `timerTick`): turns the page at 90 % of the width or when the line jumps out of view; waits
+  after a scroll by hand until the line is in view again; not when all that plays is in view. **Space** = Play / Stop: `GuitarLabEditor::keyPressed`.
 - Ear quizzes (`QuizMode::Ear*`) hide every dot until answered. "Play it back" is answered by
   `TrainerPanel::heard()` (the editor passes the sounding notes each tick while the Trainer tab is open);
   `ignoreUntil` skips the question's own notes.

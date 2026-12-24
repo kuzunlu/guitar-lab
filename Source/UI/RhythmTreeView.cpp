@@ -69,6 +69,15 @@ namespace gl
             }
         }
 
+        // Where a block of the top level (all: how many there are) starts and how long it is, as shares of the whole.
+        std::pair<double, double> topSpan (const std::vector<double>& shares, size_t index, size_t all)
+        {
+            if (shares.size() != all) return { (double) index / (double) std::max<size_t> (1, all), 1.0 / (double) std::max<size_t> (1, all) };
+            double at = 0.0;
+            for (size_t k = 0; k < index; ++k) at += shares[k];
+            return { at, shares[index] };
+        }
+
         // The last hit (or rest) of a node: a new part beside it is made like it (Play & Write: the same notes).
         const PolyNode& lastLeaf (const PolyNode& n) { return n.parts.empty() ? n : lastLeaf (n.parts.back()); }
     }
@@ -101,13 +110,14 @@ namespace gl
         // The hit number of every hit, and how long the zoomed part lasts.
         int firstHit = 0;
         double beats = source.treeBeats();
+        const auto shares = source.topShares();
         {
             auto* list = &steps;
             for (int index : shown)
             {
                 for (int k = 0; k < index; ++k)
                     firstHit += (*list)[(size_t) k].parts.empty() ? 1 : countLeaves ((*list)[(size_t) k].parts);
-                beats /= (double) std::max<size_t> (1, list->size());
+                beats *= list == &steps ? topSpan (shares, (size_t) index, list->size()).second : 1.0 / (double) std::max<size_t> (1, list->size());
                 list = &(*list)[(size_t) index].parts;
             }
         }
@@ -117,19 +127,20 @@ namespace gl
         std::function<void (const std::vector<PolyNode>&, float, float, double, int, const Path&)> place =
             [&] (const std::vector<PolyNode>& nodes, float x, float w, double length, int level, const Path& at)
         {
-            const float part = w / (float) std::max<size_t> (1, nodes.size());
-            const double partBeats = length / (double) std::max<size_t> (1, nodes.size());
             for (size_t i = 0; i < nodes.size(); ++i)
             {
+                const auto [from, share] = topSpan (at.empty() ? shares : std::vector<double>(), i, nodes.size());
+                const float part = w * (float) share;
+                const double partBeats = length * share;
                 Block b;
                 b.path = at;
                 b.path.push_back ((int) i);
                 b.level = level;
                 b.group = ! nodes[i].parts.empty();
                 b.rest = b.group ? allRests (nodes[i].parts) : nodes[i].rest;   // a group: silent when all its hits are
-                b.isLoop = loops && b.path.size() == 1;                           // with loops: the top level = the loops
+                b.isLoop = loops && b.path.size() == 1;                           // the top level = the bars
                 b.parts = (int) nodes[i].parts.size();
-                b.area = { x + part * (float) i, kTop + kLevel * (float) level, part, kBlock };
+                b.area = { x + w * (float) from, kTop + kLevel * (float) level, part, kBlock };
                 b.beats = partBeats;
                 b.chance = nodes[i].chance;
                 if (! b.group) b.hit = hit++;
@@ -206,7 +217,95 @@ namespace gl
             g.drawText (source.emptyText(), getLocalBounds().withTrimmedTop (4).withHeight (24), juce::Justification::centredLeft);
             return;
         }
-        validZoom();
+        // Nothing changed since the last frame: the same blocks and the same picture.
+        const int hovered = isMouseOver() ? hoverBlock : -1;
+        if (source.treeVersion() < 0 || shownKey != stillKey (hovered))
+        {
+            validZoom();
+            blocks = layoutBlocks();
+            levels = 1;
+            blockOfHit.clear();
+            for (int i = 0; i < (int) blocks.size(); ++i)
+            {
+                levels = std::max (levels, blocks[(size_t) i].level + 1);
+                if (blocks[(size_t) i].hit < 0) continue;
+                if (blockOfHit.empty()) firstHit = blocks[(size_t) i].hit;
+                blockOfHit.push_back (i);   // the hits are numbered in the order of the blocks
+            }
+            zoomAt = 0.0;
+            zoomShare = 1.0;
+            if (! zoom.empty())
+            {
+                auto steps = source.treeSteps();
+                auto* list = &steps;
+                for (int index : zoom)
+                {
+                    const auto [from, share] = topSpan (list == &steps ? source.topShares() : std::vector<double>(), (size_t) index, list->size());
+                    zoomAt += zoomShare * from;
+                    zoomShare *= share;
+                    list = &(*list)[(size_t) index].parts;
+                }
+            }
+            shownKey = stillKey (hovered);
+        }
+        if (source.treeVersion() < 0) paintStill (g, hovered);
+        else still.paint (g, *this, shownKey, [&] (juce::Graphics& picture) { paintStill (picture, hovered); });
+
+        // What moves: the hits that just sounded.
+        source.forEachFlash ([&] (int hit, float flash)
+        {
+            const int k = hit - firstHit;
+            if (k >= 0 && k < (int) blockOfHit.size()) paintBlock (g, blockOfHit[(size_t) k], blockOfHit[(size_t) k] == hovered, flash);
+        });
+
+        const auto col = source.treeColour();
+        const auto card = juce::Rectangle<float> (0.0f, kTop - 4.0f, (float) getWidth(), kLevel * (float) levels + 4.0f);
+        if (floating.first.isNotEmpty())
+        {
+            g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+            const float w = juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), floating.first) + 14.0f;
+            const float x = juce::jlimit (0.0f, std::max (0.0f, (float) getWidth() - w), floating.second.getCentreX() - w / 2.0f);
+            const auto chip = juce::Rectangle<float> (x, floating.second.getY() - 22.0f, w, 20.0f);
+            g.setColour (juce::Colours::black.withAlpha (0.4f));
+            g.fillRoundedRectangle (chip.translated (0.0f, 2.0f), 10.0f);
+            g.setColour (theme::panelLight);
+            g.fillRoundedRectangle (chip, 10.0f);
+            g.setColour (col);
+            g.drawRoundedRectangle (chip.reduced (0.5f), 10.0f, 1.0f);
+            g.setColour (theme::text);
+            g.drawText (floating.first, chip, juce::Justification::centred, false);
+        }
+
+        // The playhead, when it is inside the zoomed part: a soft glow, a line and a small marker on top.
+        if (const double phase = source.playPhase(); phase >= zoomAt && phase < zoomAt + zoomShare)
+        {
+            const float x = (float) ((phase - zoomAt) / zoomShare) * (float) getWidth();
+            g.setColour (theme::accent.withAlpha (0.18f));
+            g.fillRect (juce::Rectangle<float> (x - 3.0f, card.getY(), 6.0f, card.getHeight()));
+            g.setColour (theme::accent);
+            g.fillRect (juce::Rectangle<float> (x - 1.0f, card.getY(), 2.0f, card.getHeight()));
+            juce::Path tip;
+            tip.addTriangle (x - 5.0f, card.getY() - 1.0f, x + 5.0f, card.getY() - 1.0f, x, card.getY() + 5.0f);
+            g.fillPath (tip);
+        }
+    }
+
+    // Everything the picture shows, as numbers (the tree itself = its version).
+    std::vector<double> RhythmTreeView::stillKey (int hovered) const
+    {
+        std::vector<double> key { (double) source.treeVersion(), (double) getWidth(), (double) hovered, -1.0 };
+        const auto mouse = getMouseXYRelative().toFloat();
+        if (isMouseOver() && mouse.y < kTop)   // the part of the path under the mouse is lighter
+        {
+            const auto path = crumbs();
+            for (size_t i = 0; i < path.size(); ++i) if (path[i].first.contains (mouse)) key[3] = (double) i;
+        }
+        for (int index : zoom) key.push_back (index);
+        return key;
+    }
+
+    void RhythmTreeView::paintStill (juce::Graphics& g, int hovered)
+    {
         const auto col = source.treeColour();
         const auto mouse = getMouseXYRelative().toFloat();
 
@@ -240,9 +339,6 @@ namespace gl
                     juce::Justification::centredLeft, true);
 
         // The card behind the blocks, a faint band on every second level.
-        const auto blocks = layoutBlocks();
-        int levels = 1;
-        for (const auto& b : blocks) levels = std::max (levels, b.level + 1);
         const auto card = juce::Rectangle<float> (0.0f, kTop - 4.0f, (float) getWidth(), kLevel * (float) levels + 4.0f);
         g.setColour (theme::background);
         g.fillRoundedRectangle (card, 8.0f);
@@ -253,165 +349,126 @@ namespace gl
         }
 
         // The blocks: groups above their parts, one row per level.
-        const int hovered = isMouseOver() ? hoverBlock : -1;
-        std::pair<juce::String, juce::Rectangle<float>> floating;   // the hovered block's full label, when it did not fit
+        floating = {};
         for (int i = 0; i < (int) blocks.size(); ++i)
+            paintBlock (g, i, i == hovered, 0.0f);
+    }
+
+    void RhythmTreeView::paintBlock (juce::Graphics& g, int i, bool hovered, float flash)
+    {
+        const auto col = source.treeColour();
+        const auto& b = blocks[(size_t) i];
+        // The gap between blocks shrinks first when they get thin; a hit is always at least 1 px wide.
+        const float gap = juce::jlimit (0.0f, 1.5f, (b.area.getWidth() - 1.0f) * 0.25f);
+        auto r = b.area.reduced (gap, 0.0f);
+        if (r.getWidth() < 1.0f) r = r.withSizeKeepingCentre (1.0f, r.getHeight());
+        const bool thin = r.getWidth() < 5.0f;   // too thin for rounded corners and dashes: a plain line
+        const bool rings = ! b.group && b.rest && source.ringsOn (b.hit);   // Play & Write: the note before goes on
+        const float corner = std::min (6.0f, r.getWidth() / 2.0f);
+        if (thin)
         {
-            const auto& b = blocks[(size_t) i];
-            // The gap between blocks shrinks first when they get thin; a hit is always at least 1 px wide.
-            const float gap = juce::jlimit (0.0f, 1.5f, (b.area.getWidth() - 1.0f) * 0.25f);
-            auto r = b.area.reduced (gap, 0.0f);
-            if (r.getWidth() < 1.0f) r = r.withSizeKeepingCentre (1.0f, r.getHeight());
-            const bool thin = r.getWidth() < 5.0f;   // too thin for rounded corners and dashes: a plain line
-            const float flash = b.hit >= 0 ? source.hitFlash (b.hit) : 0.0f;
-            const bool rings = ! b.group && b.rest && source.ringsOn (b.hit);   // Play & Write: the note before goes on
-            const float corner = std::min (6.0f, r.getWidth() / 2.0f);
-            if (thin)
+            const auto c = b.group || ! b.rest ? col.brighter (b.group ? 0.0f : 0.3f * flash) : theme::textDim;
+            g.setColour (c.withAlpha (b.rest ? 0.35f : (b.group ? 0.6f : 0.9f)));
+            g.fillRect (r);
+        }
+        else if (b.group)
+        {
+            // A header bar with a bracket down to its parts, so the levels read as one tree.
+            // Bright, so it never looks like a rest; all its hits silent: dashed and dim like a rest.
+            if (b.rest)
             {
-                const auto c = b.group || ! b.rest ? col.brighter (b.group ? 0.0f : 0.3f * flash) : theme::textDim;
-                g.setColour (c.withAlpha (b.rest ? 0.35f : (b.group ? 0.6f : 0.9f)));
-                g.fillRect (r);
-            }
-            else if (b.group)
-            {
-                // A header bar with a bracket down to its parts, so the levels read as one tree.
-                // Bright, so it never looks like a rest; all its hits silent: dashed and dim like a rest.
-                if (b.rest)
-                {
-                    juce::Path outline, dashed;
-                    outline.addRoundedRectangle (r.reduced (0.5f), corner);
-                    const float dashes[] = { 4.0f, 3.0f };
-                    juce::PathStrokeType (1.2f).createDashedStroke (dashed, outline, dashes, 2);
-                    g.setColour (theme::textDim.withAlpha (i == hovered ? 0.95f : 0.55f));
-                    g.fillPath (dashed);
-                }
-                else
-                {
-                    g.setGradientFill (juce::ColourGradient (col.withAlpha (i == hovered ? 0.72f : 0.6f), 0.0f, r.getY(),
-                                                             col.withAlpha (i == hovered ? 0.5f : 0.4f), 0.0f, r.getBottom(), false));
-                    g.fillRoundedRectangle (r, corner);
-                    g.setColour (col.brighter (0.3f));
-                    g.drawRoundedRectangle (r.reduced (0.5f), corner, 1.2f);
-                }
-                // Hits under it too thin to show their own labels: the bar says how many there are.
-                if (b.thinnest < 6.0f && ! b.rest)
-                {
-                    juce::Graphics::ScopedSaveState keep (g);
-                    g.reduceClipRegion (r.toNearestInt());
-                    g.setColour (juce::Colours::white.withAlpha (0.07f));
-                    for (float sx = r.getX() - r.getHeight(); sx < r.getRight(); sx += 6.0f)
-                        g.drawLine (sx, r.getBottom(), sx + r.getHeight(), r.getY(), 2.0f);
-                }
-                const float y0 = r.getBottom(), y1 = r.getBottom() + kLevel - kBlock;
-                g.setColour (b.rest ? theme::textDim.withAlpha (0.4f) : col.withAlpha (0.6f));
-                g.drawLine (r.getX() + 2.0f, y0, r.getX() + 2.0f, y1, 1.0f);
-                g.drawLine (r.getRight() - 2.0f, y0, r.getRight() - 2.0f, y1, 1.0f);
-            }
-            else if (b.rest)
-            {
-                if (rings)   // a faint bar: the note before still sounds here
-                {
-                    g.setColour (col.withAlpha (i == hovered ? 0.3f : 0.2f));
-                    g.fillRoundedRectangle (r.withSizeKeepingCentre (r.getWidth(), r.getHeight() * 0.4f), corner);
-                }
-                juce::Path outline;
+                juce::Path outline, dashed;
                 outline.addRoundedRectangle (r.reduced (0.5f), corner);
-                juce::Path dashed;
                 const float dashes[] = { 4.0f, 3.0f };
                 juce::PathStrokeType (1.2f).createDashedStroke (dashed, outline, dashes, 2);
-                g.setColour (theme::textDim.withAlpha (i == hovered ? 0.95f : 0.55f));
+                g.setColour (theme::textDim.withAlpha (hovered ? 0.95f : 0.55f));
                 g.fillPath (dashed);
             }
             else
             {
-                if (flash > 0.02f)
-                {
-                    g.setColour (col.withAlpha (0.35f * flash));
-                    g.fillRoundedRectangle (r.expanded (2.5f * flash), corner + 2.0f);
-                }
-                const auto top = col.brighter (0.25f + 0.4f * flash), bottom = col.darker (0.2f);
-                const float sure = 0.35f + 0.65f * (float) b.chance / 100.0f;   // plays only sometimes: fainter
-                g.setGradientFill (juce::ColourGradient (top.withAlpha (0.92f * sure), 0.0f, r.getY(), bottom.withAlpha (0.85f * sure), 0.0f, r.getBottom(), false));
+                g.setGradientFill (juce::ColourGradient (col.withAlpha (hovered ? 0.72f : 0.6f), 0.0f, r.getY(),
+                                                         col.withAlpha (hovered ? 0.5f : 0.4f), 0.0f, r.getBottom(), false));
                 g.fillRoundedRectangle (r, corner);
-                g.setColour (juce::Colours::white.withAlpha (0.18f));   // a thin light edge on top
-                g.drawLine (r.getX() + corner, r.getY() + 1.0f, r.getRight() - corner, r.getY() + 1.0f, 1.0f);
+                g.setColour (col.brighter (0.3f));
+                g.drawRoundedRectangle (r.reduced (0.5f), corner, 1.2f);
             }
-            if (i == hovered)
+            // Hits under it too thin to show their own labels: the bar says how many there are.
+            if (b.thinnest < 6.0f && ! b.rest)
             {
-                g.setColour (theme::text.withAlpha (0.9f));
-                if (thin) g.drawRect (r.expanded (1.0f, 0.0f), 1.0f);
-                else      g.drawRoundedRectangle (r.reduced (0.5f), corner, 1.5f);
+                juce::Graphics::ScopedSaveState keep (g);
+                g.reduceClipRegion (r.toNearestInt());
+                g.setColour (juce::Colours::white.withAlpha (0.07f));
+                for (float sx = r.getX() - r.getHeight(); sx < r.getRight(); sx += 6.0f)
+                    g.drawLine (sx, r.getBottom(), sx + r.getHeight(), r.getY(), 2.0f);
             }
-
-            // Its name: the longest that fits. A group says how many parts (and, with thin hits under it, how many hits);
-            // a hit its number (and how long it is, when there is room).
-            const auto hits = juce::String (b.leaves) + " hits";
-            juce::StringArray names;
-            if (b.isLoop) names.addArray ({ "Loop " + juce::String (b.path.back() + 1) + "  (" + juce::String (std::max (1, b.parts)) + (b.parts > 1 ? " steps)" : " step)"),
-                                            "Loop " + juce::String (b.path.back() + 1), "L" + juce::String (b.path.back() + 1) });
-            else if (b.group && b.thinnest < 6.0f) names.addArray ({ juce::String (b.parts) + " parts, " + hits, hits, juce::String (b.leaves) });
-            else if (b.group)                 names.addArray ({ juce::String (b.parts) + " parts", juce::String (b.parts) });
-            else if (rings)                   names.addArray ({ "rings on", "~" });
-            else if (b.rest)                  names.addArray ({ "rest " + juce::String (b.hit + 1), "rest", "-" });
-            else
-            {
-                const auto number = source.hitName (b.hit) + (b.chance < 100 ? "  " + juce::String (b.chance) + "%" : juce::String());
-                names.addArray ({ number + "  (" + juce::String (b.beats, 3).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " beat)",
-                                  number, juce::String (b.hit + 1) });
-            }
-            g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
-            const auto room = r.reduced (3.0f, 0.0f);
-            int shown = -1;
-            for (int k = 0; k < names.size() && shown < 0; ++k)
-                if (juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), names[k]) + 4.0f <= room.getWidth()) shown = k;
-            if (shown >= 0)
-            {
-                g.setColour (b.rest ? theme::textDim : b.group ? theme::text : theme::onAccent);
-                g.drawText (names[shown], room, juce::Justification::centred, false);
-            }
-            if (i == hovered && shown != 0) floating = { names[0], b.area };
+            const float y0 = r.getBottom(), y1 = r.getBottom() + kLevel - kBlock;
+            g.setColour (b.rest ? theme::textDim.withAlpha (0.4f) : col.withAlpha (0.6f));
+            g.drawLine (r.getX() + 2.0f, y0, r.getX() + 2.0f, y1, 1.0f);
+            g.drawLine (r.getRight() - 2.0f, y0, r.getRight() - 2.0f, y1, 1.0f);
         }
-
-        if (floating.first.isNotEmpty())
+        else if (b.rest)
         {
-            g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
-            const float w = juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), floating.first) + 14.0f;
-            const float x = juce::jlimit (0.0f, std::max (0.0f, (float) getWidth() - w), floating.second.getCentreX() - w / 2.0f);
-            const auto chip = juce::Rectangle<float> (x, floating.second.getY() - 22.0f, w, 20.0f);
-            g.setColour (juce::Colours::black.withAlpha (0.4f));
-            g.fillRoundedRectangle (chip.translated (0.0f, 2.0f), 10.0f);
-            g.setColour (theme::panelLight);
-            g.fillRoundedRectangle (chip, 10.0f);
-            g.setColour (col);
-            g.drawRoundedRectangle (chip.reduced (0.5f), 10.0f, 1.0f);
-            g.setColour (theme::text);
-            g.drawText (floating.first, chip, juce::Justification::centred, false);
+            if (rings)   // a faint bar: the note before still sounds here
+            {
+                g.setColour (col.withAlpha (hovered ? 0.3f : 0.2f));
+                g.fillRoundedRectangle (r.withSizeKeepingCentre (r.getWidth(), r.getHeight() * 0.4f), corner);
+            }
+            juce::Path outline;
+            outline.addRoundedRectangle (r.reduced (0.5f), corner);
+            juce::Path dashed;
+            const float dashes[] = { 4.0f, 3.0f };
+            juce::PathStrokeType (1.2f).createDashedStroke (dashed, outline, dashes, 2);
+            g.setColour (theme::textDim.withAlpha (hovered ? 0.95f : 0.55f));
+            g.fillPath (dashed);
+        }
+        else
+        {
+            if (flash > 0.02f)
+            {
+                g.setColour (col.withAlpha (0.35f * flash));
+                g.fillRoundedRectangle (r.expanded (2.5f * flash), corner + 2.0f);
+            }
+            const auto top = col.brighter (0.25f + 0.4f * flash), bottom = col.darker (0.2f);
+            const float sure = 0.35f + 0.65f * (float) b.chance / 100.0f;   // plays only sometimes: fainter
+            g.setGradientFill (juce::ColourGradient (top.withAlpha (0.92f * sure), 0.0f, r.getY(), bottom.withAlpha (0.85f * sure), 0.0f, r.getBottom(), false));
+            g.fillRoundedRectangle (r, corner);
+            g.setColour (juce::Colours::white.withAlpha (0.18f));   // a thin light edge on top
+            g.drawLine (r.getX() + corner, r.getY() + 1.0f, r.getRight() - corner, r.getY() + 1.0f, 1.0f);
+        }
+        if (hovered)
+        {
+            g.setColour (theme::text.withAlpha (0.9f));
+            if (thin) g.drawRect (r.expanded (1.0f, 0.0f), 1.0f);
+            else      g.drawRoundedRectangle (r.reduced (0.5f), corner, 1.5f);
         }
 
-        // The playhead, when it is inside the zoomed part: a soft glow, a line and a small marker on top.
-        if (const double phase = source.playPhase(); phase >= 0.0)
+        // Its name: the longest that fits. A group says how many parts (and, with thin hits under it, how many hits);
+        // a hit its number (and how long it is, when there is room).
+        const auto hits = juce::String (b.leaves) + " hits";
+        juce::StringArray names;
+        if (b.isLoop) names.addArray ({ "Bar " + juce::String (b.path.back() + 1) + "  (" + juce::String (std::max (1, b.parts)) + (b.parts > 1 ? " steps)" : " step)"),
+                                        "Bar " + juce::String (b.path.back() + 1), juce::String (b.path.back() + 1) });
+        else if (b.group && b.thinnest < 6.0f) names.addArray ({ juce::String (b.parts) + " parts, " + hits, hits, juce::String (b.leaves) });
+        else if (b.group)                 names.addArray ({ juce::String (b.parts) + " parts", juce::String (b.parts) });
+        else if (rings)                   names.addArray ({ "rings on", "~" });
+        else if (b.rest)                  names.addArray ({ "rest " + juce::String (b.hit + 1), "rest", "-" });
+        else
         {
-            auto steps = source.treeSteps();
-            double at = 0.0, length = 1.0;
-            auto* list = &steps;
-            for (int index : zoom)
-            {
-                length /= (double) list->size();
-                at += length * index;
-                list = &(*list)[(size_t) index].parts;
-            }
-            if (phase >= at && phase < at + length)
-            {
-                const float x = (float) ((phase - at) / length) * (float) getWidth();
-                g.setColour (theme::accent.withAlpha (0.18f));
-                g.fillRect (juce::Rectangle<float> (x - 3.0f, card.getY(), 6.0f, card.getHeight()));
-                g.setColour (theme::accent);
-                g.fillRect (juce::Rectangle<float> (x - 1.0f, card.getY(), 2.0f, card.getHeight()));
-                juce::Path tip;
-                tip.addTriangle (x - 5.0f, card.getY() - 1.0f, x + 5.0f, card.getY() - 1.0f, x, card.getY() + 5.0f);
-                g.fillPath (tip);
-            }
+            const auto number = source.hitName (b.hit) + (b.chance < 100 ? "  " + juce::String (b.chance) + "%" : juce::String());
+            names.addArray ({ number + "  (" + juce::String (b.beats, 3).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " beat)",
+                              number, juce::String (b.hit + 1) });
         }
+        g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+        const auto room = r.reduced (3.0f, 0.0f);
+        int shown = -1;
+        for (int k = 0; k < names.size() && shown < 0; ++k)
+            if (juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), names[k]) + 4.0f <= room.getWidth()) shown = k;
+        if (shown >= 0)
+        {
+            g.setColour (b.rest ? theme::textDim : b.group ? theme::text : theme::onAccent);
+            g.drawText (names[shown], room, juce::Justification::centred, false);
+        }
+        if (hovered && shown != 0) floating = { names[0], b.area };
     }
 
     void RhythmTreeView::edit (const std::function<bool (std::vector<PolyNode>&)>& change)
@@ -444,6 +501,7 @@ namespace gl
 
     void RhythmTreeView::addBeside (const Path& path)
     {
+        if (path.size() == 1) source.topBlockChanging (path.back(), true);
         // One more beat right after this one, in the same group (a step: one more step); they all share the time.
         const bool keepRests = source.splitKeepsRests();
         const int parts = source.maxParts();
@@ -474,6 +532,7 @@ namespace gl
 
     void RhythmTreeView::remove (const Path& path)
     {
+        if (path.size() == 1) source.topBlockChanging (path.back(), false);
         edit ([&path] (std::vector<PolyNode>& steps)
         {
             auto* list = listOf (steps, path);

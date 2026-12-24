@@ -141,16 +141,19 @@ GuitarLabEditor::GuitarLabEditor (GuitarLabProcessor& p)
     shapesPanel.onHeightChanged   = [this] { if (currentTab() == ShapesTab) layoutPage(); };
     phrasePanel.onHeightChanged   = [this] { if (currentTab() == PlayTab) layoutPage(); };
     polyPanel.onHeightChanged     = [this] { if (currentTab() == PolyTab) layoutPage(); };
-    polyPanel.onWrite             = [this] (int cycles, bool asHeard)
+    polyPanel.onWrite             = [this] (int cycles, bool asHeard, bool accents)
     {
-        phrasePanel.writePolyrhythm (proc.polyrhythm, cycles, asHeard);
+        phrasePanel.writePolyrhythm (proc.polyrhythm, cycles, asHeard, accents);
         tabs.setCurrentTabIndex (PlayTab);
     };
-    polyPanel.onRetime            = [this] (int cycles)
+    polyPanel.onRetime            = [this] (int cycles, bool accents)
     {
-        phrasePanel.retimeSelection (proc.polyrhythm, cycles);
+        phrasePanel.retimeSelection (proc.polyrhythm, cycles, accents);
         tabs.setCurrentTabIndex (PlayTab);
     };
+    phrasePanel.onRhythmChanged   = [this] { polyPanel.refresh(); };
+    phrasePanel.onEditRhythm      = [this] { tabs.setCurrentTabIndex (PolyTab); };
+    phrasePanel.rhythmChoices     = [this] { return polyPanel.rhythmChoices(); };
     polyPanel.selectedNotes       = [this] { return phrasePanel.selectedNotes(); };
     setWantsKeyboardFocus (true);   // a click on empty space keeps Ctrl + Z / Ctrl + Y working
     phrasePanel.onUndo = polyPanel.onUndo = reharmPanel.onUndo = [this] { undoStep(); };
@@ -325,6 +328,36 @@ void GuitarLabEditor::updateDisplay()
     shapesPanel.setPreferFlats (instrumentBar.preferFlats());
 }
 
+void GuitarLabEditor::offerCrashedCopy()
+{
+    // A copy left over by a Guitar Lab that did not close normally (the app or the DAW crashed). "Later": not asked again
+    // until the next start.
+    static juce::StringArray later;
+    const auto file = GuitarLabProcessor::findCrashedCopy();
+    if (file == juce::File() || later.contains (file.getFileName())) return;
+    later.add (file.getFileName());
+    const auto when = file.getLastModificationTime();
+    // Esc and closing the box give 0: that must never delete the copy. The last button gets the Esc key.
+    enum { AskAgain = 0, BringBack = 1, Delete = 2 };
+    const auto options = juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::QuestionIcon)
+        .withTitle ("Bring back your last work?")
+        .withMessage ("Guitar Lab did not close normally last time. It kept a copy of your work from "
+            + when.formatted ("%H:%M") + " on " + when.formatted ("%d %B %Y") + ".\n\n"
+        "Bring it back: the tabs, rhythms, Reharm Lab, tuning and settings of that copy replace what is in this window now "
+        "(Undo cannot take this back).")
+        .withButton ("Bring it back", BringBack).withButton ("Delete the copy", Delete).withButton ("Ask me next time", AskAgain)
+        .withAssociatedComponent (this);
+    juce::Component::SafePointer<GuitarLabEditor> safe (this);
+    juce::AlertWindow::showAsync (options, [safe, file] (int result)
+    {
+        if (result == Delete) { file.moveToTrash(); return; }
+        if (safe == nullptr || result != BringBack) return;
+        if (safe->proc.loadCrashedCopy (file)) file.deleteFile();
+        else juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "The copy could not be read",
+                                                     "Nothing was changed. The copy is still here:\n" + file.getFullPathName());
+    });
+}
+
 void GuitarLabEditor::undoStep()
 {
     auto& w = proc.work;
@@ -348,9 +381,12 @@ void GuitarLabEditor::redoStep()
 void GuitarLabEditor::applyStep (const GuitarLabProcessor::PanelWork::AppStep& step)
 {
     // Only what differs is put back (each tab refreshes itself); then the tab the change was made on opens.
+    // The rhythm first: the phrase's flags say which one is open, and its bars can be the rhythm's.
+    const bool otherRhythm = gl::polyToText (proc.polyrhythm) != step.poly;
+    if (otherRhythm) proc.polyrhythm = gl::polyFromText (step.poly);
     if (gl::phraseToText (proc.phrase) != step.phrase)
         phrasePanel.restorePhrase (step.phrase);
-    if (gl::polyToText (proc.polyrhythm) != step.poly)
+    if (otherRhythm)
         polyPanel.restoreState (step.poly);
     const auto now = proc.currentStep (step.tab);
     if (now.reharm.input != step.reharm.input || now.reharm.keyTonic != step.reharm.keyTonic || now.reharm.keyMinor != step.reharm.keyMinor
@@ -366,6 +402,16 @@ void GuitarLabEditor::applyStep (const GuitarLabProcessor::PanelWork::AppStep& s
 bool GuitarLabEditor::keyPressed (const juce::KeyPress& k)
 {
     const auto mods = k.getModifiers();
+    // Space = Play / Stop on Play & Write and Polyrhythm. In a DAW with Sync to host on, the DAW plays the tab: it gets the key.
+    if (k.getKeyCode() == juce::KeyPress::spaceKey && ! mods.isAnyModifierKeyDown())
+    {
+        if (proc.wrapperType != juce::AudioProcessor::wrapperType_Standalone && currentTab() == PlayTab
+            && proc.params.getRawParameterValue (ParamIDs::syncToHost)->load() > 0.5f)
+            return false;
+        if (currentTab() == PlayTab) { phrasePanel.togglePlay(); return true; }
+        if (currentTab() == PolyTab) { polyPanel.togglePlay(); return true; }
+        return false;
+    }
     if (! mods.isCommandDown()) return false;
     const int key = juce::CharacterFunctions::toLowerCase ((juce::juce_wchar) k.getKeyCode());
     if (key == 'z' && ! mods.isShiftDown()) { undoStep(); return true; }
@@ -408,6 +454,11 @@ void GuitarLabEditor::timerCallback()
     {
         proc.stepInputMono = oneAtATime;
         proc.rebuildTracker();
+    }
+    if (! crashAsked && isShowing())
+    {
+        crashAsked = true;
+        offerCrashedCopy();
     }
     phrasePanel.timerTick();
     trackerPanel.timerTick(); // always: the frame queue must be emptied even when the tab is hidden

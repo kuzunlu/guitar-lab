@@ -60,10 +60,10 @@ Inno Setup 6.7.3 is installed for the owner's user only (`%LOCALAPPDATA%\Program
 | Folder | What | Depends on JUCE? |
 |---|---|---|
 | `Source/Theory/` | Notes, instrument + tunings, chords + Roman numerals, reharm engine, voicing search (`findVoicings`, `findShapes` for any note set), trainer logic, `ChordFinder` (notes -> chord names, chord symbol -> notes), `ChordSuggest` (key guess, next-chord ideas, scales), `Tonnetz` (P/L/R moves, the grid) | **No** |
-| `Source/Midi/` | `Phrase` (the note/technique model), `MidiRenderer` (phrase -> MIDI events), `PhraseRecorder` (tracked MIDI -> phrase notes), `TabExport` (tab text for a note; text tab, PDF, MusicXML and GP3 files), `ChordTimeline` (phrase -> chord names over time), `Notation` (phrase -> standard notation), `SheetMusic` (the sheet music PDF), `MusicGlyphs` (clef, notes, rests... as PDF paths), `PdfWriter`, `Polyrhythm` (the Polyrhythm tab's layers, line-ups, counting grid, lessons, writing into a phrase), `RhythmTree` (a rhythm tree <-> notes with tuplets inside tuplets, shared by the Polyrhythm tab and Play & Write's Rhythm...) | **No** |
+| `Source/Midi/` | `Phrase` (the note/technique model), `MidiRenderer` (phrase -> MIDI events), `PhraseRecorder` (tracked MIDI -> phrase notes), `TabExport` (tab text for a note; text tab, PDF, MusicXML and GP3 files), `ChordTimeline` (phrase -> chord names over time), `Notation` (phrase -> standard notation), `SheetMusic` (the sheet music PDF), `MusicGlyphs` (clef, notes, rests... as PDF paths), `PdfWriter`, `Polyrhythm` (the Polyrhythm tab's layers, line-ups, counting grid, lessons, writing into a phrase), `RhythmTrack` (the rhythms under the tab: flags -> parts, tempos, notes), `RhythmTree` (a rhythm tree <-> notes with tuplets inside tuplets, shared by the Polyrhythm tab and Play & Write's Rhythm...) | **No** |
 | `Source/Tracking/` | `PitchDetector` (YIN on a downsampled copy), `Spectrum` (FFT, tone colour, chroma), `Calibration` + `CalibrationSession` (wizard logic), `GuitarTracker` (audio -> notes/bends/velocity/chords; runs `PolyTracker` in poly mode) | **No** |
 | `Source/Audio/` | `PluckSynth`: small built-in plucked-string sound (one voice per MIDI channel); `PercussionVoices`: the Polyrhythm tab's hits (sine + noise, no samples) | Yes |
-| `Source/UI/` | Fretboard, piano, top bar, the six tab panels (`ShapesPanel` = Chord Shapes, `PolyrhythmPanel`), `RhythmTreeView` (the step editor, shared), `IntonationView`, theme + tooltip look, `Tooltip.h` (tooltips wait 1 s; a component with the property "tipOutside", like the Play & Write tab view, gets its tips above or below it, never over it), `UiMemory.h` (panel state that survives closing the window). The top bar's **Manual** button opens `Manual/index.html` next to the app, else the latest GitHub release | Yes |
+| `Source/UI/` | Fretboard, piano, top bar, the six tab panels (`ShapesPanel` = Chord Shapes, `PolyrhythmPanel`), `RhythmTreeView` (the step editor, shared), `IntonationView`, theme + tooltip look, `Tooltip.h` (tooltips wait 1 s; a component with the property "tipOutside", like the Play & Write tab view, gets its tips above or below it, never over it), `StillPicture.h` (the part of a moving view that stands still, kept as a picture), `UiMemory.h` (panel state that survives closing the window). The top bar's **Manual** button opens `Manual/index.html` next to the app, else the latest GitHub release | Yes |
 | `Source/PluginProcessor.*` | Parameters, state save/load, playback in sync with the host, live notes | Yes |
 | `Source/PluginEditor.*` | Lays out the window and routes fretboard/piano clicks to the open tab | Yes |
 | `Tests/CoreTests.cpp` | Plain asserts for `Theory/`, `Midi/` and `Tracking/` (no framework) | No |
@@ -117,6 +117,10 @@ Keep `Theory/`, `Midi/` and `Tracking/` free of JUCE, so they stay testable and 
 - **Snapshots** (header button, `proc.snapshotText()` / `proc.loadSnapshot()`): a `.guitarlab` file = the whole state
   XML, without `calibration`, `calibrationDraft` and `trainer` (they belong to the person). Opening one keeps the
   receiver's own values for those. A new personal field goes into `kPersonalState` in `PluginProcessor.cpp`.
+
+- **Autosave** (`proc.autosave()`, once a minute when the work changed): a copy in `%APPDATA%/Guitar Lab/Recovery`, deleted when
+  Guitar Lab closes normally. A copy whose lock nobody holds is from a crash: the next window offers it
+  (`findCrashedCopy`, `offerCrashedCopy`). Tests must set `GuitarLabProcessor::recoveryFolder()` to a folder of their own.
 
 ## Versioning and releases
 

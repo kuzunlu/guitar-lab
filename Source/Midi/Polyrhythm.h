@@ -14,19 +14,20 @@ namespace gl
 {
     // The Polyrhythm tab: several layers of even steps over one shared cycle (3:2 = 3 even hits against 2 in the same
     // time). A step can be split: a group in brackets shares that one step's time evenly ("1 (2 3) 4 (5 6 7 8)" = 4 steps,
-    // 8 hits), groups may hold groups. Fixed size and plain data, so the audio thread can copy it without allocating.
+    // 8 hits), groups may hold groups. The audio thread's copies have room for the biggest layer from the start
+    // (polyReserve), so copying into them never allocates.
     constexpr int kMaxPolyLayers = 16;
-    constexpr int kMaxPolyPulses = 64;     // steps in one layer
-    constexpr int kMaxPolyHits = 128;      // hits in one layer, splits included
-    constexpr int kMaxPolyPattern = 640;   // characters of a layer's pattern text
+    constexpr int kMaxPolyPulses = 256;    // steps in one layer
+    constexpr int kMaxPolyHits = 1024;     // hits in one layer, splits included
+    constexpr int kMaxPolyPattern = 10240; // characters of a layer's pattern text
     constexpr int kMaxPolyGroup = 31;      // parts in one bracket group (as many as a tuplet in Play & Write)
     constexpr int kMaxPolyDepth = 8;       // groups inside groups
     // Lengths are counted in 1/240240 beat (1680 x 11 x 13): 16ths, triplets, 32nds and 5s, 7s, 11s and 13s in a beat
     // all fit exactly. Saved texts keep the older 1/1680 beat (a decimal for 11ths and 13ths), so old files read the same.
     constexpr int kPolyGrid = 240240;
     constexpr int kPolyGridSaved = 1680;
-    constexpr int kMaxPolyBars = 16;       // bars in a changing-meter list (7/8 9/8 ...)
-    constexpr int kMaxPolyLoops = 8;       // loops in a layer's phrase (each can be different: a fill in loop 4)
+    constexpr double kMaxPolyBeats = 256.0;   // the cycle, a layer's own length, one bar
+    constexpr int kMaxPolyLoops = 16;      // bars a layer plays in turn (each can be different: a fill in bar 4, 7/8 then 9/8)
 
     // One step (or part of a step) of a pattern: a hit, a rest, or a group that shares its time evenly among its parts.
     struct PolyNode
@@ -65,25 +66,30 @@ namespace gl
         // The unit the own length was chosen in, in 1/kPolyGrid beat (kPolyGrid / 4 = sixteenths, / 5 = 16th quintuplets...; 0 = any), so
         // "6 sixteenths" stays "6 sixteenths" (not "3 eighths"). Only for showing it.
         int       lengthUnit = 0;
-        // Loops in its phrase (1..kMaxPolyLoops). With 2 or more, the pattern is one top-level group per loop
-        // ("(1 2 3 4 5) (6 7 8 9 10)"), each as long as one loop, so every loop can be edited on its own.
+        // Bars it plays in turn (1..kMaxPolyLoops; "loops" in the code). With 2 or more, the pattern is one top-level group
+        // per bar ("(1 2 3 4 5) (6 7 8 9 10)"), so every bar can be edited on its own. Each is as long as the layer's
+        // length (or the cycle); with ownBars each has its own length in beats (barBeats: 7/8 then 9/8 = 3.5, 4.5).
+        // Only this layer changes. Set them with the polySetLoops / polyAddBar / polySetBarBeats functions.
         int       loops = 1;
+        bool      ownBars = false;
+        std::array<double, kMaxPolyLoops> barBeats {};
         // Where "Re-time selection" puts its hits: 0 = the chords (the selected notes no string layer takes), 1..8 = the
         // selected notes on that string (1 = the highest), -1 = not used.
         int       target = 0;
 
         // The steps, as text ("1 (2 3) 4"). Change it only with polySetPattern / polySetSteps / the hit functions below:
         // they also fill in the hits.
-        std::array<char, kMaxPolyPattern> pattern {};
-        int numHits = 0;                                // every hit (and rest) in time order
-        std::array<double, kMaxPolyHits> hitAt {};      // where it starts: share of the cycle (offset not included)
-        std::array<double, kMaxPolyHits> hitLength {};  // how long: share of the cycle
-        std::array<uint8_t, kMaxPolyHits> hitStep {};   // the step it is in
-        std::array<bool, kMaxPolyHits> hitRest {};      // silent
-        std::array<uint8_t, kMaxPolyHits> hitChance {}; // how often it plays (1..100 %)
+        std::string pattern;
+        int numHits = 0;                   // every hit (and rest) in time order; each list below has one entry per hit
+        std::vector<double>   hitAt;       // where it starts: share of the cycle (offset not included)
+        std::vector<double>   hitLength;   // how long: share of the cycle
+        std::vector<uint16_t> hitStep;     // the step it is in
+        std::vector<uint8_t>  hitRest;     // 1 = silent
+        std::vector<uint8_t>  hitChance;   // how often it plays (1..100 %)
 
-        std::string patternText() const { return std::string (pattern.data()); }
+        const std::string& patternText() const { return pattern; }
         bool hasSplits() const { return numHits != pulses; }
+        bool operator== (const PolyLayer&) const = default;
     };
 
     // The layer's steps as a tree, and a changed tree back into the layer (false, nothing changes: over the limits or
@@ -95,10 +101,19 @@ namespace gl
     bool polySetPattern (PolyLayer& l, const std::string& text, std::string* error = nullptr);
     // Another number of steps: the steps that stay keep their splits and rests; new steps are plain hits.
     void polySetSteps (PolyLayer& l, int steps);   // steps in each loop (splits are kept)
-    // Loops in the layer's phrase: more = copies of loop 1 at the end, fewer = the last ones go. false = too many hits.
+    // Bars the layer plays in turn: more = copies of bar 1 at the end, fewer = the last ones go. false = too many hits.
     bool polySetLoops (PolyLayer& l, int loops);
-    void polyCopyLoop (PolyLayer& l, int from);     // every loop becomes like loop `from` (0 = the first)
-    int  polyLoopSteps (const PolyLayer& l);        // steps in one loop (its first loop)
+    void polyCopyLoop (PolyLayer& l, int from);     // every bar gets the hits of bar `from` (0 = the first)
+    int  polyLoopSteps (const PolyLayer& l);        // steps in one bar (its first)
+    std::vector<int> polyStepsPerBar (const PolyLayer& l);
+    // Where a bar starts and how long it is, as shares of the whole phrase.
+    double polyLoopStart (const PolyLayer& l, int loop);
+    double polyLoopShare (const PolyLayer& l, int loop);
+    // Is this hit the first of its bar?
+    inline bool polyStartsBar (const PolyLayer& l, int hit)
+    {
+        return hit == 0 || (l.loops > 1 && l.hitStep[(size_t) hit] != l.hitStep[(size_t) hit - 1]);
+    }
     void polyToggleRest (PolyLayer& l, int hit);   // a hit becomes silent, or sounds again
     void polySetChance (PolyLayer& l, int hit, int chance);   // how often the hit plays (1..100 %)
     // Splitting by hand (the lanes): own = false: the group the hit is in (a plain step: the step itself) gets `parts`
@@ -118,7 +133,7 @@ namespace gl
         int    numLayers = 2;
         double cycleBeats = 4.0;         // quarter notes one cycle lasts
         double bpm = 90.0;
-        bool   accentFirst = true;       // each layer's first hit is louder
+        bool   accentFirst = true;       // the first hit of every bar of a layer is louder
         float  volume = 0.8f;
         // Gaps (practice): 0 = off, 1 = every 2nd cycle silent, 2 = two cycles on, two off. Layer 1 always plays.
         int    gap = 0;
@@ -134,67 +149,71 @@ namespace gl
         // (from rollSeed), so the same variation comes back every time until Re-roll.
         bool     rollOnce = false;
         uint32_t rollSeed = 1;
-        // Changing meters: bar lengths in beats (7/8 = 3.5) played in turn, then again; 0 or 1 bars = every cycle is
-        // cycleBeats. A "Cycle" layer spreads its steps over each bar (closer in a short bar); the cycle numbers,
-        // Gaps and Speed up count bars.
-        std::array<double, kMaxPolyBars> bars {};
-        int numBars = 0;
 
         Polyrhythm();
+        bool operator== (const Polyrhythm&) const = default;
     };
+    // Room for the biggest rhythm: from then on, copying another one into this one never allocates (the audio thread).
+    void polyReserve (Polyrhythm& p);
 
-    // ---- Bars (cycles) ----
-    bool   polyHasBars (const Polyrhythm& p);                 // 2 or more bars in the list
-    double polySequenceBeats (const Polyrhythm& p);           // all bars once (one cycle without a list)
+    // ---- A layer's bars ----
+    double polyBaseBeats (const Polyrhythm& p, int layer);         // one bar when all are as long: its own length, else the cycle
+    double polyBarBeats (const Polyrhythm& p, int layer, int bar); // how long this bar (0..loops - 1) of the layer is
+    constexpr double kMinPolyBar = 0.25, kMaxPolyBar = kMaxPolyBeats;   // beats
+    bool polyAddBar (Polyrhythm& p, int layer, int after);         // a copy of bar `after`, right after it; false = no room
+    bool polyRemoveBar (Polyrhythm& p, int layer, int bar);        // false = it is the only one
+    // Another length for one bar. Its steps keep their size: a longer bar gets more steps (rests when it has rests, else
+    // hits), a shorter one loses its last ones. When that is no whole number of steps, the same steps share the new length.
+    bool polySetBarBeats (Polyrhythm& p, int layer, int bar, double beats);
+    void polyEqualBars (PolyLayer& l);                             // every bar as long as the layer's length again
+    std::string polyBeatsAsMeter (double beats);                   // 4 -> "4/4", 3.5 -> "7/8", 1.25 -> "5/16", else "1.1 beats"
+    std::string polyBarsText (const PolyLayer& l);                 // "7/8 9/8" ("" when its bars are all as long)
+
+    // Counts the rhythm in other beats, so one step of this layer (in its first bar) lasts `beats` beats. Every length, offset and
+    // the tempo change together, so it sounds the same (17 steps in 13 beats at 128 BPM = 17 beats at 167.4). Speed up's goal
+    // moves along, its step stays. false, nothing changes: a tempo outside 1 .. 300 BPM or a length out of range.
+    bool polySetStepBeats (Polyrhythm& p, int layer, double beats);
+
+    // ---- The rhythm's bars (= cycles: the cycle numbers, Gaps, Speed up, the time signatures written into Play & Write) ----
+    // Every cycle is cycleBeats, or they follow the first heard layer with bars of different lengths.
+    int    polyBarLayer (const Polyrhythm& p);                // that layer, -1 = none
+    bool   polyHasBars (const Polyrhythm& p);
+    double polySequenceBeats (const Polyrhythm& p);           // all its bars once (one cycle without them)
     double polyBarLength (const Polyrhythm& p, long long bar);   // bar 0 = when Play started; any bar, also negative
     double polyBarStart (const Polyrhythm& p, long long bar);
     long long polyBarAt (const Polyrhythm& p, double beat);   // the bar a beat is in
-    // "7/8 9/8" -> bar lengths (also beats "3.5 4.5"; at most kMaxPolyBars, each 0.5 .. 64 beats). false = cannot read.
-    bool polyParseBars (const std::string& text, std::vector<double>& out, std::string* error = nullptr);
-    std::string polyBarsText (const Polyrhythm& p);           // "7/8 9/8" ("" without a list)
 
     double polyLayerBeats (const Polyrhythm& p, int layer);
     double polyHitPhase (const Polyrhythm& p, int layer, int hit);
 
     // Calls f (beat, hit, loop, beats) for every hit of a layer (rests too) that starts in [from, to): when, which hit,
-    // which loop it is in (the bar for a "Cycle" layer with a bar list) and how long it lasts. No allocation (safe on
-    // the audio thread).
+    // which time round its phrase it is and how long it lasts; in time order. Only the hits in the range are looked at,
+    // however many the layer has. No allocation (safe on the audio thread).
     template <typename Fn>
     void polyForEachHit (const Polyrhythm& p, int layer, double from, double to, Fn&& f)
     {
         const auto& l = p.layers[(size_t) layer];
-        if (l.length > 0.0 || ! polyHasBars (p))
+        if (l.numHits <= 0 || to <= from) return;
+        const double loop = polyLayerBeats (p, layer);
+        const auto first = l.hitAt.begin(), last = first + l.numHits;   // in time order
+        for (double m = std::floor ((from - l.offset) / loop - 1.0e-9); m * loop + l.offset < to - 1.0e-9; m += 1.0)
         {
-            const double loop = polyLayerBeats (p, layer);
-            for (int k = 0; k < l.numHits; ++k)
+            const double start = m * loop + l.offset;
+            for (auto it = std::lower_bound (first, last, (from - start) / loop - 1.0e-9); it != last; ++it)
             {
-                const double in = polyHitPhase (p, layer, k) * loop;
-                for (double m = std::floor ((from - in) / loop - 1.0e-9); ; m += 1.0)
-                {
-                    const double t = m * loop + in;
-                    if (t >= to - 1.0e-9) break;
-                    if (t >= from - 1.0e-9) f (t, k, (long long) m, l.hitLength[(size_t) k] * loop);
-                }
-            }
-            return;
-        }
-        // A "Cycle" layer over changing bars: every bar plays it (with loops: loop bar % loops) over that bar's length.
-        const int loops = std::max (1, l.loops);
-        const double reach = std::abs (l.offset) + 1.0;
-        for (long long bar = polyBarAt (p, from - reach); ; ++bar)
-        {
-            const double start = polyBarStart (p, bar), length = polyBarLength (p, bar);
-            if (start > to + reach) break;
-            const long long which = ((bar % loops) + loops) % loops;
-            for (int k = 0; k < l.numHits; ++k)
-            {
-                const double phase = l.hitAt[(size_t) k] * loops;
-                const int part = std::min (loops - 1, (int) std::floor (phase + 1.0e-9));
-                if (part != which) continue;
-                const double t = start + (phase - part) * length + l.offset;
-                if (t >= from - 1.0e-9 && t < to - 1.0e-9) f (t, k, bar, l.hitLength[(size_t) k] * loops * length);
+                const double t = start + *it * loop;
+                if (t >= to - 1.0e-9) return;
+                if (t < from - 1.0e-9) continue;
+                const int k = (int) (it - first);
+                f (t, k, (long long) std::floor (t / loop + 1.0e-9), l.hitLength[(size_t) k] * loop);
             }
         }
+    }
+
+    // Is this hit louder (Accent bar starts)? The first hit of each of the layer's bars (one bar: each time it starts again).
+    inline bool polyAccented (const Polyrhythm& p, const PolyLayer& l, int hit)
+    {
+        return p.accentFirst && polyStartsBar (l, hit);
     }
 
     // Rolled once (Polyrhythm::rollOnce): does this hit play in this loop of its layer (loop = beats / loop length)?
@@ -203,9 +222,8 @@ namespace gl
 
     // Is this layer heard (not muted; when any layer is soloed, only the soloed ones)?
     bool polyAudible (const Polyrhythm& p, int layer);
-    // How long one loop of a layer lasts (beats): its own length, else the cycle (with a bar list: the first bar),
-    // times its loops. With a bar list a "Cycle" layer follows the bars: use polyForEachHit for its times.
-    // (declared above)
+    // How long a layer's whole phrase lasts (beats): its own length, else the cycle, times its bars; with bars of
+    // different lengths all of them together. (declared above)
     // Where a layer's hit falls in its loop (0 <= phase < 1), offset included. (declared above)
     // Where a layer's step starts in its loop (0 <= phase < 1), offset included.
     double polyStepPhase (const Polyrhythm& p, int layer, int step);
@@ -216,6 +234,31 @@ namespace gl
     bool polyCycleSounds (const Polyrhythm& p, int layer, long long cycle);
     // The tempo in a cycle (the speed-up included). Cycle 0 = when Play started.
     double polyBpmAt (const Polyrhythm& p, long long cycle);
+
+    // ---- Under the tab (Play & Write's Rhythm switch) ----
+    // The rhythm starts (beat 0) at `start` in the phrase, and starts again each time the phrase does (every `loop`
+    // beats). Calls f (from, to, offset) for every part of Play's range [from, to) where it plays: from / to in the
+    // rhythm's beats, offset = beats into the range. No allocation (safe on the audio thread).
+    // `end`: it stops there in the phrase (the next rhythm's flag).
+    template <typename Fn>
+    void polyUnderPhrase (double from, double to, double start, double end, double loop, Fn&& f)
+    {
+        if (loop <= 0.0) return;
+        for (double base = std::floor (from / loop) * loop; base < to; base += loop)
+        {
+            const double a = std::max (from, base + start), b = std::min (to, base + std::min (end, loop));
+            if (b > a + 1.0e-12) f (a - base - start, b - base - start, a - from);
+        }
+    }
+    template <typename Fn>
+    void polyUnderPhrase (double from, double to, double start, double loop, Fn&& f)
+    {
+        polyUnderPhrase (from, to, start, loop, loop, f);
+    }
+    // One rhythm under the tab: from its flag to the next one's (beats of the phrase). See RhythmTrack.h.
+    struct RhythmPart { double start = 0.0, end = 1.0e300; Polyrhythm rhythm; };
+    // Its tempo at a beat of the phrase: before `start` the rhythm's first tempo, then Speed up counted from there.
+    double polyBpmUnderPhrase (const Polyrhythm& p, double beat, double start);
 
     // "3:2", "7:5:3" (the audible layers' pulses, in layer order).
     std::string polyName (const Polyrhythm& p);
@@ -264,7 +307,7 @@ namespace gl
     Polyrhythm polyFromText (const std::string& text);
 
     // Writes `cycles` cycles from `startBeat` into the phrase: each audible layer on its own string (its note, moved by
-    // octaves when it does not fit), one note per hit, as long as the hit, accents louder. Even groups that do not fit
+    // octaves when it does not fit), one note per hit, as long as the hit. Even groups that do not fit
     // the beat are marked as tuplets (a split step: when its step is a whole number of beats). Returns the notes added;
     // `skipped` gets the layers with no free string.
     // Strings: each layer gets a free string of its own where its note fits (frets 0-15, then up to 24; moved by
@@ -272,11 +315,13 @@ namespace gl
     // (each note then ends where the next one on that string starts). `skipped` gets the layers still left out.
     // asHeard: Gaps and hits that play only sometimes are written as they sound (a hit with a chance: as rolled with
     // the seed, as with Roll once); else every hit of every cycle.
+    // accents: with Accent bar starts on, those notes are accented (NoteEvent::accent) and the others softer; else all notes
+    // are as loud.
     int writePolyrhythm (Phrase& phrase, const Instrument& inst, const Polyrhythm& p, double startBeat, int cycles,
-                         std::vector<int>* skipped = nullptr, bool asHeard = false);
+                         std::vector<int>* skipped = nullptr, bool asHeard = false, bool accents = true);
 
     // Write to Play & Write: from the start of the bar the cursor is in (bar 1 when it is in a pickup), each cycle (or bar
-    // of the bar list) becomes a bar of the phrase with its time signature (4 beats = 4/4, 3.5 = 7/8, 1.25 = 5/16), and
+    // of the layer the bars follow, polyBarLayer) becomes a bar of the phrase with its time signature (4 beats = 4/4, 3.5 = 7/8, 1.25 = 5/16), and
     // the polyrhythm's own tempo and Speed up become the phrase's tempo changes (not when it follows the app's tempo).
     // After the written bars, the time signature and tempo in force before come back. Then writePolyrhythm.
     struct PolyWriteResult
@@ -289,16 +334,29 @@ namespace gl
         double firstBpm = 0.0;                // > 0: the Tempo setting (bar 1's tempo) must become this
     };
     PolyWriteResult writePolyrhythmAt (Phrase& phrase, const Instrument& inst, const Polyrhythm& p, double cursor, int cycles,
-                                       double firstBpm, bool asHeard);
+                                       double firstBpm, bool asHeard, bool accents = true);
+
+    // One bar of the rhythm as a time signature. source: a layer (its bars), or -1 = the rhythm (polyBarLayer's bars, else the
+    // first heard layer on the cycle; every heard layer has its own length: the first one's).
+    // Groups: where that layer hits, in 8ths or 16ths, when some are threes ("1 - - 2 - - 3 -" over 4 beats = 8/8 3+3+2;
+    // 2 hits in 3 beats = 6/8); else the usual ones. false = no such time signature (1/7 beat ...).
+    bool polyBarAsMeter (const Polyrhythm& p, int source, long long bar, MeterChange& out);
+    // The phrase gets the rhythm's bars from `start` on (notes stay where they are in time; before it its own bars, the
+    // last one cut short there). Its own bars are kept in Phrase::rhythmBars; call it again after a change of the rhythm,
+    // `start` or the phrase. `possible` = false: no such time signature, the own bars are shown. Returns whether the bars changed.
+    bool polyBarsUnderPhrase (Phrase& phrase, const Polyrhythm& p, int source, double start, bool* possible = nullptr);
+    // The same with several rhythms: each one's bars from its flag to the next (its last bar is cut short there).
+    bool polyBarsUnderPhrase (Phrase& phrase, const std::vector<RhythmPart>& parts, int source, bool* possible = nullptr);
+    void polyOwnBarsBack (Phrase& phrase);
 
     // "Re-time selection": the selected notes keep their pitches and move onto the hits of the layers aimed at them
     // (PolyLayer::target), for `cycles` cycles from where the earliest one starts. A layer aimed at a string takes the
     // selected notes on that string, one at a time; the layers on "Chords" take the others, a chord (the notes that start
     // together) at a time. The notes are used in order, again from the first when there are more hits. Each note rings
     // until the next hit of its target. Selected notes no layer is aimed at stay as they are. Returns the notes written
-    // (`written` gets them).
+    // (`written` gets them). accents: with Accent bar starts on, the notes get the rhythm's accents instead of their own.
     int polyRetimeNotes (Phrase& phrase, const std::vector<int>& selection, const Polyrhythm& p, int cycles,
-                         std::vector<NoteEvent>* written = nullptr);
+                         std::vector<NoteEvent>* written = nullptr, bool accents = false);
 
     // "+ Layer from selection": a new layer (own length) with a hit where each selected note or chord starts, on the
     // coarsest grid that holds them all (16ths, 16th triplets, 32nds, 16th quintuplets or septuplets...), as long as whole

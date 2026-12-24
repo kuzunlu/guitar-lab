@@ -357,6 +357,40 @@ namespace gl
         return { std::max (box.getX(), 2.0f), box.getY() - 6.0f, 60.0f, 13.0f };
     }
 
+    namespace
+    {
+        const juce::FontOptions kFlagFont (11.0f, juce::Font::bold);
+        juce::String flagText (const GuitarLabProcessor& proc, int flag)
+        {
+            const auto name = proc.rhythmFlagName (flag);
+            return proc.phrase.rhythms[(size_t) flag].name.empty() ? "Rhythm " + name : name;
+        }
+    }
+
+    std::vector<juce::Rectangle<float>> TabView::rhythmFlags() const
+    {
+        // On the row between the chord names and the strings, the left edge on the rhythm's first beat. As wide as its
+        // name; cut where the next flag starts.
+        std::vector<juce::Rectangle<float>> flags;
+        const auto& parts = proc.rhythmParts();
+        for (size_t i = 0; i < parts.size() && i < proc.phrase.rhythms.size(); ++i)
+        {
+            const float x = beatToX (parts[i].start);
+            float w = juce::GlyphArrangement::getStringWidth (kFlagFont, flagText (proc, (int) i)) + 18.0f;
+            if (i + 1 < parts.size()) w = std::max (10.0f, std::min (w, beatToX (parts[i + 1].start) - x - 2.0f));
+            flags.push_back ({ x, kChordsBottom, w, kTabTop - kChordsBottom });
+        }
+        return flags;
+    }
+
+    int TabView::rhythmFlagAt (juce::Point<float> p) const
+    {
+        const auto flags = rhythmFlags();
+        for (int i = (int) flags.size(); --i >= 0;)
+            if (flags[(size_t) i].contains (p)) return i;
+        return -1;
+    }
+
     void TabView::paint (juce::Graphics& g)
     {
         // The tab view keeps the colours it had before the Studio Dark look (owner's wish); only the notes are new.
@@ -426,9 +460,10 @@ namespace gl
                 g.drawVerticalLine ((int) beatToX (b), kTabTop, (float) getHeight());
             }
             const auto meter = meterText (bar), tempo = tempoText (bar);
-            if (s < length && tempo.isNotEmpty())
+            const bool waiting = proc.rhythmTempoAt (s);   // not used at the rhythm's tempo: grey, and only where there is room
+            if (s < length && tempo.isNotEmpty() && ! (waiting && afterLabels (bar, true) > (float) len * pxPerBeat))
             {
-                g.setColour (theme::root);
+                g.setColour (waiting ? theme::textDim.withAlpha (0.5f) : theme::root);
                 g.setFont (tempoFont);
                 g.drawText (tempo, juce::Rectangle<float> (beatToX (s) + afterLabels (bar, false), 0,
                                                            juce::GlyphArrangement::getStringWidth (tempoFont, tempo) + 4.0f, kRulerH),
@@ -546,7 +581,7 @@ namespace gl
             const bool marked = i == selected || isSelected (i);
 
             const float barTop = mid + 1.5f, barH = std::max (4.0f, rowH * 0.36f);
-            g.setColour (marked ? theme::accent.withAlpha (0.9f) : theme::noteBar);
+            g.setColour (marked ? theme::accent.withAlpha (0.9f) : n.accent ? theme::noteBar.brighter (0.7f) : theme::noteBar);
             g.fillRoundedRectangle (x, barTop, std::max (2.0f, w - 2.0f), barH, juce::jmin (3.0f, barH * 0.4f));
             // Tremolo picking: a small slash on the bar for every pick.
             if (n.tremolo > 0 && pxPerBeat / (float) n.tremolo >= 3.0f)
@@ -574,6 +609,19 @@ namespace gl
                 g.setColour (marked ? theme::accent : theme::text);
                 g.setFont (font);
                 g.drawText (text, labelArea.withWidth (tw), juce::Justification::bottomLeft, false);
+            }
+
+            // Accent: a > after the fret and the pick stroke (its bar is lighter too, for when there is no room).
+            const float sign = juce::jmin (8.0f, rowH * 0.3f);
+            const float accentX = tw + 1.0f + (n.pick == 1 || n.pick == 2 ? sign + 3.0f : 0.0f);
+            if (n.accent && accentX + sign + 1.0f <= room)
+            {
+                g.setColour (marked ? theme::accent : theme::text);
+                juce::Path mark;
+                mark.startNewSubPath (x + accentX, mid - sign - 2.0f);
+                mark.lineTo (x + accentX + sign, mid - sign * 0.5f - 2.0f);
+                mark.lineTo (x + accentX, mid - 2.0f);
+                g.strokePath (mark, juce::PathStrokeType (1.6f));
             }
 
             // Pick stroke, small, right after the fret (when there is room): an open box (down) or a V (up).
@@ -642,6 +690,27 @@ namespace gl
             g.drawRect (box, 1.0f);
         }
 
+        // Rhythm on: a flag and a line where each rhythm starts; the one open in the Polyrhythm tab is bright
+        const auto flags = rhythmFlags();
+        for (int i = 0; i < (int) flags.size(); ++i)
+        {
+            const auto flag = flags[(size_t) i];
+            if (flag.getRight() < 0.0f || flag.getX() > (float) getWidth()) continue;
+            g.setColour (i == proc.phrase.openRhythm ? theme::rhythmMark : theme::rhythmMark.interpolatedWith (viewBack, 0.4f));
+            g.fillRect (flag.getX() - 1.0f, kChordsBottom, 2.0f, (float) getHeight() - kChordsBottom);
+            juce::Path shape;
+            shape.startNewSubPath (flag.getX(), flag.getY());
+            shape.lineTo (flag.getRight(), flag.getY());
+            shape.lineTo (flag.getRight() - 6.0f, flag.getCentreY());
+            shape.lineTo (flag.getRight(), flag.getBottom());
+            shape.lineTo (flag.getX(), flag.getBottom());
+            shape.closeSubPath();
+            g.fillPath (shape);
+            g.setColour (theme::background);
+            g.setFont (kFlagFont);
+            g.drawText (flagText (proc, i), flag.withTrimmedLeft (4.0f).withTrimmedRight (6.0f), juce::Justification::centredLeft, false);
+        }
+
         // Cursor and playhead; the cursor's string (a typed fret number goes there) as a small box on its row
         g.setColour (theme::accent);
         g.fillRect (beatToX (cursor) - 1.0f, 0.0f, 2.0f, (float) getHeight());
@@ -685,6 +754,67 @@ namespace gl
                 }
     }
 
+    // -----------------------------------------------------------------------
+    // Sections
+    // -----------------------------------------------------------------------
+    int SectionStrip::sectionAt (float x) const
+    {
+        const double beat = tab.xToBeat (x);
+        return beat < proc.phrase.lengthBeats ? proc.phrase.sectionAt (beat) : -1;
+    }
+
+    void SectionStrip::paint (juce::Graphics& g)
+    {
+        const float w = (float) getWidth(), h = (float) getHeight() - 4.0f;
+        g.setColour (theme::panel);
+        g.fillRoundedRectangle (0.0f, 0.0f, w, h, 4.0f);
+        const auto& list = proc.phrase.sections;
+        const juce::FontOptions font (13.0f, juce::Font::bold);
+        g.setFont (font);
+        if (list.empty() || list.front().at >= proc.phrase.lengthBeats)
+        {
+            g.setColour (theme::textDim);
+            g.setFont (juce::FontOptions (12.0f));
+            g.drawText ("+ Section: click over a bar to name a part of the song (Intro, Verse, Solo ...)",
+                        juce::Rectangle<float> (10.0f, 0.0f, w - 20.0f, h), juce::Justification::centredLeft, true);
+            return;
+        }
+        const double play = proc.playheadBeat.load();
+        const int here = proc.phrase.sectionAt (play >= 0.0 ? play : tab.cursor);
+        for (int i = 0; i < (int) list.size(); ++i)
+        {
+            if (list[(size_t) i].at >= proc.phrase.lengthBeats) break;
+            // The first section's block has room before bar 1's line; cut to what is shown, so a long section keeps its name in view.
+            const float x0 = std::max (0.0f, tab.beatToX (list[(size_t) i].at)), x1 = std::min (w, tab.beatToX (proc.phrase.sectionEnd (i)));
+            if (x1 <= x0 + 1.0f) continue;
+            const juce::Rectangle<float> block (x0, 0.0f, x1 - x0 - 1.5f, h);
+            g.setColour (i == here ? theme::accent.withAlpha (0.32f) : theme::accent.withAlpha (0.12f));
+            g.fillRoundedRectangle (block, 4.0f);
+            g.setColour (theme::accent);
+            g.fillRect (block.withWidth (2.0f));
+            g.setColour (i == here ? theme::text : theme::accent);
+            g.drawText (juce::String::fromUTF8 (list[(size_t) i].name.c_str()), block.withTrimmedLeft (8.0f), juce::Justification::centredLeft, true);
+        }
+    }
+
+    void SectionStrip::mouseDown (const juce::MouseEvent& e)
+    {
+        const int hit = sectionAt (e.position.x);
+        if (hit >= 0 && ! e.mods.isPopupMenu()) { if (onJump) onJump (hit); return; }
+        if (onMenu) onMenu (hit, juce::jlimit (0.0, std::max (0.0, proc.phrase.lengthBeats - 1.0 / 64.0), tab.xToBeat (e.position.x)));
+    }
+
+    juce::String SectionStrip::getTooltip()
+    {
+        const int hit = sectionAt ((float) getMouseXYRelative().x);
+        if (hit < 0)
+            return "Sections\nName the parts of your song: click over the bar where a part starts and pick Intro, Verse, Chorus, Solo ... "
+                   "or your own name. Each section goes on until the next one.";
+        return "Section: " + juce::String::fromUTF8 (proc.phrase.sections[(size_t) hit].name.c_str())
+             + "\nClick: go there. While it plays, Play jumps there too. With Loop section on, this section is the one that repeats.\n"
+               "Right-click: loop it, rename it, move its start to the cursor, remove it, or start a new section at the bar under the mouse.";
+    }
+
     void TabView::mouseDown (const juce::MouseEvent& e)
     {
         grabKeyboardFocus();
@@ -697,6 +827,14 @@ namespace gl
             if (const auto tag = selectionTag(); tag.contains (e.position)) { onTupletTag (selection, tag.toNearestInt()); return; }
             for (const auto& b : tupletBoxes())
                 if (b.tag.contains (e.position)) { onTupletTag (b.notes, b.tag.toNearestInt()); return; }
+        }
+
+        if (const int flag = rhythmFlagAt (e.position); flag >= 0)
+        {
+            if (e.mods.isPopupMenu()) { if (onRhythmFlag) onRhythmFlag (flag, rhythmFlags()[(size_t) flag].toNearestInt()); return; }
+            flagDragging = flag;
+            flagMoved = false;
+            return;
         }
 
         // The ruler (bar numbers): drag to mark a section to loop.
@@ -782,6 +920,19 @@ namespace gl
             }
             return;
         }
+        if (flagDragging >= 0)
+        {
+            if (! dragged || flagDragging >= (int) proc.phrase.rhythms.size()) return;
+            const double at = juce::jlimit (0.0, std::max (0.0, proc.phrase.lengthBeats - 1.0 / 64.0), snap (xToBeat (e.position.x)));
+            if (std::abs (at - proc.phrase.rhythms[(size_t) flagDragging].at) > 1.0e-9)
+            {
+                if (! flagMoved) proc.rememberStep (1);   // one Undo step for the whole drag
+                flagMoved = true;
+                proc.moveRhythm (flagDragging, at);
+            }
+            repaint();
+            return;
+        }
         if (loopDragging)
         {
             if (! dragged) return;
@@ -834,6 +985,13 @@ namespace gl
     void TabView::mouseUp (const juce::MouseEvent& e)
     {
         lengthDragging = false;
+        if (flagDragging >= 0)
+        {
+            const int flag = std::exchange (flagDragging, -1);
+            if (! dragged && onRhythmFlag)
+                if (const auto flags = rhythmFlags(); flag < (int) flags.size()) onRhythmFlag (flag, flags[(size_t) flag].toNearestInt());
+            return;
+        }
         if (moveDragging)
         {
             moveDragging = false;
@@ -943,6 +1101,14 @@ namespace gl
                      + ". The box shows which notes belong to it (only their strings); a tuplet inside it is a box inside the box.\n"
                        "Click the number: the step editor (Rhythm...) on its notes, to change or undo it (Alt + right click "
                        "= one part fewer).";
+        if (const int flag = rhythmFlagAt (mouse); flag >= 0)
+            return "Rhythm: " + proc.rhythmFlagName (flag) + "\nThis rhythm plays with the tab from here on, from its first hit, "
+                   "up to the next flag. The tab has its tempo there.\n"
+                   "Click: change it, choose another rhythm, or add one for another part of the song.\n"
+                   "Drag left or right: move it (it goes to the grid lines you see: zoom in for finer ones).\n"
+                 + juce::String (flag == proc.phrase.openRhythm ? "Bright pink = the one the Polyrhythm tab shows and edits."
+                                                                : "The Polyrhythm tab shows another one now (the bright pink flag).")
+                 + " The Rhythm switch in the bar above turns them all off.";
         if (mouse.y >= kChordsBottom && mouse.y < kTabTop)
             return "Palm mute / let ring\n'P.M. - - -' and 'let ring - - -' show the sections of palm-muted and let-ring notes, "
                    "like in a tab book. To change them, select notes and switch Palm mute or Let ring on or off.";
@@ -968,7 +1134,7 @@ namespace gl
                  + " (" + juce::String (midiNoteName (soundingNote (n, proc.instrument))) + ")\n"
                  + "Starts at beat " + juce::String (n.start + 1.0, 2) + ", length " + juce::String (n.length, 2) + " beats\n"
                  + "Technique: " + juce::String (techniqueName (n.technique)) + (n.palmMute ? "   Palm mute" : "")
-                 + (n.letRing ? "   Let ring" : "") + "   Velocity: " + juce::String (n.velocity)
+                 + (n.letRing ? "   Let ring" : "") + (n.accent ? "   Accent" : "") + "   Velocity: " + juce::String (n.velocity)
                  + (n.pick == 1 ? "   Pick: down stroke" : n.pick == 2 ? "   Pick: up stroke" : "")
                  + (n.tremolo > 0 ? "   Tremolo picking: " + juce::String (n.tremolo) + " picks a beat" : juce::String()) + "\n"
                  + "Click to select just this note: the controls above show its settings, so you can change them, and the "
@@ -1001,7 +1167,7 @@ namespace gl
                "digits typed quickly = frets 10 to 24). With nothing selected: click an empty place on a string's row (a small box "
                "marks it), then type a fret number: a note is written there and the cursor moves on one Step (also with Write mode off).\n"
                "Symbols: h = hammer-on, p = pull-off, t = tap, PM = palm mute, x = dead note, <12> = natural harmonic, "
-               "PH = pinch harmonic, b2 = bend 2 semitones, pb = pre-bend, r = release, / and \\ = slides, ~ = vibrato.";
+               "PH = pinch harmonic, b2 = bend 2 semitones, pb = pre-bend, r = release, / and \\ = slides, ~ = vibrato, > = accent (its bar is lighter too).";
     }
 
     // =======================================================================
@@ -1238,6 +1404,29 @@ namespace gl
         };
         addAndMakeVisible (groupsBox);
 
+        // --- Bars from: the rhythm's time signatures and groups ---
+        label (barsFromLabel, "Bars from", "Bars from\nWhere the time signatures and groups of the tab come from while the Rhythm switch is on.\n"
+                                "My own: the ones you set with Time and Groups.\n"
+                                "The rhythm: from the pink flag on, every cycle of the Polyrhythm tab becomes a bar (or the bars of the first layer that plays bars of different lengths): "
+                                "7/8, 5/16, 7/8 9/8 in turn ... When every layer has its own length, the first heard layer's loop is the bar.\n"
+                                "Layer 1, 2 ...: one loop of that layer is a bar, so you can count along with it.\n"
+                                "The groups follow where the layer hits: 1 - - 2 - - 3 - over 4 beats gives 8/8 (3+3+2), 2 even hits in 3 beats give 6/8.\n"
+                                "Your notes stay where they are in time: only the bar lines, the metronome and count-in, the bar numbers and the "
+                                "files follow the new bars. A change in the Polyrhythm tab or of the flag changes them at once. "
+                                "Turn Rhythm off (or pick My own) and your own bars are back.");
+        barsFromBox.setTooltip (barsFromLabel.getTooltip());
+        barsFromBox.onChange = [this] { if (! loadingControls) barsFromChanged(); };
+        addAndMakeVisible (barsFromBox);
+
+        // --- Rhythm volume ---
+        label (rhythmVolumeLabel, "Rhythm volume", "Rhythm volume\nHow loud the rhythm is under your tab (the Rhythm switch), against the tab itself.\n"
+                                "100 % = as loud as in the Polyrhythm tab. It works for every rhythm of the song at once; the Volume in the "
+                                "Polyrhythm tab sets one rhythm. It also changes how hard its MIDI notes are.\n"
+                                "Double-click = back to 100 %.");
+        slider (rhythmVolume, 0, 150, 1, 100, " %", rhythmVolumeLabel.getTooltip());
+        rhythmVolume.setDoubleClickReturnValue (true, 100.0);
+        rhythmVolume.onValueChange = [this] { proc.rhythmLevel = (float) (rhythmVolume.getValue() / 100.0); };
+
         // --- Key (for the sheet music, from the cursor's bar on) ---
         label (keyLabel, "Key", "Key for the sheet music\nThe key signature from the bar at the cursor on.\n"
                                 "Auto (the start): guessed from the notes and chords of that part.\n"
@@ -1295,6 +1484,11 @@ namespace gl
         label (velLabel, "Velocity", "Velocity\nHow hard the note is picked: 1 = softest, 127 = hardest.\n"
                                      "In a chord, each later string is slightly softer, like a real strum.");
         slider (velocity, 1, 127, 1, 100, "", velLabel.getTooltip());
+        accentToggle.setTooltip ("Accent\nThis note is played harder than the notes around it: half as loud again (1.5 x its velocity, 127 at most).\n"
+                                 "On = the notes you write are accented. With notes selected, it turns the accent on or off for all of them.\n"
+                                 "The tab shows a > next to the fret and a lighter bar. It is in the MIDI, the text tab, the PDFs and MusicXML too.");
+        accentToggle.onClick = [this] { applyControlsToSelected(); };
+        addAndMakeVisible (accentToggle);
 
         // --- Bend and slide: buttons for the next note you write ---
         const juce::String bendTip ("\nFor the NEXT fret you click (or play on the guitar) in Write mode. The fret is the pitch "
@@ -1458,8 +1652,7 @@ namespace gl
         {
             if (loadingControls || tab.selected < 0 || tab.selected >= (int) proc.phrase.notes.size()) return;
             pushUndo();
-            strumChords (proc.phrase, selectedIndices(), -1, strumMs.getValue(),
-                         proc.params.getRawParameterValue (ParamIDs::internalBpm)->load());
+            strumNow (-1);
             proc.phraseChanged();
             tab.repaint();
         };
@@ -1490,9 +1683,12 @@ namespace gl
 
         theme::primary (playButton);
         playButton.setTooltip ("Play / Stop\nPlays the phrase in a loop with Guitar Lab's own clock, at the internal tempo "
-                               "(set in MIDI / Sound settings).\nWhen 'Sync to host' is on, the phrase ALSO plays whenever the DAW plays.");
+                               "(set in MIDI / Sound settings).\nWhen 'Sync to host' is on, the phrase ALSO plays whenever the DAW plays.\n"
+                               "Key: Space (in a DAW with 'Sync to host' on, Space goes to the DAW). The tab turns its pages along with Play; "
+                               "when you scroll away it waits until the green line is in view again.");
         playButton.onClick = [this]
         {
+            followWaits = false;
             double from = juce::jlimit (0.0, std::max (0.0, proc.phrase.lengthBeats - 1.0 / 64.0), tab.playMark), stopAt = -1.0;
             // A box selection (mouse drag) plays once, from its first note to its end, then stops.
             if (tab.boxSelected && selectionByHand && ! tab.selection.empty() && playFromCursorToggle.getToggleState())
@@ -1527,7 +1723,8 @@ namespace gl
                              "It is set from the cursor's bar on, until the next change (the ruler shows 'Tempo 140' where one starts): "
                              "in bar 1 it is the internal tempo (as in MIDI / Sound settings), in a later bar a tempo change.\n"
                              "Play, the metronome and count-in follow the changes; when the DAW plays with Sync on, its tempo rules. "
-                             "The MIDI file, MusicXML and the sheet music get them too.");
+                             "The MIDI file, MusicXML and the sheet music get them too.\n"
+                             "With the Rhythm switch on, this is the tempo of the rhythm at the cursor, the same as in the Polyrhythm tab.");
         tempoBox.setEditable (true);
         tempoBox.setJustificationType (juce::Justification::centred);
         tempoBox.setColour (juce::Label::outlineColourId, theme::outline);
@@ -1539,11 +1736,12 @@ namespace gl
         playButton.getProperties().set ("look", "round");
         recordButton.getProperties().set ("look", "round");
         recordButton.getProperties().set ("icon", "record");
-        for (auto* t : { &playFromCursorToggle, &countInToggle, &loopToggle, &metronomeToggle, &tapBackingToggle })
+        for (auto* t : { &playFromCursorToggle, &countInToggle, &loopToggle, &metronomeToggle, &rhythmToggle, &tapBackingToggle })
             t->getProperties().set ("look", "pill");
 
         exportButton.setTooltip ("Export\nSaves the phrase as a file:\n"
-                                 "  - MIDI (.mid): every pitch bend, slide, vibrato and keyswitch, for your DAW.\n"
+                                 "  - MIDI (.mid): every pitch bend, slide, vibrato and keyswitch, for your DAW. With the Rhythm switch on, "
+                                 "the rhythm is in it too, as a second track.\n"
                                  "  - Text tab (.txt): classic e|--3--5--| tab to paste in a message, forum or notes.\n"
                                  "  - PDF tab: a printable tab page, with title, tempo, tuning, bar numbers and all symbols.\n"
                                  "  - Sheet music (PDF): standard notation like a guitar book, with the tab under it or alone. Key signature, "
@@ -1551,13 +1749,13 @@ namespace gl
                                  "palm mute, let ring, harmonics, 8va for very high notes.\n"
                                  "  - MusicXML: opens in MuseScore, Guitar Pro, Sibelius and Finale, as notation and tab.\n"
                                  "  - Guitar Pro 3 (.gp3): opens directly in Guitar Pro (3 to 8), TuxGuitar and Songsterr. Up to 7 strings; "
-                                 "GP3 has no palm mute. New: if a file does not open, use MusicXML and tell us.\n"
+                                 "GP3 has no palm mute, and accents are not written to it. New: if a file does not open, use MusicXML and tell us.\n"
                                  "Tip: record your guitar, fix the tab by hand, then export.");
         exportButton.onClick = [this] { showExportMenu(); };
         addAndMakeVisible (exportButton);
 
         dragArea.setTooltip ("Drag MIDI to DAW\nPress here and drag onto a track in your DAW. The phrase is dropped in as a MIDI clip, "
-                             "with all bends and slides.\nTip: put the clip on a track with an MPE-capable synth, or a guitar library "
+                             "with all bends and slides (with the Rhythm switch on, the rhythm comes as a second track).\nTip: put the clip on a track with an MPE-capable synth, or a guitar library "
                              "set to one channel per string.");
         dragArea.makeFile = [this] { return writeTempMidi(); };
         addAndMakeVisible (dragArea);
@@ -1763,6 +1961,45 @@ namespace gl
         addAndMakeVisible (metronomeToggle);
         metronomeAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.params, ParamIDs::metronome, metronomeToggle);
 
+        rhythmToggle.setTooltip ("Rhythm\nPlays the rhythm of the Polyrhythm tab under your tab, like a drummer playing along. No notes are "
+                                 "added: change the rhythm in its own tab and you hear it here at once.\n"
+                                 "Turning it on puts a pink flag where you last clicked (a note or an empty place): the rhythm starts there, "
+                                 "from its first hit. Drag the flag to move it.\n"
+                                 "Click the flag to choose another rhythm, or to add one for another part of the song (7/8 in the verse, "
+                                 "4/4 in the chorus): each plays from its flag to the next, with its own tempo. (The tab, and so the flags, take "
+                                 "the mouse with Write mode on.) When Play starts after the flag, the rhythm comes in at the "
+                                 "right place of its pattern, and it goes back with the tab at a loop.\n"
+                                 "The tab then plays at the rhythm's tempo, also before the first flag (with its Speed up, counted from the flag); "
+                                 "the tempo box shows and changes it, and the tab's own tempo changes wait (grey in the ruler). Off: your own tempo is back. "
+                                 "With 'Follow tempo' on in the Polyrhythm tab, the tab keeps its own tempo. "
+                                 "When Sync to host is on, the DAW's tempo rules.\n"
+                                 "You hear it with the Built-in sound on; its hits also go out as MIDI (channel in the Polyrhythm tab). "
+                                 "How loud: Rhythm volume in the settings panel. The MIDI file gets the rhythm as its own track; PDF and "
+                                 "text files do not ('Write to Play & Write' in the Polyrhythm tab turns it into notes).");
+        rhythmToggle.onClick = [this]
+        {
+            const bool on = rhythmToggle.getToggleState();
+            pushUndo();
+            proc.setRhythmLink (on, on ? juce::jlimit (0.0, std::max (0.0, proc.phrase.lengthBeats - 1.0 / 64.0), tab.playMark) : proc.rhythmLinkAt());
+            tab.repaint();
+            refresh();
+            if (onRhythmChanged) onRhythmChanged();
+            if (! on)
+                statusLabel.setText (proc.rhythmBarsFrom >= -1 ? "Rhythm off. The tab has its own tempo and bars again."
+                                                               : "Rhythm off. The tab has its own tempo again.", juce::dontSendNotification);
+            else if (proc.rhythmBarsFrom >= -1)
+                statusLabel.setText ("Rhythm on. " + barsFromStatus(), juce::dontSendNotification);
+            else if (! proc.rhythmTempoAt (0.0))
+                statusLabel.setText ("Rhythm on, at the tab's tempo (Follow tempo is on in the Polyrhythm tab). Drag the pink flag to move its start.", juce::dontSendNotification);
+            else
+                statusLabel.setText ("Rhythm on: " + proc.rhythmFlagName (0) + " from bar "
+                                     + juce::String (proc.phrase.barNumber (proc.phrase.barAt (proc.rhythmStart()))) + ", at "
+                                     + juce::String ((int) std::lround (tempoNow())) + " BPM. "
+                                     + (writeToggle.getToggleState() ? "Drag the pink flag to move it; click it to change the rhythm or add another one."
+                                                                     : "Turn on Write mode to move or change its pink flag."), juce::dontSendNotification);
+        };
+        addAndMakeVisible (rhythmToggle);
+
         countInToggle.setTooltip ("Count-in\nWhen you press Record guitar and nothing is playing: one bar of clicks (1 2 3 4) first, "
                                   "then Play and the recording start together at the bar of the yellow cursor. So your notes land "
                                   "in time with the bars. Turn on the Metronome too to keep hearing the beat.");
@@ -1885,6 +2122,10 @@ namespace gl
             deleteSelection();
         };
         tab.onCursorMoved = [this] { insertMode = false; refresh(); };
+        tab.onRhythmFlag = [this] (int flag, juce::Rectangle<int> area) { showRhythmMenu (flag, tab.localAreaToGlobal (area)); };
+        sections.onJump = [this] (int i) { jumpToSection (i); };
+        sections.onMenu = [this] (int i, double beat) { showSectionMenu (i, beat); };
+        addAndMakeVisible (sections);
         tab.onTapClick = [this] { if (! tapping.on) return false; tapRhythm(); return true; };
         tab.onTupletTag = [this] (std::vector<int> notes, juce::Rectangle<int>) { showRhythmEditor (std::move (notes)); };
         tabContent.addAndMakeVisible (tab);
@@ -1913,6 +2154,7 @@ namespace gl
         memory.remember (vibratoToggle, "vibrato");
         memory.remember (letRingToggle, "letRing");
         memory.remember (palmMuteToggle, "palmMute");
+        memory.remember (accentToggle, "accent");
         memory.remember (slidePickToggle, "slidePick");
         memory.remember (countInToggle, "countIn");
         memory.remember (snapBox, "snap");
@@ -1935,10 +2177,10 @@ namespace gl
         for (juce::Component* c : std::initializer_list<juce::Component*> {
                  &writeToggle, &stepLabel, &snapLabel, &stepBox, &snapBox, &rhythmButton, &techniqueLabel, &pickLabel,
                  &techniqueBox, &pickBox, &velLabel, &velocity, &bendUpButton, &bendDownButton, &bendQuarterButton,
-                 &slideUpButton, &slideDownButton, &slidePickToggle, &letRingToggle, &palmMuteToggle, &vibratoToggle,
+                 &slideUpButton, &slideDownButton, &slidePickToggle, &letRingToggle, &palmMuteToggle, &accentToggle, &vibratoToggle,
                  &vibShapeBox, &vibSyncBox, &vibDepth, &vibRate, &tremoloLabel, &tremoloBox, &strumLabel, &strumMs,
                  &chordButton, &directionBox, &nextStepButton, &barsLabel, &barsBox, &pickupBox, &timeLabel, &timeBox,
-                 &groupsBox, &keyLabel, &keyBox, &curveToggle, &tonnetzToggle })
+                 &groupsBox, &barsFromLabel, &barsFromBox, &rhythmVolumeLabel, &rhythmVolume, &keyLabel, &keyBox, &curveToggle, &tonnetzToggle })
             inspectorInner.addChildComponent (c);   // keeps each control's own shown / hidden state
         inspectorBox.addAndMakeVisible (inspectorInner);
         collapseButton.setClickingTogglesState (true);
@@ -2104,7 +2346,7 @@ namespace gl
         if (played < 0.0) return;
 
         // Where Play is now: the playhead of the last audio block plus the time since then.
-        const double bpm = proc.phrase.bpmAt (proc.phrase.barAt (played), proc.currentBpm());   // the tempo there
+        const double bpm = proc.playBpmAt (played);   // the tempo there
         double beat = played +std::max (0.0, juce::Time::getMillisecondCounterHiRes() - proc.playheadMs.load()) / 60000.0 * bpm;
         // Snap (the Snap box), counted from the bar start.
         const double snap = snapBeatsOf (snapBox.getSelectedId());
@@ -2301,10 +2543,69 @@ namespace gl
     }
 
     // -----------------------------------------------------------------------
+    void PhrasePanel::fillBarsFrom()
+    {
+        const bool before = loadingControls;
+        loadingControls = true;
+        shownRhythm = proc.rhythmVersion();
+        const auto& p = proc.polyrhythm;
+        auto named = [&p] (const juce::String& name, int source)
+        {
+            MeterChange m;
+            const int layer = source < 0 ? polyBarLayer (p) : source;
+            if (layer >= 0 && p.layers[(size_t) layer].ownBars) return name + " (" + juce::String (polyBarsText (p.layers[(size_t) layer])) + ")";
+            return polyBarAsMeter (p, source, 0, m) ? name + ": " + juce::String (m.name()) : name + " (no time signature)";
+        };
+        barsFromBox.clear (juce::dontSendNotification);
+        barsFromBox.addItem ("My own", 1);
+        barsFromBox.addItem (named ("The rhythm", -1), 2);
+        for (int i = 0; i < p.numLayers; ++i) barsFromBox.addItem (named ("Layer " + juce::String (i + 1), i), i + 3);
+        // A layer that is gone counts as the rhythm.
+        barsFromBox.setSelectedId (proc.rhythmBarsFrom >= p.numLayers ? 2 : proc.rhythmBarsFrom + 3, juce::dontSendNotification);
+        loadingControls = before;
+    }
+
+    juce::String PhrasePanel::barsFromStatus() const
+    {
+        if (! proc.rhythmBarsPossible)
+            return "These bars are no time signature (or the flag is not on a 16th), so the tab keeps its own bars.";
+        const int bar = proc.phrase.barAt (proc.rhythmStart() + 1.0e-6);
+        if (proc.rhythmParts().size() > 1) return "Bars from each rhythm, from its flag on. The notes stay in time.";
+        return "Bars from " + (proc.rhythmBarsFrom < 0 || proc.rhythmBarsFrom >= proc.polyrhythm.numLayers ? juce::String ("the rhythm")
+                                                                                        : "layer " + juce::String (proc.rhythmBarsFrom + 1))
+             + ": " + juce::String (proc.phrase.meterAt (bar).name()) + " from bar " + juce::String (proc.phrase.barNumber (bar)) + ". The notes stay in time.";
+    }
+
+    void PhrasePanel::barsFromChanged()
+    {
+        if (barsFromBox.getSelectedId() == 0) return;
+        if (proc.isRhythmLinked()) pushUndo();
+        proc.rhythmBarsFrom = barsFromBox.getSelectedId() - 3;
+        commit();
+        statusLabel.setText (proc.rhythmBarsFrom == -2 ? juce::String ("The tab has its own bars.")
+                             : ! proc.isRhythmLinked() ? juce::String ("Turn on Rhythm (in the bar above) to get these bars.")
+                                                       : barsFromStatus(), juce::dontSendNotification);
+    }
+
     void PhrasePanel::setTempo (int bpm)
     {
         // From the cursor's bar on: bar 1 (or the pickup) is the Tempo setting itself; a later bar gets a tempo change.
         bpm = juce::jlimit (1, 300, bpm);
+        if (proc.rhythmTempoAt (tab.cursor))   // Rhythm on: the tempo of the rhythm at the cursor
+        {
+            const int flag = proc.rhythmPartAt (tab.cursor);
+            if (std::abs (proc.rhythmParts()[(size_t) flag].rhythm.bpm - bpm) > 1.0e-6)
+            {
+                pushUndo();
+                proc.setRhythmBpm (flag, bpm);
+                if (onRhythmChanged) onRhythmChanged();
+            }
+            tempoBox.setText (juce::String (bpm), juce::dontSendNotification);
+            statusLabel.setText ("Tempo " + juce::String (bpm) + (proc.rhythmParts().size() > 1 ? ": the tempo of the rhythm " + proc.rhythmFlagName (flag) + "."
+                                                                  : juce::String (": the rhythm's tempo, here and in the Polyrhythm tab.")), juce::dontSendNotification);
+            tab.repaint();
+            return;
+        }
         const int bar = proc.phrase.barAt (tab.cursor);
         const double first = proc.params.getRawParameterValue (ParamIDs::internalBpm)->load();
         if (bar <= 0)
@@ -2325,6 +2626,33 @@ namespace gl
             statusLabel.setText ("Tempo " + juce::String (bpm) + " from " + (bar == 0 && proc.phrase.pickupBeats > 0.0 ? juce::String ("the pickup")
                                  : "bar " + juce::String (proc.phrase.barNumber (bar))) + (proc.phrase.tempos.empty() ? "." : " until the next change."),
                                  juce::dontSendNotification);
+    }
+
+    double PhrasePanel::tempoNow() const
+    {
+        return proc.rhythmTempoAt (0.0) ? proc.rhythmParts().front().rhythm.bpm
+                                        : (double) proc.params.getRawParameterValue (ParamIDs::internalBpm)->load();
+    }
+
+    double PhrasePanel::tempoAtCursor() const
+    {
+        if (proc.rhythmTempoAt (tab.cursor)) return proc.rhythmParts()[(size_t) proc.rhythmPartAt (tab.cursor)].rhythm.bpm;
+        return proc.phrase.bpmAt (proc.phrase.barAt (tab.cursor), proc.params.getRawParameterValue (ParamIDs::internalBpm)->load());
+    }
+
+    void PhrasePanel::strumNow (int pick)
+    {
+        // By the tempos Play has: under the tab the rhythms' (the phrase's own ones come back after).
+        auto own = proc.phrase.tempos;
+        proc.phrase.tempos = heardPhrase().tempos;
+        strumChords (proc.phrase, selectedIndices(), pick, strumMs.getValue(), tempoNow());
+        proc.phrase.tempos = std::move (own);
+    }
+
+    Phrase PhrasePanel::heardPhrase() const
+    {
+        double first = 0.0;
+        return proc.heardPhrase (first);
     }
 
     void PhrasePanel::tapTempo()
@@ -2402,6 +2730,9 @@ namespace gl
     void PhrasePanel::restorePhrase (const std::string& text)
     {
         proc.phrase = phraseFromText (text);
+        // The rhythms' bars belong to the phrase's step: the box follows what is put back.
+        if (const auto& r = proc.phrase.rhythmBars; r.on()) proc.rhythmBarsFrom = r.source;
+        else if (proc.isRhythmLinked()) proc.rhythmBarsFrom = -2;
         tab.selected = -1;
         tab.selection.clear();
         insertMode = false;
@@ -2484,6 +2815,7 @@ namespace gl
         n.tremolo       = kTremoloPicks[(size_t) juce::jlimit (1, (int) std::size (kTremoloPicks), tremoloBox.getSelectedId()) - 1];
         n.letRing       = letRingToggle.getToggleState();
         n.palmMute      = palmMuteToggle.getToggleState();
+        n.accent        = accentToggle.getToggleState();
         return n;
     }
 
@@ -2545,6 +2877,7 @@ namespace gl
         tremoloBox.setSelectedId (trem, juce::dontSendNotification);
         letRingToggle.setToggleState (n.letRing, juce::dontSendNotification);
         palmMuteToggle.setToggleState (n.palmMute, juce::dontSendNotification);
+        accentToggle.setToggleState (n.accent, juce::dontSendNotification);
         loadingControls = false;
     }
 
@@ -2591,8 +2924,8 @@ namespace gl
                    vibrato = c.vibrato != shown.vibrato, depth = c.vibratoDepth != shown.vibratoDepth,
                    rate = c.vibratoRateHz != shown.vibratoRateHz, ring = c.letRing != shown.letRing,
                    shape = c.vibratoShape != shown.vibratoShape, sync = c.vibratoPerBeat != shown.vibratoPerBeat,
-                   tremolo = c.tremolo != shown.tremolo, mute = c.palmMute != shown.palmMute;
-        if (! (technique || pick || velocity || vibrato || depth || rate || ring || shape || sync || tremolo || mute))
+                   tremolo = c.tremolo != shown.tremolo, mute = c.palmMute != shown.palmMute, accent = c.accent != shown.accent;
+        if (! (technique || pick || velocity || vibrato || depth || rate || ring || shape || sync || tremolo || mute || accent))
             return;
 
         pushUndo();
@@ -2619,11 +2952,11 @@ namespace gl
             if (sync)      n.vibratoPerBeat = c.vibratoPerBeat;
             if (tremolo)   n.tremolo = c.tremolo;
             if (mute)      n.palmMute = c.palmMute;
+            if (accent)    n.accent = c.accent;
         }
         // A pick stroke on a chord is its strum direction too (the whole chord, the time from the Strum slider).
         if (pick)
-            strumChords (proc.phrase, selectedIndices(), c.pick, strumMs.getValue(),
-                         proc.params.getRawParameterValue (ParamIDs::internalBpm)->load());
+            strumNow (c.pick);
         proc.phraseChanged();
         tab.repaint();
     }
@@ -3688,7 +4021,7 @@ namespace gl
             makeRoom (tab.cursor, length);
             roomMadeAt = tab.cursor;
         }
-        const double bpm = proc.params.getRawParameterValue (ParamIDs::internalBpm)->load();
+        const double bpm = tempoAtCursor();
         // The Pick box: Up strums from the high string, None and Down from the low one.
         const int pick = juce::jlimit (0, 2, pickBox.getSelectedId() - 1);
         const double chordAt = tab.cursor;
@@ -3698,6 +4031,7 @@ namespace gl
             if (m.group == proc.phrase.nextGroup - 1)
             {
                 m.palmMute = palmMuteToggle.getToggleState();
+                m.accent = accentToggle.getToggleState();
                 m.pick = pick;
                 if (oneStep)   // Add chord in a rhythm to write into: the chord is one block
                     if (const auto* slot = slotAt (tab.cursor)) setTupletChain (m, slot->chain);
@@ -3901,7 +4235,7 @@ namespace gl
             proc.phrase.clear();
             tab.cursor = 0.0;
         }
-        const double bpm = proc.params.getRawParameterValue (ParamIDs::internalBpm)->load();
+        const double bpm = tempoNow();
         double beat = tab.cursor;
         for (const auto& [v, beats] : chords)
         {
@@ -3922,12 +4256,12 @@ namespace gl
                                                                             : " chords added at the cursor"), juce::dontSendNotification);
     }
 
-    void PhrasePanel::writePolyrhythm (const Polyrhythm& poly, int cycles, bool asHeard)
+    void PhrasePanel::writePolyrhythm (const Polyrhythm& poly, int cycles, bool asHeard, bool accents)
     {
         // From the cursor's bar line: each cycle becomes a bar (its time signature), the rhythm's tempo the phrase's.
         pushUndo();
         const double firstBpm = proc.params.getRawParameterValue (ParamIDs::internalBpm)->load();
-        const auto r = writePolyrhythmAt (proc.phrase, proc.instrument, poly, tab.cursor, cycles, firstBpm, asHeard);
+        const auto r = writePolyrhythmAt (proc.phrase, proc.instrument, poly, tab.cursor, cycles, firstBpm, asHeard, accents);
         if (r.firstBpm > 0.0)   // written from bar 1: its tempo is the Tempo setting
             if (auto* p = proc.params.getParameter (ParamIDs::internalBpm))
                 p->setValueNotifyingHost (p->convertTo0to1 ((float) juce::jlimit (1.0, 300.0, r.firstBpm)));
@@ -3937,10 +4271,11 @@ namespace gl
         commit();
         juce::String status (juce::String (r.added) + " notes written (" + juce::String (polyName (poly)) + ", "
                              + juce::String (cycles) + (cycles == 1 ? " cycle" : " cycles")
-                             + (asHeard ? ", as heard" : ", every hit") + ", from bar " + juce::String (proc.phrase.barNumber (proc.phrase.barAt (r.start))) + ")");
+                             + (asHeard ? ", as heard" : ", every hit") + (accents && poly.accentFirst ? ", with accents" : ", no accents") + ", from bar " + juce::String (proc.phrase.barNumber (proc.phrase.barAt (r.start))) + ")");
         if (r.meters) status << ". The bars got the rhythm's time signatures";
         if (r.metersImpossible) status << ". A cycle is no time signature, so the bars stayed as they were";
         if (r.tempos) status << ". The rhythm's tempo was written as tempo changes";
+        if (proc.isRhythmLinked()) status << ". The Rhythm switch is still on: turn it off, or you hear the rhythm twice";
         if (! r.skipped.empty())
         {
             status << ". Left out (no free string, and every string has a hit at the same moment): layer";
@@ -3951,7 +4286,7 @@ namespace gl
         statusLabel.setText (status + ".", juce::dontSendNotification);
     }
 
-    void PhrasePanel::retimeSelection (const Polyrhythm& poly, int cycles)
+    void PhrasePanel::retimeSelection (const Polyrhythm& poly, int cycles, bool accents)
     {
         const auto selection = selectedIndices();
         if (selection.empty())
@@ -3962,7 +4297,7 @@ namespace gl
         }
         Phrase changed = proc.phrase;
         std::vector<NoteEvent> written;
-        const int count = polyRetimeNotes (changed, selection, poly, cycles, &written);
+        const int count = polyRetimeNotes (changed, selection, poly, cycles, &written, accents);
         if (count == 0)
         {
             statusLabel.setText ("Re-time selection: no layer is aimed at these notes (see 'To tab' in the Polyrhythm tab), "
@@ -4266,7 +4601,14 @@ namespace gl
     void PhrasePanel::refresh()
     {
         loadingControls = true;
-        barsBox.setSelectedId (juce::jlimit (1, kMaxBars, proc.phrase.barCount() - (proc.phrase.pickupBeats > 0.0 ? 1 : 0)), juce::dontSendNotification);
+        rhythmToggle.setToggleState (proc.isRhythmLinked(), juce::dontSendNotification);   // saved with the project
+        rhythmVolume.setValue (proc.rhythmLevel.load() * 100.0, juce::dontSendNotification);
+        shownBars = proc.barsVersion;
+        tab.cursor = std::min (tab.cursor, std::max (0.0, proc.phrase.lengthBeats - 1.0 / 64.0));   // shorter: its own bars are back
+        fillBarsFrom();
+        const int barCount = juce::jlimit (1, kMaxBars, proc.phrase.barCount() - (proc.phrase.pickupBeats > 0.0 ? 1 : 0));
+        barsBox.setSelectedId (barCount, juce::dontSendNotification);
+        if (barsBox.getSelectedId() == 0) barsBox.setText (juce::String (barCount) + " bars", juce::dontSendNotification);   // not in the list
         const int cursorBar = proc.phrase.barAt (tab.cursor);
         const auto meter = proc.phrase.meterAt (cursorBar);   // the time signature at the cursor
         for (int i = 0; i < (int) timeChoices().size(); ++i)
@@ -4292,7 +4634,8 @@ namespace gl
         {
             groupChoices.clear();
             const auto usual = MeterChange { 0, meter.beatsPerBar, meter.beatUnit, {} }.beatGroups();
-            if (meter.beatUnit >= 8 || meter.beatsPerBar >= 5)
+            const bool own = ! proc.phrase.rhythmBars.on();   // the rhythm's bars are only shown here
+            if (own && (meter.beatUnit >= 8 || meter.beatsPerBar >= 5))
             {
                 std::vector<int> now;
                 std::vector<std::vector<int>> all;
@@ -4307,6 +4650,13 @@ namespace gl
             for (size_t i = 0; i < groupChoices.size(); ++i) if (groupChoices[i] == meter.groups) id = (int) i + 2;
             groupsBox.setSelectedId (id, juce::dontSendNotification);
             groupsBox.setEnabled (! groupChoices.empty());
+            if (! own)
+            {
+                timeBox.setText (juce::String (meter.beatsPerBar) + "/" + juce::String (meter.beatUnit), juce::dontSendNotification);
+                groupsBox.setText (meter.groups.empty() ? groupsBox.getItemText (0) : groupsText (meter.groups), juce::dontSendNotification);
+            }
+            timeBox.setEnabled (own);
+            pickupBox.setEnabled (own);
         }
         keyBox.setSelectedId (keyChoiceId (proc.phrase.keyAt (cursorBar)), juce::dontSendNotification);
         loadingControls = false;
@@ -4335,6 +4685,7 @@ namespace gl
         tab.setBounds (x, 0, std::max (1, tabViewport.getViewWidth()), tabContent.getHeight());
         tab.viewX = (float) x;
         tab.repaint();
+        sections.repaint();
     }
 
     bool PhrasePanel::wantsOneAtATime() const
@@ -4354,10 +4705,11 @@ namespace gl
                 addChordFromBuilder (true);
         }
         playButton.setButtonText (proc.isInternalPlaying() ? "Stop" : "Play");
+        // The rhythm was changed (its own tab, the flag): its names in the box, and the bars.
+        if (shownBars != proc.barsVersion) refresh();
+        else if (shownRhythm != proc.rhythmVersion() && ! barsFromBox.isPopupActive()) fillBarsFrom();
         if (! tempoBox.isBeingEdited())
-            tempoBox.setText (juce::String ((int) std::lround (proc.phrase.bpmAt (proc.phrase.barAt (tab.cursor),   // the tempo at the cursor
-                                            proc.params.getRawParameterValue (ParamIDs::internalBpm)->load()))),
-                              juce::dontSendNotification);
+            tempoBox.setText (juce::String ((int) std::lround (tempoAtCursor())), juce::dontSendNotification);
 
         if (proc.isCountingIn())
         {
@@ -4383,10 +4735,6 @@ namespace gl
                     statusLabel.setText ("Tap rhythm: tap " + keys.substring (0, 1) + (keys.length() > 1 ? " / " + keys.substring (1) : juce::String())
                                          + " (or click the tab) for each of the " + juce::String ((int) tapping.steps.size()) + " steps. Esc stops.",
                                          juce::dontSendNotification);
-                // Keep the playhead in view.
-                const int x = (int) (kTabLeft + proc.playheadBeat.load() * tab.pxPerBeat), viewX = tabViewport.getViewPositionX();
-                if (x < viewX || x > viewX + tabViewport.getWidth() * 4 / 5)
-                    tabViewport.setViewPosition (std::max (0, x - tabViewport.getWidth() / 5), 0);
             }
         }
         else if (proc.recordingGuitar.load())
@@ -4395,20 +4743,305 @@ namespace gl
             statusLabel.setText (recordStarted ? "Recording... " + juce::String (recorder.notesSoFar()) + " notes so far."
                                                : "Recording... waiting for your first note.", juce::dontSendNotification);
         }
+        followPlay();
         if (proc.playheadBeat.load() >= 0)
             tab.repaint();
+        const double at = proc.playheadBeat.load();   // the section you are in is brighter
+        if (const int now = proc.phrase.sectionAt (at >= 0.0 ? at : tab.cursor); now != sectionShown)
+        {
+            sectionShown = now;
+            sections.repaint();
+        }
+    }
+
+    void PhrasePanel::followPlay()
+    {
+        const double beat = proc.playheadBeat.load();
+        const int viewX = tabViewport.getViewPositionX(), w = tabViewport.getViewWidth();
+        if (beat < 0.0) { followWaits = false; followedX = viewX; return; }
+        const int x = (int) (kTabLeft + beat * tab.pxPerBeat);
+        const bool inView = x >= viewX && x <= viewX + w;
+        const bool scrolled = viewX != followedX;   // by hand, since the last tick
+        if (inView) followWaits = false;
+        else if (scrolled) followWaits = true;
+        followedX = viewX;
+        // Not under the mouse while it holds something.
+        if (followWaits || w < 60 || juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown()) return;
+        // What plays (the loop section, or the whole phrase) ends inside the view: no page to turn.
+        const double end = proc.loopEnd.load() > proc.loopStart.load() + 1.0e-6 && proc.isInternalPlaying() ? proc.loopEnd.load() : proc.phrase.lengthBeats;
+        const bool more = kTabLeft + end * tab.pxPerBeat > (double) (viewX + w);
+        if (! inView || (more && x > viewX + w * 9 / 10))
+        {
+            tabViewport.setViewPosition (std::max (0, x - w / 10), 0);
+            followedX = tabViewport.getViewPositionX();
+        }
+    }
+
+    void PhrasePanel::togglePlay()
+    {
+        if (playButton.onClick) playButton.onClick();
     }
 
     // -----------------------------------------------------------------------
-    juce::MidiFile PhrasePanel::buildMidiFile()
+    // The rhythm flags' menu
+    // -----------------------------------------------------------------------
+    void PhrasePanel::openRhythmFlag (int flag)
+    {
+        if (flag != proc.phrase.openRhythm)
+        {
+            pushUndo();
+            proc.openRhythm (flag);
+            if (onRhythmChanged) onRhythmChanged();
+            refresh();
+        }
+        if (onEditRhythm) onEditRhythm();
+    }
+
+    void PhrasePanel::chooseRhythm (int flag, const std::string& name, const std::string& text)
+    {
+        pushUndo();
+        proc.setRhythmOf (flag, name, text);
+        if (onRhythmChanged) onRhythmChanged();
+        refresh();
+        statusLabel.setText ("Rhythm at bar " + juce::String (proc.phrase.barNumber (proc.phrase.barAt (proc.phrase.rhythms[(size_t) flag].at + 1.0e-6)))
+                             + ": " + proc.rhythmFlagName (flag) + ".", juce::dontSendNotification);
+    }
+
+    void PhrasePanel::addRhythmFlag (const std::string& name, const std::string& text)
+    {
+        pushUndo();
+        const int flag = proc.addRhythm (tab.playMark, name, text);
+        if (flag < 0) { proc.dropLastStep(); return; }
+        if (onRhythmChanged) onRhythmChanged();
+        refresh();
+        statusLabel.setText (proc.rhythmFlagName (flag) + " plays from bar " + juce::String (proc.phrase.barNumber (proc.phrase.barAt (tab.playMark + 1.0e-6)))
+                             + " on. Click its flag to change it.", juce::dontSendNotification);
+    }
+
+    void PhrasePanel::removeRhythmFlag (int flag)
+    {
+        pushUndo();
+        proc.removeRhythm (flag);
+        if (onRhythmChanged) onRhythmChanged();
+        refresh();
+    }
+
+    void PhrasePanel::showRhythmMenu (int flag, juce::Rectangle<int> area)
+    {
+        const auto& flags = proc.phrase.rhythms;
+        if (flag < 0 || flag >= (int) flags.size()) return;
+        const auto choices = rhythmChoices ? rhythmChoices() : std::vector<PolyrhythmPanel::RhythmChoice> {};
+        constexpr int chooseId = 1000, addId = 5000;
+        auto fill = [&choices] (juce::PopupMenu& m, int firstId)
+        {
+            bool own = false, builtIn = false;
+            for (int i = 0; i < (int) choices.size(); ++i)
+            {
+                const auto& c = choices[(size_t) i];
+                if (c.own && ! own)           { m.addSectionHeader ("My presets"); own = true; }
+                if (! c.own && ! builtIn)     { m.addSectionHeader ("Rhythms"); builtIn = true; }
+                m.addItem (firstId + i, c.name);
+            }
+        };
+        juce::PopupMenu m, choose, add;
+        fill (choose, chooseId);
+        add.addItem (4, "The same as this one (a copy to change)");
+        fill (add, addId);
+        const int bar = proc.phrase.barNumber (proc.phrase.barAt (tab.playMark + 1.0e-6));
+        const bool room = (int) flags.size() < kMaxRhythmFlags
+                       && std::none_of (flags.begin(), flags.end(), [this] (const auto& f) { return std::abs (f.at - tab.playMark) < 1.0 / 16.0 - 1.0e-9; });
+        m.addSectionHeader (proc.rhythmFlagName (flag));
+        m.addItem (1, "Edit in the Polyrhythm tab");
+        m.addSubMenu ("Choose another rhythm here", choose);
+        m.addItem (2, "Rename...");
+        m.addSeparator();
+        if (room) m.addSubMenu ("Add a rhythm at bar " + juce::String (bar) + " (where you last clicked)", add);
+        else      m.addItem (5, "To add a rhythm: click its place in the tab first, then a flag", false);
+        m.addSeparator();
+        m.addItem (3, flags.size() == 1 ? "Turn Rhythm off" : "Remove this rhythm");
+
+        juce::Component::SafePointer<PhrasePanel> safe (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (area), [safe, flag, choices] (int id)
+        {
+            if (safe == nullptr || id == 0 || flag >= (int) safe->proc.phrase.rhythms.size()) return;
+            auto& p = safe->proc;
+            if (id == 1) safe->openRhythmFlag (flag);
+            else if (id == 2)
+                safe->askName ("Name of this rhythm", p.rhythmFlagName (flag), [safe, flag] (juce::String name)
+                {
+                    if (safe == nullptr || flag >= (int) safe->proc.phrase.rhythms.size()) return;
+                    safe->pushUndo();
+                    safe->proc.phrase.rhythms[(size_t) flag].name = name.toStdString();
+                    if (safe->onRhythmChanged) safe->onRhythmChanged();
+                    safe->tab.repaint();
+                });
+            else if (id == 3) safe->removeRhythmFlag (flag);
+            else if (id == 4 && flag < (int) p.rhythmParts().size()) safe->addRhythmFlag (p.phrase.rhythms[(size_t) flag].name, polyToText (p.rhythmParts()[(size_t) flag].rhythm));
+            else if (id >= addId && id - addId < (int) choices.size())
+                safe->addRhythmFlag (choices[(size_t) (id - addId)].name.toStdString(), choices[(size_t) (id - addId)].text);
+            else if (id >= chooseId && id - chooseId < (int) choices.size())
+                safe->chooseRhythm (flag, choices[(size_t) (id - chooseId)].name.toStdString(), choices[(size_t) (id - chooseId)].text);
+        });
+    }
+
+    void PhrasePanel::askName (const juce::String& title, const juce::String& now, std::function<void (juce::String)> done)
+    {
+        auto* box = new juce::AlertWindow (title, {}, juce::MessageBoxIconType::NoIcon, this);
+        box->addTextEditor ("name", now);
+        box->getTextEditor ("name")->setInputRestrictions (40);
+        box->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        box->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        box->enterModalState (true, juce::ModalCallbackFunction::create ([box, done] (int result)
+        {
+            const auto name = box->getTextEditorContents ("name").trim();
+            if (result == 1 && name.isNotEmpty()) done (name);
+        }), true);
+        box->getTextEditor ("name")->selectAll();
+        box->getTextEditor ("name")->grabKeyboardFocus();
+    }
+
+    // -----------------------------------------------------------------------
+    // Sections
+    // -----------------------------------------------------------------------
+    void PhrasePanel::addSection (double beat, const juce::String& name)
+    {
+        pushUndo();
+        const auto& list = proc.phrase.sections;
+        const double at = proc.phrase.barStart (proc.phrase.barAt (beat + 1.0e-6));
+        auto taken = [&] (const juce::String& n)
+        { return std::any_of (list.begin(), list.end(), [&] (const auto& s) { return std::abs (s.at - at) > 1.0e-6 && s.name == n.toStdString(); }); };
+        auto unique = name;
+        for (int k = 2; taken (unique); ++k) unique = name + " " + juce::String (k);
+        proc.phrase.setSection (at, unique.toStdString());
+        sections.repaint();
+        statusLabel.setText (unique + " starts at bar " + juce::String (proc.phrase.barNumber (proc.phrase.barAt (at + 1.0e-6)))
+                             + ". Click its name to go there, right-click for more.", juce::dontSendNotification);
+    }
+
+    void PhrasePanel::renameSection (int index, const juce::String& name)
+    {
+        if (index < 0 || index >= (int) proc.phrase.sections.size()) return;
+        pushUndo();
+        proc.phrase.sections[(size_t) index].name = name.toStdString();
+        sections.repaint();
+    }
+
+    void PhrasePanel::removeSection (int index)
+    {
+        if (index < 0 || index >= (int) proc.phrase.sections.size()) return;
+        pushUndo();
+        proc.phrase.sections.erase (proc.phrase.sections.begin() + index);
+        sections.repaint();
+    }
+
+    void PhrasePanel::loopSection (int index)
+    {
+        if (index < 0 || index >= (int) proc.phrase.sections.size()) return;
+        proc.loopStart = proc.phrase.sections[(size_t) index].at;
+        proc.loopEnd = proc.phrase.sectionEnd (index);
+        updateLoopButton();
+        tab.repaint();
+    }
+
+    void PhrasePanel::jumpToSection (int index)
+    {
+        if (index < 0 || index >= (int) proc.phrase.sections.size() || tapping.on || proc.recordingGuitar.load() || proc.isCountingIn()) return;
+        const double at = proc.phrase.sections[(size_t) index].at;
+        tab.selection.clear();
+        tab.selected = -1;
+        tab.boxSelected = false;
+        selectionByHand = false;
+        tab.cursor = tab.playMark = at;
+        if (loopToggle.getToggleState()) loopSection (index);   // the loop goes along
+        if (tab.onCursorMoved) tab.onCursorMoved();
+        tabViewport.setViewPosition (std::max (0, (int) (at * tab.pxPerBeat)), 0);
+        followedX = tabViewport.getViewPositionX();
+        followWaits = false;
+        if (proc.isInternalPlaying())   // Play goes on from there
+        {
+            proc.setInternalPlaying (false);
+            proc.setInternalPlaying (true, at);
+        }
+    }
+
+    void PhrasePanel::showSectionMenu (int index, double beat)
+    {
+        static const char* names[] = { "Intro", "Verse", "Pre-chorus", "Chorus", "Bridge", "Solo", "Riff", "Breakdown", "Outro" };
+        const int bar = proc.phrase.barNumber (proc.phrase.barAt (beat + 1.0e-6));
+        juce::PopupMenu m, add;
+        auto& into = index >= 0 ? add : m;
+        if (index < 0) m.addSectionHeader ("New section from bar " + juce::String (bar));
+        for (int i = 0; i < (int) std::size (names); ++i) into.addItem (100 + i, names[i]);
+        into.addItem (99, "My own name...");
+        if (index >= 0)
+        {
+            const bool looped = proc.loopEnd.load() > proc.loopStart.load() && std::abs (proc.loopStart.load() - proc.phrase.sections[(size_t) index].at) < 1.0e-6;
+            m.addSectionHeader (juce::String::fromUTF8 (proc.phrase.sections[(size_t) index].name.c_str()));
+            m.addItem (1, looped ? "Stop looping it" : "Loop this section");
+            m.addItem (2, "Rename...");
+            m.addItem (3, "Start it at the cursor (bar " + juce::String (proc.phrase.barNumber (proc.phrase.barAt (tab.cursor + 1.0e-6))) + ")");
+            m.addItem (4, "Remove it");
+            m.addSeparator();
+            m.addSubMenu ("New section from bar " + juce::String (bar), add);
+        }
+        juce::Component::SafePointer<PhrasePanel> safe (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withMousePosition(), [safe, index, beat] (int id)
+        {
+            if (safe == nullptr || id == 0) return;
+            auto& list = safe->proc.phrase.sections;
+            if (id >= 100) { safe->addSection (beat, names[id - 100]); return; }
+            if (id == 99)
+            {
+                safe->askName ("Name of the new section", {}, [safe, beat] (juce::String name) { if (safe != nullptr) safe->addSection (beat, name); });
+                return;
+            }
+            if (index >= (int) list.size()) return;
+            if (id == 1)
+            {
+                if (safe->proc.loopEnd.load() > safe->proc.loopStart.load() && std::abs (safe->proc.loopStart.load() - list[(size_t) index].at) < 1.0e-6)
+                {
+                    safe->proc.loopStart = 0.0;
+                    safe->proc.loopEnd = 0.0;
+                    safe->updateLoopButton();
+                    safe->tab.repaint();
+                }
+                else safe->loopSection (index);
+            }
+            if (id == 2)
+                safe->askName ("Name of this section", juce::String::fromUTF8 (list[(size_t) index].name.c_str()),
+                               [safe, index] (juce::String name) { if (safe != nullptr) safe->renameSection (index, name); });
+            if (id == 3)
+            {
+                safe->pushUndo();
+                const auto name = list[(size_t) index].name;
+                list.erase (list.begin() + index);
+                safe->proc.phrase.setSection (safe->proc.phrase.barStart (safe->proc.phrase.barAt (safe->tab.cursor + 1.0e-6)), name);
+                safe->sections.repaint();
+            }
+            if (id == 4) safe->removeSection (index);
+        });
+    }
+
+    // -----------------------------------------------------------------------
+    juce::MidiFile PhrasePanel::buildMidiFile (bool accents)
     {
         constexpr int ppq = 960;
-        const double bpm = proc.params.getRawParameterValue (ParamIDs::internalBpm)->load();
+        double bpm = 120.0;
+        Phrase phrase = proc.heardPhrase (bpm);
+        auto parts = proc.rhythmParts();
+        if (! accents)
+        {
+            for (auto& n : phrase.notes) n.accent = false;
+            for (auto& part : parts) part.rhythm.accentFirst = false;
+        }
 
         juce::MidiMessageSequence seq;
-        seq.addEvent (juce::MidiMessage::tempoMetaEvent (std::min (0xFFFFFF, (int) (60000000.0 / bpm))), 0);   // a MIDI file holds 3.6 BPM at the slowest
-        for (const auto& t : proc.phrase.tempos)   // and every tempo change, at its bar
-            seq.addEvent (juce::MidiMessage::tempoMetaEvent (std::min (0xFFFFFF, (int) (60000000.0 / t.bpm))), std::round (proc.phrase.barStart (t.bar) * ppq));
+        if (! parts.empty()) seq.addEvent (juce::MidiMessage::textMetaEvent (3, "Guitar"), 0);
+        // The tempo and every change (the rhythms' with their Speed up). A MIDI file holds 3.6 BPM at the slowest.
+        for (const auto& t : heardTempos (proc.phrase, parts, proc.params.getRawParameterValue (ParamIDs::internalBpm)->load(), true))
+            seq.addEvent (juce::MidiMessage::tempoMetaEvent (std::min (0xFFFFFF, (int) (60000000.0 / t.bpm))), std::round (t.beat * ppq));
+        for (const auto& s : proc.phrase.sections)   // section names as markers
+            if (s.at < proc.phrase.lengthBeats) seq.addEvent (juce::MidiMessage::textMetaEvent (6, juce::String::fromUTF8 (s.name.c_str())), std::round (s.at * ppq));
         seq.addEvent (juce::MidiMessage::timeSignatureMetaEvent (proc.phrase.beatsPerBar, proc.phrase.beatUnit), 0);
         for (const auto& m : proc.phrase.meters)   // and every change, at its bar
             seq.addEvent (juce::MidiMessage::timeSignatureMetaEvent (m.beatsPerBar, m.beatUnit), std::round (proc.phrase.barStart (m.bar) * ppq));
@@ -4417,7 +5050,7 @@ namespace gl
         for (const auto& e : setupMessages (proc.midiSettings, proc.instrument.numStrings()))
             seq.addEvent (juce::MidiMessage (e.data, e.size), 0);
 
-        for (const auto& e : renderPhrase (proc.phrase, proc.instrument, proc.midiSettings, bpm))
+        for (const auto& e : renderPhrase (phrase, proc.instrument, proc.midiSettings, bpm))
             seq.addEvent (juce::MidiMessage (e.data, e.size), std::round (e.beat * ppq));
 
         seq.addEvent (juce::MidiMessage::endOfTrack(), proc.phrase.lengthBeats * ppq);
@@ -4426,6 +5059,20 @@ namespace gl
         juce::MidiFile file;
         file.setTicksPerQuarterNote (ppq);
         file.addTrack (seq);
+
+        // Rhythm on: its hits on a track of their own, as Play sends them.
+        if (const auto hits = rhythmNotes (proc.phrase, parts, proc.rhythmLevel.load()); ! hits.empty())
+        {
+            juce::MidiMessageSequence rhythm;
+            rhythm.addEvent (juce::MidiMessage::textMetaEvent (3, "Rhythm"), 0);
+            for (const auto& h : hits)   // the ends first: at the same tick a note's end comes before the next start
+                rhythm.addEvent (juce::MidiMessage::noteOff (h.channel, h.note), std::max (std::round (h.beat * ppq) + 1.0, std::round ((h.beat + h.length) * ppq)));
+            for (const auto& h : hits)
+                rhythm.addEvent (juce::MidiMessage::noteOn (h.channel, h.note, (juce::uint8) h.velocity), std::round (h.beat * ppq));
+            rhythm.addEvent (juce::MidiMessage::endOfTrack(), proc.phrase.lengthBeats * ppq);
+            rhythm.updateMatchedPairs();
+            file.addTrack (rhythm);
+        }
         return file;
     }
 
@@ -4454,6 +5101,10 @@ namespace gl
     {
         juce::PopupMenu m;
         m.addItem (1, "MIDI file (.mid) - for your DAW");
+        const auto& parts = proc.rhythmParts();
+        if (std::any_of (proc.phrase.notes.begin(), proc.phrase.notes.end(), [] (const NoteEvent& n) { return n.accent; })
+            || std::any_of (parts.begin(), parts.end(), [] (const RhythmPart& part) { return part.rhythm.accentFirst; }))
+            m.addItem (9, "MIDI file without accents (.mid) - accented notes and rhythm hits as loud as the others");
         m.addItem (2, "Text tab (.txt) - e|--3--5--|");
         m.addItem (3, "PDF tab (.pdf) - to print or share");
         m.addItem (7, "Sheet music + tab (.pdf) - notation with the tab under it");
@@ -4468,7 +5119,7 @@ namespace gl
             if (safe == nullptr || kind == 0) return;
             if (kind == 5)
             {
-                juce::SystemClipboard::copyTextToClipboard (juce::String (phraseToTextTab (safe->proc.phrase, safe->proc.instrument,
+                juce::SystemClipboard::copyTextToClipboard (juce::String (phraseToTextTab (safe->heardPhrase(), safe->proc.instrument,
                                                                                          safe->exportInfo ("Guitar Lab phrase"))));
                 safe->statusLabel.setText ("Text tab copied. Paste it anywhere with Ctrl + V.", juce::dontSendNotification);
                 return;
@@ -4479,8 +5130,8 @@ namespace gl
 
     void PhrasePanel::exportAs (int kind)
     {
-        static const char* extensions[] = { "", "mid", "txt", "pdf", "musicxml", "", "gp3", "pdf", "pdf" };
-        static const char* what[] = { "", "a MIDI file", "text tab", "a PDF", "MusicXML", "", "a Guitar Pro 3 file", "sheet music", "sheet music" };
+        static const char* extensions[] = { "", "mid", "txt", "pdf", "musicxml", "", "gp3", "pdf", "pdf", "mid" };
+        static const char* what[] = { "", "a MIDI file", "text tab", "a PDF", "MusicXML", "", "a Guitar Pro 3 file", "sheet music", "sheet music", "a MIDI file" };
         const juce::String ext (extensions[kind]);
         chooser = std::make_unique<juce::FileChooser> ("Save the phrase as " + juce::String (what[kind]),
                                                        juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
@@ -4495,18 +5146,19 @@ namespace gl
             const auto info = exportInfo (file.getFileNameWithoutExtension());
             bool ok = false;
             file.deleteFile();
-            if (kind == 1)
+            if (kind == 1 || kind == 9)
             {
                 juce::FileOutputStream out (file);
-                ok = out.openedOk() && buildMidiFile().writeTo (out);
+                ok = out.openedOk() && buildMidiFile (kind == 1).writeTo (out);
             }
             else
             {
-                const std::string data = kind == 2 ? phraseToTextTab (proc.phrase, proc.instrument, info)
-                                       : kind == 3 ? phraseToPdf (proc.phrase, proc.instrument, info)
-                                       : kind == 6 ? phraseToGuitarPro3 (proc.phrase, proc.instrument, info)
-                                       : kind == 7 || kind == 8 ? phraseToSheetMusicPdf (proc.phrase, proc.instrument, info, kind == 7)
-                                                   : phraseToMusicXml (proc.phrase, proc.instrument, info);
+                const Phrase phrase = heardPhrase();
+                const std::string data = kind == 2 ? phraseToTextTab (phrase, proc.instrument, info)
+                                       : kind == 3 ? phraseToPdf (phrase, proc.instrument, info)
+                                       : kind == 6 ? phraseToGuitarPro3 (phrase, proc.instrument, info)
+                                       : kind == 7 || kind == 8 ? phraseToSheetMusicPdf (phrase, proc.instrument, info, kind == 7)
+                                                   : phraseToMusicXml (phrase, proc.instrument, info);
                 juce::FileOutputStream out (file);
                 ok = out.openedOk() && out.write (data.data(), data.size());
             }
@@ -5203,16 +5855,16 @@ namespace gl
     {
         // Left: play and record, the tempo, the playing switches. Right: undo, clear and getting the phrase out.
         // One row when it fits, else the right part goes to a second row.
-        constexpr int gap = 6, rowHeight = 48;
+        constexpr int gap = 5, rowHeight = 48;
         const std::vector<TransportItem> left {
             { &playButton, 40, 40 }, { &recordButton, 40, 40 }, { &tempoBox, 52, 30 }, { &tapButton, 48, 30 },
             { &playFromCursorToggle, 92, 28 }, { &countInToggle, 76, 28 }, { &loopToggle, 98, 28 },
-            { &metronomeToggle, 90, 28 }, { &tapBackingToggle, 74, 28 } };
+            { &metronomeToggle, 90, 28 }, { &rhythmToggle, 72, 28 }, { &tapBackingToggle, 74, 28 } };
         const std::vector<TransportItem> right {
             { &undoButton, 58, 30 }, { &clearButton, 58, 30 }, { &exportButton, 88, 32 }, { &dragArea, 146, 32 },
             { &toReharmButton, 118, 32 } };
         const int lw = itemsWidth (left, gap) + 3 * 10, rw = itemsWidth (right, gap) + 10; // + the wider gaps between groups
-        const int rows = lw + 24 + rw <= area.getWidth() ? 1 : 2;
+        const int rows = lw + 12 + rw <= area.getWidth() ? 1 : 2;
         if (apply)
         {
             // Wider gaps after Record guitar, after Tap, and after Clear.
@@ -5295,7 +5947,7 @@ namespace gl
         captions ({ &techniqueLabel, &pickLabel });
         cols ({ &techniqueBox, &pickBox }, row);
         captions ({ &velLabel });
-        cols ({ &velocity }, 24);
+        cols ({ &velocity, &accentToggle }, 26);
         cols ({ &bendUpButton, &bendDownButton, &bendQuarterButton }, row);
         cols ({ &slideUpButton, &slideDownButton, &slidePickToggle }, row);
         cols ({ &letRingToggle, &palmMuteToggle }, 26);
@@ -5314,6 +5966,10 @@ namespace gl
         cols ({ &barsBox, &pickupBox }, row);
         captions ({ &timeLabel, nullptr });
         cols ({ &timeBox, &groupsBox }, row);
+        captions ({ &barsFromLabel });
+        cols ({ &barsFromBox }, row);
+        captions ({ &rhythmVolumeLabel });
+        cols ({ &rhythmVolume }, 24);
         captions ({ &keyLabel });
         cols ({ &keyBox }, row);
         line();
@@ -5329,7 +5985,7 @@ namespace gl
         const int transport = layoutTransport ({ 20, 0, width - 40, 1000 }, false) == 1 ? 60 : 112;
         const int leftWidth = width - 40 - 16 - inspectorWidthNow();
         const int editRows = layoutEditRow ({ 0, 0, leftWidth, 1000 }, false);
-        const int left = editRows * 34 + 4 + tabViewHeight() + 22 + (curveToggle.getToggleState() ? kCurveHeight + 10 : 0)
+        const int left = editRows * 34 + kSectionsHeight + tabViewHeight() + 22 + (curveToggle.getToggleState() ? kCurveHeight + 10 : 0)
                        + kIdeasHeight + (tonnetzToggle.getToggleState() ? 10 + kTonnetzHeight : 0);
         const int right = layoutInspector ({ 0, 0, kInspectorWidth - 28, 1000 }, false) + 28;
         return transport + 14 + std::max (left, right) + 16;
@@ -5361,7 +6017,8 @@ namespace gl
         // The left column: the edit row, then the tab view (it takes the height the rest does not need).
         const int editRows = layoutEditRow ({ 0, 0, r.getWidth(), 1000 }, false);
         layoutEditRow (r.removeFromTop (editRows * 34 - 6), true);
-        r.removeFromTop (10);
+        r.removeFromTop (6);
+        sections.setBounds (r.removeFromTop (kSectionsHeight));
         tabViewport.setBounds (r.removeFromTop (tabViewHeight()));
         statusLabel.setBounds (r.removeFromTop (22).withTrimmedTop (4));
 
@@ -5487,7 +6144,7 @@ namespace gl
 
     double CurveStrip::secondsPerBeat (const NoteEvent& n) const
     {
-        return 60.0 / std::max (1.0, owner.proc.phrase.bpmAt (owner.proc.phrase.barAt (n.start), owner.proc.currentBpm()));
+        return 60.0 / std::max (1.0, owner.proc.playBpmAt (n.start));
     }
 
     double CurveStrip::pitchAt (const NoteEvent& n, double pos) const
@@ -5573,7 +6230,7 @@ namespace gl
         const double played = owner.proc.playheadBeat.load();
         if (played < 0.0) return -1.0;
         // The playhead of the last audio block plus the time since then (at most 0.2 s), at the tempo there.
-        const double bpm = owner.proc.phrase.bpmAt (owner.proc.phrase.barAt (played), owner.proc.currentBpm());
+        const double bpm = owner.proc.playBpmAt (played);
         const double ms = juce::jlimit (0.0, 200.0, juce::Time::getMillisecondCounterHiRes() - owner.proc.playheadMs.load());
         return played + ms / 60000.0 * bpm;
     }

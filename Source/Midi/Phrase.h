@@ -106,6 +106,8 @@ namespace gl
         bool   letRing = false;        // ring until the next note on the same string
         bool   palmMute = false;       // short and a bit softer; goes with any technique (a palm-muted hammer-on)
 
+        bool   accent = false;         // played harder than the notes around it (">" in the tab): MidiSettings::accentVelocityScale
+
         int    group = -1;             // notes of the same chord share a group number
         double strumDelay = 0.0;       // a strummed chord's note is written with the chord but sounds this many beats later
 
@@ -173,6 +175,32 @@ namespace gl
         void   setTempoFrom (int bar, double bpm, double firstBpm);
 
         std::vector<KeyChange> keys;   // sorted by bar; none = the key is guessed for the whole phrase
+
+        // Bars taken from the Polyrhythm tab (polyBarsUnderPhrase): what they were made from, and the phrase's own bars,
+        // keys and tempos (a phraseToText without notes; empty = the bars are its own). Saved with the phrase, so Undo
+        // and projects bring both back.
+        struct RhythmBars
+        {
+            int source = -1;               // -1 = the rhythm, 0.. = that layer
+            double start = 0.0;            // where the rhythm starts
+            double length = 0.0;           // the phrase length it gave (another length now = changed by hand)
+            std::string own;
+            bool on() const { return ! own.empty(); }
+        } rhythmBars;
+
+        // Rhythms under the tab (the Rhythm switch): each plays from its flag to the next one's (RhythmTrack.h). One of them
+        // is open in the Polyrhythm tab: that tab holds it, and its `rhythm` here is empty. Sorted by place.
+        struct RhythmFlag { double at = 0.0; std::string name, rhythm; };   // rhythm = polyToText; name "" = its numbers ("3:2")
+        std::vector<RhythmFlag> rhythms;
+        int  openRhythm = 0;
+        bool rhythmOn = false;
+
+        // Named parts of the song (Intro, Verse ...): each from its place to the next one's. Sorted by place.
+        struct Section { double at = 0.0; std::string name; };
+        std::vector<Section> sections;
+        int    sectionAt (double beat) const;                   // the section a beat is in, -1 = none
+        double sectionEnd (int index) const;
+        void   setSection (double at, const std::string& name); // a new one, or a new name for the one that starts there
 
         // The key in force at a bar (automatic when nothing is set).
         KeyChange keyAt (int bar) const;

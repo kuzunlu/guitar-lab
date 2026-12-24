@@ -8,6 +8,7 @@
 #include "Midi/TabExport.h"
 #include "PluginProcessor.h"
 #include "UI/FretboardComponent.h"
+#include "UI/PolyrhythmPanel.h"
 #include "UI/ReharmPanel.h"
 #include "UI/Theme.h"
 #include "UI/UiMemory.h"
@@ -68,6 +69,11 @@ namespace gl
         // The selection (2+ notes, not one whole group): a dashed box around it with a "Tuplet..." tag; empty = none.
         juce::Rectangle<float> selectionBox() const;
         juce::Rectangle<float> selectionTag() const;
+        std::vector<juce::Rectangle<float>> rhythmFlags() const;   // Rhythm switch on: a flag where each rhythm starts
+        int rhythmFlagAt (juce::Point<float> p) const;             // -1 = none
+        std::function<void (int, juce::Rectangle<int>)> onRhythmFlag;   // a flag clicked (not dragged): its number, where it is here
+        float beatToX (double beat) const;
+        double xToBeat (float x) const;
 
         void paint (juce::Graphics&) override;
         void mouseDown (const juce::MouseEvent&) override;
@@ -78,8 +84,6 @@ namespace gl
         juce::String getTooltip() override;
 
     private:
-        float beatToX (double beat) const;
-        double xToBeat (float x) const;
         double snap (double beat) const;   // the nearest grid line (from the bar start) or written tuplet place
         double lengthNear (double want) const;   // a length drag: the nearest length the pressed note can have
         int noteAt (juce::Point<float> p) const;
@@ -87,6 +91,8 @@ namespace gl
 
         GuitarLabProcessor& proc;
         bool boxSelecting = false, loopDragging = false, dragged = false;
+        bool flagMoved = false;        // this drag already moved it
+        int  flagDragging = -1;        // the rhythm flag that was pressed: dragging moves where that rhythm starts
         juce::Point<float> boxStart, boxEnd;   // in the whole tab (+ viewX): the view scrolls while a box is dragged
         bool lengthDragging = false;   // a note was pressed: dragging changes its length
         bool lengthChanged = false;    // this drag already changed it (one undo step for the whole drag)
@@ -102,6 +108,27 @@ namespace gl
         int  panHit = -1, panStartScreenX = 0;
         juce::Point<float> pressPoint;
         double loopAnchor = 0.0;
+    };
+
+    // The song's named parts (Intro, Verse ...) in a row over the tab view: a click goes there. Not part of the tab view, so
+    // it works with Write mode off too.
+    class SectionStrip : public juce::Component,
+                         public juce::TooltipClient
+    {
+    public:
+        SectionStrip (GuitarLabProcessor& p, TabView& t) : proc (p), tab (t) {}
+
+        std::function<void (int)> onJump;                 // a section clicked
+        std::function<void (int, double)> onMenu;         // right click, or a click where no section is: the section (-1), the beat
+
+        void paint (juce::Graphics&) override;
+        void mouseDown (const juce::MouseEvent&) override;
+        juce::String getTooltip() override;
+
+    private:
+        int sectionAt (float x) const;
+        GuitarLabProcessor& proc;
+        TabView& tab;
     };
 
     // Grab this with the mouse and drop it on a DAW track: the phrase arrives as a MIDI clip.
@@ -205,11 +232,26 @@ namespace gl
         // One Undo step.
         void writeChords (const std::vector<std::pair<Voicing, double>>& chords, bool replace);
         // The Polyrhythm tab's layers, `cycles` cycles at the cursor (the cursor moves after them). One Undo step.
-        void writePolyrhythm (const Polyrhythm& poly, int cycles, bool asHeard);   // asHeard: Gaps and chance hits as they sound
+        void writePolyrhythm (const Polyrhythm& poly, int cycles, bool asHeard, bool accents);   // asHeard: Gaps and chance hits as they sound
         // The selected notes onto the Polyrhythm tab's hits (polyRetimeNotes). One Undo step.
-        void retimeSelection (const Polyrhythm& poly, int cycles);
+        void retimeSelection (const Polyrhythm& poly, int cycles, bool accents);
         // The app's Undo / Redo (the editor runs them for every tab), and a phrase from an Undo step put back.
         std::function<void()> onUndo, onRedo;
+        std::function<void()> onRhythmChanged;   // the open rhythm (or its tempo) was changed here: the Polyrhythm tab refreshes
+        std::function<void()> onEditRhythm;      // open the Polyrhythm tab
+        std::function<std::vector<PolyrhythmPanel::RhythmChoice>()> rhythmChoices;   // your presets and the built-in rhythms
+        void togglePlay();                       // the Play button (also the Space key)
+
+        // The rhythm flags' and sections' menu actions. One Undo step each.
+        void openRhythmFlag (int flag);          // into the Polyrhythm tab, and go there
+        void chooseRhythm (int flag, const std::string& name, const std::string& text);
+        void addRhythmFlag (const std::string& name, const std::string& text);   // where you last clicked
+        void removeRhythmFlag (int flag);
+        void addSection (double beat, const juce::String& name);   // from the bar the beat is in; "Verse" again = "Verse 2"
+        void renameSection (int index, const juce::String& name);
+        void removeSection (int index);
+        void loopSection (int index);
+        void jumpToSection (int index);
         void restorePhrase (const std::string& text);
         std::vector<int> selectedNotes() const { return selectedIndices(); }
         std::function<void()> onHeightChanged;
@@ -312,7 +354,7 @@ namespace gl
         void tapRhythm();                     // one tap: the next step starts now
         void endTapRhythm (bool keep);        // keep = all steps tapped; false = Esc / closed: put everything back
         juce::File writeTempMidi();
-        juce::MidiFile buildMidiFile();
+        juce::MidiFile buildMidiFile (bool accents = true);   // false: no note louder than the others because of an accent
 
         GuitarLabProcessor& proc;
         FretboardComponent& board;
@@ -328,6 +370,16 @@ namespace gl
         };
         TabViewport tabViewport;
         void placeTab();
+        SectionStrip sections { proc, tab };
+        static constexpr int kSectionsHeight = 24;
+        void showRhythmMenu (int flag, juce::Rectangle<int> area);
+        void showSectionMenu (int index, double beat);
+        void askName (const juce::String& title, const juce::String& now, std::function<void (juce::String)> done);
+        // The tab follows Play: it turns the page when the green line gets near the right edge or jumps out of view. When you
+        // scroll away while it plays, it waits until the line is in view again.
+        void followPlay();
+        bool followWaits = false;
+        int  followedX = 0, sectionShown = -1;
         CurveStrip curve { *this };
         juce::ToggleButton curveToggle { "Curve" };   // the curve strip under the tab view
         static constexpr int kCurveHeight = 230;
@@ -386,6 +438,7 @@ namespace gl
         juce::Slider   velocity, vibDepth, vibRate, strumMs;
         juce::ToggleButton vibratoToggle { "Vibrato" }, letRingToggle { "Let ring" };
         juce::ToggleButton palmMuteToggle { "Palm mute" };
+        juce::ToggleButton accentToggle { "Accent" };
         juce::ComboBox vibShapeBox, vibSyncBox, tremoloBox;   // vibrato up / around / down; Hz or in time; tremolo picking speed
         juce::Label stepLabel, barsLabel, techniqueLabel, velLabel, tremoloLabel, strumLabel, statusLabel,
                     pickLabel, timeLabel, keyLabel, vibratoLabel;   // vibratoLabel: names the vibrato controls (its switch is with the others)
@@ -396,12 +449,26 @@ namespace gl
 
         // Practice / editing tools
         juce::ToggleButton loopToggle { "Loop section" }, metronomeToggle { "Metronome" }, countInToggle { "Count-in" },
-                           playFromCursorToggle { "From cursor" };
+                           playFromCursorToggle { "From cursor" },
+                           rhythmToggle { "Rhythm" };   // the Polyrhythm tab's rhythm plays under the tab, at its tempo
         juce::TextButton tapButton { "Tap" };   // tap tempo: the internal tempo from the last taps, a whole number
         juce::Label tempoBox;                   // the internal tempo, typed in (whole BPM)
         std::vector<double> taps;               // when they were tapped (ms)
         void tapTempo();
-        void setTempo (int bpm);                // the internal tempo parameter (1..300)
+        // "Bars from": the time signatures are the phrase's own, or (Rhythm on) the rhythm's / one of its layers'.
+        juce::Label barsFromLabel;
+        juce::ComboBox barsFromBox;             // id 1 = own, 2 = the rhythm, 3.. = layer 1..
+        int shownRhythm = -1, shownBars = 0;    // the rhythm its names were made for; the bars the panel shows
+        void fillBarsFrom();
+        void barsFromChanged();
+        juce::String barsFromStatus() const;    // what the bars are now, for the status line
+        void setTempo (int bpm);                // the internal tempo parameter (1..300); Rhythm on: the rhythm's
+        double tempoNow() const;                // the tempo at bar 1: the first rhythm's under the tab, else the internal one
+        double tempoAtCursor() const;           // the rhythm's there, else the phrase's own
+        void strumNow (int pick);               // the selected chords strummed again, at the tempos Play has
+        Phrase heardPhrase() const;             // for files: with the rhythms' tempos while they are used
+        juce::Label rhythmVolumeLabel;
+        juce::Slider rhythmVolume;              // 0..150 %: the rhythms under the tab against the tab itself
         juce::TextButton zoomOutButton { "-" }, zoomInButton { "+" }, zoomFitButton { "Fit" },
                          copyButton { "Copy" }, cutButton { "Cut" }, pasteButton { "Paste" },
                          earlierButton { "<" }, laterButton { ">" }, pitchUpButton { "+1" }, pitchDownButton { "-1" },

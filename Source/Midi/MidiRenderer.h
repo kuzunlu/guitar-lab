@@ -30,6 +30,7 @@ namespace gl
         double legatoOverlapBeats = 0.03;
 
         double legatoVelocityScale = 0.65; // hammer-ons and pull-offs are softer than picked notes
+        double accentVelocityScale = 1.5;  // an accented note (NoteEvent::accent), 127 at most
         double palmMuteLengthScale = 0.5;
         double palmMuteVelocityScale = 0.85;
         double deadNoteLengthBeats = 1.0 / 16.0;

@@ -4,6 +4,7 @@
 #include "Midi/Notation.h"
 #include "Midi/PhraseRecorder.h"
 #include "Midi/Polyrhythm.h"
+#include "Midi/RhythmTrack.h"
 #include "Midi/RhythmTree.h"
 #include "Midi/TabExport.h"
 #include "Midi/ChordTimeline.h"
@@ -25,6 +26,7 @@
 #include <random>
 #include <set>
 #include <string>
+#include <tuple>
 
 namespace
 {
@@ -3428,6 +3430,288 @@ static void testRecorder()
 }
 
 // The note log's delay: where the pick started, from the input alone.
+// A rhythm as an older version saved it, with one bar list for all its layers ("2 3.5 4.5" = 7/8 9/8).
+static Polyrhythm withOldBars (const Polyrhythm& p, const std::string& list)
+{
+    auto text = polyToText (p);
+    text.insert (text.find ("\nM ") + 1, "B " + list + "\n");
+    return polyFromText (text);
+}
+
+static void testOldBarList()
+{
+    // An older file with one bar list for the whole rhythm (7/8 9/8): a "Cycle" layer of 3 steps spread over each bar, a
+    // beat layer kept going. Now the layer has these bars itself, and it sounds the same.
+    Polyrhythm old;
+    polySetSteps (old.layers[0], 3);
+    polySetSteps (old.layers[1], 1);
+    old.layers[1].length = 1.0;   // the beat
+    const auto bars = withOldBars (old, "2 3.5 4.5");
+    check (bars.layers[0].ownBars && bars.layers[0].loops == 2 && ! bars.layers[1].ownBars && bars.layers[1].loops == 1,
+           "old bar list: only the Cycle layer gets the bars");
+    check (polyBarsText (bars.layers[0]) == "7/8 9/8" && polySequenceBeats (bars) == 8.0 && polyBarLayer (bars) == 0, "poly bars: text and length");
+    check (polyBarAt (bars, 3.4) == 0 && polyBarAt (bars, 3.5) == 1 && polyBarAt (bars, 8.0) == 2 && polyBarStart (bars, 3) == 11.5
+           && polyBarAt (bars, -0.5) == -1 && polyBarStart (bars, -1) == -4.5, "poly bars: which bar");
+    std::vector<double> times;
+    polyForEachHit (bars, 0, 0.0, 8.0, [&] (double t, int, long long, double) { times.push_back (t); });
+    std::sort (times.begin(), times.end());
+    check (times.size() == 6 && std::abs (times[1] - 3.5 / 3.0) < 1.0e-9 && times[3] == 3.5 && std::abs (times[4] - 5.0) < 1.0e-9,
+           "old bar list: the layer spreads over each bar, as before");
+    check (polyAccented (bars, bars.layers[0], 0) && polyAccented (bars, bars.layers[0], 3) && ! polyAccented (bars, bars.layers[0], 4),
+           "poly bars: the first hit of every bar is louder");
+    {
+        // Bars as long as each other too, also in the MIDI file's rhythm track.
+        RhythmPart part;
+        polySetPulses (part.rhythm, { 4 });
+        polySetLoops (part.rhythm.layers[0], 2);
+        Phrase phrase;
+        phrase.lengthBeats = 8.0;
+        part.end = 8.0;
+        const auto notes = rhythmNotes (phrase, { part }, 1.0f);
+        bool good = notes.size() == 8;
+        for (size_t k = 0; good && k < notes.size(); ++k)
+            good = (notes[k].velocity == notes[0].velocity) == (k % 4 == 0) && polyAccented (part.rhythm, part.rhythm.layers[0], (int) k) == (k % 4 == 0);
+        check (good, "accent bar starts: the first hit of 2 equal bars, in the MIDI file too");
+    }
+    check (std::abs (polyPeriod (bars) - 8.0) < 1.0e-9, "poly bars: the period is all the bars");
+    const auto barUps = polyLineUps (bars, 3.5);
+    check (barUps.size() == 1 && std::abs (barUps[0].beat - 5.0) < 1.0e-9, "poly bars: in bar 2 (from 3.5) they meet on beat 5");
+    check (polyToText (polyFromText (polyToText (bars))) == polyToText (bars), "poly bars: saved");
+    // With loops, the old list played loop bar % loops: 3 loops over 2 bars = 6 bars before it repeats.
+    auto oldLoops = old;
+    polySetLoops (oldLoops.layers[0], 3);
+    polyToggleRest (oldLoops.layers[0], 3);   // loop 2 starts with a rest
+    const auto six = withOldBars (oldLoops, "2 3.5 4.5").layers[0];
+    check (six.loops == 6 && six.numHits == 18 && six.hitRest[3] && six.hitRest[12] && ! six.hitRest[6] && six.barBeats[4] == 3.5,
+           "old bar list: with loops");
+}
+
+static void testLayerBars()
+{
+    // Bars of one layer: 7 eighths, then a second bar made 9/8 long: the steps keep their size, the other layer stays.
+    Polyrhythm mine;
+    polySetPattern (mine.layers[0], "1 - - 2 - 3 -");
+    mine.layers[0].length = 3.5;
+    const auto other = mine.layers[1];
+    check (polyAddBar (mine, 0, 0) && mine.layers[0].loops == 2 && ! mine.layers[0].ownBars && polyLayerBeats (mine, 0) == 7.0
+           && polyBarLayer (mine) == -1, "layer bars: a second bar, as long as the first");
+    check (polySetBarBeats (mine, 0, 1, 4.5) && mine.layers[0].ownBars && polyLayerBeats (mine, 0) == 8.0, "layer bars: 7/8 then 9/8");
+    checkEq (mine.layers[0].patternText(), std::string ("(1 - - 4 - 6 -) (8 - - 11 - 13 - - -)"), "layer bars: the longer bar gets two more steps");
+    bool even = true;
+    for (int k = 0; k < 16; ++k) even = even && std::abs (mine.layers[0].hitAt[(size_t) k] * 8.0 - k * 0.5) < 1.0e-9
+                                             && std::abs (mine.layers[0].hitLength[(size_t) k] * 8.0 - 0.5) < 1.0e-9;
+    check (even, "layer bars: every step is still an eighth");
+    check (mine.layers[1].patternText() == other.patternText() && polyLayerBeats (mine, 1) == mine.cycleBeats, "layer bars: the other layer does not change");
+    polyToggleRest (mine.layers[0], 8);   // a click keeps the bars' lengths
+    check (! mine.layers[0].hitRest[8] && std::abs (mine.layers[0].hitAt[8] - 0.5) < 1.0e-9 && polyLoopSteps (mine.layers[0]) == 7,
+           "layer bars: a hit changed in bar 2");
+    polySetSteps (mine.layers[0], 14);
+    check (polyStepsPerBar (mine.layers[0]) == std::vector<int> ({ 14, 18 }), "layer bars: twice the steps in both");
+    polySetSteps (mine.layers[0], 7);
+    polyCopyLoop (mine.layers[0], 0);
+    checkEq (mine.layers[0].patternText(), std::string ("(1 - - 4 - 6 -) (8 - - 11 - 13 - - -)"), "layer bars: the same hits in every bar");
+    const auto mineBack = polyFromText (polyToText (mine));
+    check (mineBack.layers[0].ownBars && mineBack.layers[0].barBeats[1] == 4.5 && mineBack.layers[0].hitAt[9] == mine.layers[0].hitAt[9], "layer bars: saved");
+    MeterChange one, two;
+    check (polyBarAsMeter (mine, -1, 0, one) && polyBarAsMeter (mine, -1, 3, two) && one.name() == "7/8 (3+2+2)" && two.beatsPerBar == 9 && two.beatUnit == 8,
+           "layer bars: as time signatures");
+    check (polyAddBar (mine, 0, 1) && polyLayerBeats (mine, 0) == 12.5 && polyRemoveBar (mine, 0, 0) && polyLayerBeats (mine, 0) == 9.0,
+           "layer bars: a bar added and one removed");
+    check (polySetBarBeats (mine, 0, 0, 3.5) && polySetBarBeats (mine, 0, 1, 3.5) && ! mine.layers[0].ownBars && mine.layers[0].length == 3.5,
+           "layer bars: all as long again = no lengths of their own");
+    check (polyRemoveBar (mine, 0, 1) && ! polyRemoveBar (mine, 0, 0) && mine.layers[0].loops == 1 && mine.layers[0].pulses == 7, "layer bars: back to one bar");
+    // A length that is no whole number of steps: the same steps share it.
+    Polyrhythm three;
+    polyAddBar (three, 0, 0);
+    check (polySetBarBeats (three, 0, 1, 4.5) && polyStepsPerBar (three.layers[0]) == std::vector<int> ({ 3, 3 })
+           && std::abs (three.layers[0].hitAt[4] * 8.5 - 5.5) < 1.0e-9, "layer bars: 3 steps shared over a longer bar");
+}
+
+// The biggest rhythm: 256 beats, 256 steps, 1024 hits in a layer; and the audio thread's copies never need new memory.
+static void testPolyLimits()
+{
+    using namespace gl;
+    auto p = std::make_unique<Polyrhythm>();
+    polySetPulses (*p, { 256, 3 });
+    p->cycleBeats = 256.0;
+    std::vector<PolyNode> steps (256);
+    for (auto& n : steps) n.parts.resize (4);
+    steps[200].parts[2].rest = true;
+    check (polyStoreSteps (p->layers[0], steps) && p->layers[0].pulses == 256 && p->layers[0].numHits == 1024 && p->layers[0].hitStep[1023] == 255,
+           "poly limits: 256 steps, 1024 hits");
+    auto more = steps;
+    more[0].parts.resize (5);
+    check (! polyStoreSteps (p->layers[0], more) && p->layers[0].numHits == 1024, "poly limits: 1025 hits are not taken");
+    auto drift = std::make_unique<Polyrhythm> (*p);
+    drift->layers[1].length = 1.25;
+    check (polyLesson (*drift).what.find ("e+") == std::string::npos, "poly limits: big numbers are written out in Learn");
+    std::string error;
+    std::string text;
+    for (int k = 0; k < 257; ++k) text += "x ";
+    check (! polySetPattern (p->layers[1], text, &error) && error == "256 steps at most.", "poly limits: 257 steps are not taken");
+    auto back = std::make_unique<Polyrhythm> (polyFromText (polyToText (*p)));
+    check (back->cycleBeats == 256.0 && back->layers[0] == p->layers[0], "poly limits: the biggest layer is saved");
+
+    // The hits of a part of time: the same as looking at every hit, also with an offset, an own length and a start before 0.
+    p->layers[0].length = 7.0;
+    for (double offset : { 0.0, 0.3, -0.45, 9.5 })
+    {
+        p->layers[0].offset = offset;
+        const auto& l = p->layers[0];
+        bool good = true;
+        for (double from = -8.0; from < 15.0; from += 1.37)
+        {
+            const double to = from + 1.37;
+            std::vector<std::tuple<double, int, long long>> expect, got;
+            for (int k = 0; k < l.numHits; ++k)
+                for (int m = -5; m < 5; ++m)
+                    if (const double t = (l.hitAt[(size_t) k] + m) * 7.0 + offset; t >= from - 1.0e-9 && t < to - 1.0e-9)
+                        expect.push_back ({ t, k, (long long) std::floor (t / 7.0 + 1.0e-9) });
+            std::sort (expect.begin(), expect.end());
+            polyForEachHit (*p, 0, from, to, [&] (double t, int k, long long loop, double) { got.push_back ({ t, k, loop }); });
+            good = good && got.size() == expect.size();
+            for (size_t i = 0; good && i < got.size(); ++i)
+                good = std::abs (std::get<0> (got[i]) - std::get<0> (expect[i])) < 1.0e-9 && std::get<1> (got[i]) == std::get<1> (expect[i])
+                       && std::get<2> (got[i]) == std::get<2> (expect[i]);
+        }
+        check (good, "poly limits: the hits of a part of time, in order");
+    }
+
+    auto room = std::make_unique<Polyrhythm>();
+    polyReserve (*room);
+    const auto* at = room->layers[0].hitAt.data();
+    const auto* pattern = room->layers[0].pattern.data();
+    *room = *p;
+    const bool same = *room == *p;
+    *room = Polyrhythm();
+    *room = *p;
+    check (same && *room == *p && room->layers[0].hitRest.capacity() >= (size_t) kMaxPolyHits, "poly limits: a copy is the same rhythm");
+    polyReserve (*room);
+    at = room->layers[0].hitAt.data();
+    pattern = room->layers[0].pattern.data();
+    const auto small = std::make_unique<Polyrhythm>();
+    *room = *small;
+    *room = *p;
+    check (room->layers[0].hitAt.data() == at && room->layers[0].pattern.data() == pattern, "poly limits: copying needs no new memory");
+
+    p->layers[0].length = p->layers[0].offset = 0.0;
+    check (polyLineUps (*p).size() == 1, "poly limits: 1024 against 3 meet once");
+    Phrase phrase;
+    const auto w = writePolyrhythmAt (phrase, Instrument(), *p, 0.0, 1, 120.0, false);
+    check (w.added == 1026, "poly limits: 1023 + 3 notes written (got " + std::to_string (w.added) + ")");
+}
+
+// Accents from the rhythm into the tab, and from the tab into the MIDI and the files.
+static void testAccents()
+{
+    using namespace gl;
+    const Instrument guitar;
+    Polyrhythm p;
+    polySetPulses (p, { 4 });
+    polySetLoops (p.layers[0], 2);
+    auto accentsOf = [] (const Phrase& phrase)
+    {
+        std::string s;
+        for (const auto& n : phrase.notes) s += n.accent ? '>' : '.';
+        return s;
+    };
+    auto velocities = [&] (const Phrase& phrase)
+    {
+        std::vector<int> v;
+        for (const auto& e : renderPhrase (phrase, guitar, MidiSettings {}, 120.0))
+            if ((e.data[0] & 0xF0) == 0x90 && e.data[2] > 0) v.push_back (e.data[2]);
+        return v;
+    };
+    Phrase kept, plain;
+    writePolyrhythm (kept, guitar, p, 0.0, 2);
+    writePolyrhythm (plain, guitar, p, 0.0, 2, nullptr, false, false);
+    checkEq (accentsOf (kept), std::string (">...>..."), "accents: the first hit of every bar is accented in the tab");
+    checkEq (accentsOf (plain), std::string ("........"), "accents: not kept when not wanted");
+    const auto loud = velocities (kept), even = velocities (plain);
+    check (loud.size() == 8 && loud[0] == 120 && loud[1] == 80 && loud[4] == 120, "accents: clearly louder in the MIDI");
+    check (even.size() == 8 && std::all_of (even.begin(), even.end(), [] (int v) { return v == 100; }), "accents: without them every note is as loud");
+    p.accentFirst = false;
+    Phrase off;
+    writePolyrhythm (off, guitar, p, 0.0, 2);
+    checkEq (accentsOf (off), std::string ("........"), "accents: Accent bar starts off = none");
+    p.accentFirst = true;
+
+    // One bar of split steps goes another way through the writing: accents there too.
+    Polyrhythm one;
+    polySetPulses (one, { 3 });
+    polySetPattern (one.layers[0], "1 (2 3) 4");
+    Phrase split;
+    writePolyrhythm (split, guitar, one, 0.0, 2);
+    checkEq (accentsOf (split), std::string (">...>..."), "accents: each time a layer of one bar starts again");
+
+    checkEq (accentsOf (phraseFromText (phraseToText (kept))), accentsOf (kept), "accents: saved");
+    {
+        // A phrase from before accents: its note lines end one field earlier.
+        std::istringstream lines (phraseToText (kept));
+        std::string older;
+        for (std::string line; std::getline (lines, line);) older += (line.rfind ("N ", 0) == 0 ? line.substr (0, line.rfind (' ')) : line) + "\n";
+        const auto old = phraseFromText (older);
+        check (old.notes.size() == 8 && accentsOf (old) == "........" && old.notes[5].velocity == 80 && old.notes[5].start == kept.notes[5].start,
+               "accents: older phrases open as before, without accents");
+    }
+    kept.lengthBeats = 8.0;
+    TabExportInfo info;
+    const auto text = phraseToTextTab (kept, guitar, info);
+    const auto row = text.substr (0, text.find ('|', text.find ("Tuning")));
+    check (std::count (row.begin(), row.end(), '>') == 2, "accents: > in the text tab");
+    const auto xml = phraseToMusicXml (kept, guitar, info);
+    check (xml.find ("<accent/>") != std::string::npos && phraseToMusicXml (plain, guitar, info).find ("<accent/>") == std::string::npos, "accents: in MusicXML");
+    check (phraseToPdf (kept, guitar, info) != phraseToPdf (plain, guitar, info)
+           && phraseToSheetMusicPdf (kept, guitar, info, true) != phraseToSheetMusicPdf (plain, guitar, info, true), "accents: in the PDFs");
+
+    // Re-time selection: the rhythm's accents, or the notes keep their own.
+    Phrase riff;
+    for (int k = 0; k < 4; ++k)
+    {
+        NoteEvent n;
+        n.string = 2; n.fret = k; n.start = k; n.accent = k == 1;
+        riff.notes.push_back (n);
+    }
+    p.layers[0].target = 0;
+    Phrase own = riff;
+    check (polyRetimeNotes (riff, { 0, 1, 2, 3 }, p, 2, nullptr, true) == 8 && accentsOf (riff) == ">...>...", "accents: re-timed notes get the rhythm's");
+    check (polyRetimeNotes (own, { 0, 1, 2, 3 }, p, 2) == 8 && accentsOf (own) == ".>...>..", "accents: or keep their own");
+}
+
+static void testStepBeats()
+{
+    // Counted in other beats, a rhythm sounds the same: every hit at the same second.
+    auto seconds = [] (const Polyrhythm& p, int layer, double beats)
+    {
+        std::vector<double> out;
+        polyForEachHit (p, layer, 0.0, beats, [&] (double t, int, long long, double) { out.push_back (t * 60.0 / p.bpm); });
+        std::sort (out.begin(), out.end());
+        return out;
+    };
+    auto p = std::make_unique<Polyrhythm>();
+    polySetPulses (*p, { 17, 4, 3 });
+    p->cycleBeats = 13.0;
+    p->bpm = 128.0;
+    p->layers[1].length = 2.0;
+    p->layers[1].offset = 0.25;
+    polyAddBar (*p, 2, 0);
+    polySetBarBeats (*p, 2, 1, 6.5);
+    auto q = std::make_unique<Polyrhythm> (*p);
+    check (polySetStepBeats (*q, 0, 1.0) && q->cycleBeats == 17.0 && std::abs (q->bpm - 128.0 * 17.0 / 13.0) < 1.0e-9, "1 step = 1 beat: 17 steps are 17 beats");
+    bool same = true;
+    for (int i = 0; i < 3; ++i)
+    {
+        const auto a = seconds (*p, i, 39.0), b = seconds (*q, i, 51.0);
+        same = same && a.size() == b.size() && a.size() > 3;
+        for (size_t k = 0; same && k < a.size(); ++k) same = std::abs (a[k] - b[k]) < 1.0e-6;
+    }
+    check (same, "1 step = 1 beat: every layer sounds the same");
+    check (polySetStepBeats (*q, 0, 0.5) && q->cycleBeats == 8.5 && polySetStepBeats (*q, 0, 13.0 / 17.0) && std::abs (q->bpm - 128.0) < 1.0e-9
+           && std::abs (q->cycleBeats - 13.0) < 1.0e-9, "1 step = an 8th, and back again");
+    const auto before = polyToText (*q);
+    check (! polySetStepBeats (*q, 0, 4.0) && polyToText (*q) == before, "1 step = ...: out of range changes nothing");
+}
+
 static void testPolyrhythm()
 {
     // 3:2 over 4 beats: they meet once, on the counting grid of 6 (3 on 1 3 5, 2 on 1 4).
@@ -3583,7 +3867,7 @@ static void testPolyrhythm()
     check (threes == 3 && twos == 2 && strings3.size() == 1 && strings2.size() == 1 && strings3 != strings2,
            "poly write: tuplet layer and plain layer on their own strings");
     check (guitar.noteAt ({ *strings3.begin(), phrase.notes.front().fret }) % 12 == 0, "poly write: the 3 keeps its note (a C)");
-    check (phrase.notes.front().velocity > phrase.notes.back().velocity, "poly write: the first hit is accented");
+    check (phrase.notes.front().accent && ! phrase.notes.back().accent, "poly write: the first hit is accented");
     TabExportInfo info;
     check (musicXmlBarsAreFull (phraseToMusicXml (phrase, guitar, info), 1), "poly write: the sheet music bar is full");
 
@@ -3720,32 +4004,6 @@ static void testPolyrhythm()
                "poly loops: Steps sets every loop");
         const auto saved = polyFromText (polyToText (phrase));
         check (saved.layers[0].loops == 4 && saved.layers[0].patternText() == phrase.layers[0].patternText(), "poly loops: saved");
-        // Changing meters: 7/8 then 9/8; a "Cycle" layer of 3 steps spreads over each bar; a beat layer keeps going.
-        Polyrhythm bars;
-        std::vector<double> list;
-        check (polyParseBars ("7/8 9/8", list) && list.size() == 2 && list[0] == 3.5 && list[1] == 4.5, "poly bars: read 7/8 9/8");
-        std::string barsWhy;
-        check (! polyParseBars ("7/7", list, &barsWhy) && ! barsWhy.empty(), "poly bars: a bad unit is refused");
-        bars.numBars = 2;
-        bars.bars[0] = 3.5;
-        bars.bars[1] = 4.5;
-        polySetSteps (bars.layers[0], 3);
-        polySetSteps (bars.layers[1], 1);
-        bars.layers[1].length = 1.0;   // the beat
-        check (polyBarsText (bars) == "7/8 9/8" && polySequenceBeats (bars) == 8.0, "poly bars: text and length");
-        check (polyBarAt (bars, 3.4) == 0 && polyBarAt (bars, 3.5) == 1 && polyBarAt (bars, 8.0) == 2 && polyBarStart (bars, 3) == 11.5,
-               "poly bars: which bar");
-        std::vector<double> times;
-        polyForEachHit (bars, 0, 0.0, 8.0, [&] (double t, int, long long, double) { times.push_back (t); });
-        std::sort (times.begin(), times.end());
-        check (times.size() == 6 && std::abs (times[1] - 3.5 / 3.0) < 1.0e-9 && times[3] == 3.5 && std::abs (times[4] - 5.0) < 1.0e-9,
-               "poly bars: a Cycle layer spreads over each bar");
-        check (std::abs (polyPeriod (bars) - 8.0) < 1.0e-9, "poly bars: the period is the whole list");
-        const auto barUps = polyLineUps (bars, 3.5);
-        check (barUps.size() == 1 && std::abs (barUps[0].beat - 5.0) < 1.0e-9, "poly bars: in bar 2 (from 3.5) they meet on beat 5");
-        const auto barsBack = polyFromText (polyToText (bars));
-        check (barsBack.numBars == 2 && barsBack.bars[1] == 4.5, "poly bars: saved");
-
         polyCopyLoop (phrase.layers[0], 0);
         check (polySetLoops (phrase.layers[0], 1) && phrase.layers[0].loops == 1 && phrase.layers[0].pulses == 3,
                "poly loops: back to one loop");
@@ -4023,6 +4281,221 @@ static void testSlideParts()
 }
 
 // Write to Play & Write as a whole (writePolyrhythmAt): bars and tempo come along, layers share strings, As heard.
+static void testPolyUnderPhrase()
+{
+    // The rhythm under the tab: 4 hits in a 4-beat cycle, from beat 6 of a 16-beat phrase, played in small blocks over
+    // two rounds of the phrase: every hit once, none before beat 6, the pattern from its first hit each round.
+    Polyrhythm p;
+    polySetPulses (p, { 4 });
+    std::vector<double> heard;
+    std::vector<int> which;
+    const double block = 0.0137;
+    for (double from = 0.0; from < 32.0 - 1.0e-9; from += block)
+    {
+        const double to = std::min (32.0, from + block);
+        polyUnderPhrase (from, to, 6.0, 16.0, [&] (double a, double b, double offset)
+        {
+            polyForEachHit (p, 0, a, b, [&] (double t, int k, long long, double) { heard.push_back (from + offset + t - a); which.push_back (k); });
+        });
+    }
+    check (heard.size() == 20, "rhythm under the tab: every hit once");
+    for (size_t i = 0; i < heard.size() && i < 20; ++i)
+    {
+        check (std::abs (heard[i] - (i < 10 ? 6.0 + (double) i : 22.0 + (double) i - 10.0)) < 1.0e-6, "rhythm under the tab: a hit's time");
+        check (which[i] == (int) (i % 10) % 4, "rhythm under the tab: from its first hit each round");
+    }
+    // One block over the phrase's end: the end of one round and nothing before the start point of the next.
+    int spans = 0;
+    polyUnderPhrase (15.5, 17.0, 6.0, 16.0, [&] (double a, double b, double offset)
+                     { ++spans; check (std::abs (a - 9.5) < 1.0e-9 && std::abs (b - 10.0) < 1.0e-9 && std::abs (offset) < 1.0e-9, "rhythm under the tab: a block over the phrase's end"); });
+    check (spans == 1, "rhythm under the tab: one part at the phrase's end");
+    // Started after the start point: the right place in the pattern.
+    polyUnderPhrase (9.0, 9.1, 6.0, 16.0, [&] (double a, double, double) { check (std::abs (a - 3.0) < 1.0e-9, "rhythm under the tab: joins at the right place"); });
+    // The tempo: the rhythm's own everywhere, Speed up from the start point on.
+    p.bpm = 80.0; p.rampOn = true; p.rampTo = 100.0; p.rampStep = 5.0; p.rampEvery = 1;
+    check (std::abs (polyBpmUnderPhrase (p, 0.0, 6.0) - 80.0) < 1.0e-9, "rhythm under the tab: tempo before the start");
+    check (std::abs (polyBpmUnderPhrase (p, 9.9, 6.0) - 80.0) < 1.0e-9, "rhythm under the tab: tempo in cycle 1");
+    check (std::abs (polyBpmUnderPhrase (p, 10.0, 6.0) - 85.0) < 1.0e-9, "rhythm under the tab: Speed up from the start");
+}
+
+static void testRhythmTrack()
+{
+    // 8 bars of 4/4 (32 beats): 7/8 at 140 from beat 8, 4 hits a bar at 90 from beat 22, one that follows the tab from 28.
+    Polyrhythm open, seven, follow;
+    polySetPulses (open, { 4 });
+    open.bpm = 90.0;
+    polySetPulses (seven, { 7 });
+    seven.cycleBeats = 3.5;
+    seven.bpm = 140.0;
+    polySetPulses (follow, { 4 });
+    follow.followTempo = true;
+    Phrase phrase;
+    phrase.lengthBeats = 32.0;
+    phrase.setTempoFrom (3, 200.0, 120.0);
+    phrase.rhythms = { { 8.0, "Verse groove", polyToText (seven) }, { 22.0, "", "" }, { 28.0, "x", polyToText (follow) } };
+    phrase.openRhythm = 1;
+    check (rhythmParts (phrase, open).empty(), "rhythms: none with the switch off");
+    phrase.rhythmOn = true;
+    phrase.setSection (8.0, "Verse");
+    phrase.setSection (0.0, "Intro");
+    phrase.setSection (22.0, "Solo two");
+
+    // Saved and read back.
+    const auto back = phraseFromText (phraseToText (phrase));
+    check (phraseToText (back) == phraseToText (phrase), "rhythms and sections: saved with the phrase");
+    check (back.rhythmOn && back.openRhythm == 1 && back.rhythms.size() == 3 && back.rhythms[0].name == "Verse groove"
+           && back.rhythms[0].rhythm == polyToText (seven) && back.rhythms[1].name.empty() && back.rhythms[1].rhythm.empty(), "rhythms: read back");
+    check (back.sections.size() == 3 && back.sections[0].name == "Intro" && back.sections[2].name == "Solo two", "sections: sorted, names with spaces");
+    check (back.sectionAt (7.9) == 0 && back.sectionAt (8.0) == 1 && std::abs (back.sectionEnd (1) - 22.0) < 1.0e-9
+           && std::abs (back.sectionEnd (2) - 32.0) < 1.0e-9, "sections: from one to the next");
+
+    const auto parts = rhythmParts (phrase, open);
+    check (parts.size() == 3 && std::abs (parts[0].end - 22.0) < 1.0e-9 && std::abs (parts[1].rhythm.bpm - 90.0) < 1.0e-9, "rhythms: from flag to flag, the open one from the tab");
+    check (rhythmPartAt (parts.data(), 3, 2.0) == 0 && rhythmPartAt (parts.data(), 3, 22.0) == 1 && rhythmPartAt (parts.data(), 3, 31.0) == 2
+           && rhythmPartAt (parts.data(), 0, 1.0) == -1, "rhythms: which one plays at a beat");
+
+    // Tempos: the first rhythm's from the start, each its own, then the tab's own where the rhythm follows it.
+    const auto tempos = heardTempos (phrase, parts, 120.0, true);
+    check (tempos.size() == 3 && std::abs (tempos[0].bpm - 140.0) < 1.0e-9 && std::abs (tempos[1].beat - 22.0) < 1.0e-9
+           && std::abs (tempos[1].bpm - 90.0) < 1.0e-9 && std::abs (tempos[2].beat - 28.0) < 1.0e-9 && std::abs (tempos[2].bpm - 200.0) < 1.0e-9, "rhythms: the tempos");
+    const auto heard = atHeardTempos (phrase, parts, 120.0);
+    check (heard.tempos.size() == 2 && heard.tempos[0].bar == 6 && std::abs (heard.tempos[0].bpm - 90.0) < 1.0e-9 && heard.tempos[1].bar == 7, "rhythms: the tempos by bar");
+    // Speed up counts from the flag.
+    auto ramp = parts;
+    ramp.resize (1);
+    ramp[0].end = 1.0e300;
+    ramp[0].rhythm.rampOn = true;
+    ramp[0].rhythm.rampTo = 160.0;
+    ramp[0].rhythm.rampStep = 10.0;
+    ramp[0].rhythm.rampEvery = 2;
+    const auto faster = heardTempos (phrase, ramp, 120.0, true);
+    check (faster.size() == 3 && std::abs (faster[1].beat - 15.0) < 1.0e-9 && std::abs (faster[2].bpm - 160.0) < 1.0e-9, "rhythms: Speed up in the tempos");
+
+    // The hits as notes: 7 a bar over 14 beats, then 6 beats of 4 a bar, then 4.
+    const auto notes = rhythmNotes (phrase, parts, 1.0f);
+    int first = 0, second = 0, third = 0;
+    bool inside = true;
+    for (size_t i = 0; i < notes.size(); ++i)
+    {
+        const auto& n = notes[i];
+        (n.beat < 22.0 - 1.0e-6 ? first : n.beat < 28.0 - 1.0e-6 ? second : third)++;
+        inside = inside && n.beat >= 8.0 - 1.0e-9 && n.beat + n.length <= 32.0 + 1.0e-6 && n.channel == 10 && (i == 0 || n.beat >= notes[i - 1].beat);
+    }
+    check (first == 28 && second == 6 && third == 4 && inside, "rhythms: every hit as a note");
+    check (rhythmNotes (phrase, parts, 0.5f)[0].velocity < notes[0].velocity && rhythmNotes (phrase, parts, 0.0f).empty(), "rhythms: Rhythm volume");
+
+    // Played in small blocks, each rhythm stops at the next flag.
+    int played = 0;
+    for (double from = 0.0; from < 64.0 - 1.0e-9; from += 0.03125)
+        for (const auto& part : parts)
+            polyUnderPhrase (from, from + 0.03125, part.start, part.end, 32.0, [&] (double a, double b, double)
+            { polyForEachHit (part.rhythm, 0, a, b, [&] (double, int, long long, double) { ++played; }); });
+    check (played == 2 * (28 + 6 + 4), "rhythms: played, two rounds");
+
+    // Their bars: 7/8 from bar 3 on, 4/4 at the second flag, and the own bars back.
+    auto bars = phrase;
+    bool possible = false;
+    polyBarsUnderPhrase (bars, parts, -1, &possible);
+    check (possible && bars.meterAt (2).name() == "7/8" && std::abs (bars.barStart (6) - 22.0) < 1.0e-9 && bars.meterAt (6).name() == "4/4", "rhythms: each one's bars");
+    check (bars.barAt (28.0) == 8 && std::abs (bars.barStart (8) - 28.0) < 1.0e-9 && bars.meterAt (7).name() == "2/4", "rhythms: a bar cut short at the next flag");
+    polyOwnBarsBack (bars);
+    check (phraseToText (bars) == phraseToText (phrase), "rhythms: the own bars back");
+
+    // A new time signature moves what comes after it, a pickup moves everything but the start.
+    auto moved = phrase;
+    moved.meters = { { 1, 5, 4, {} }, { 2, 4, 4, {} } };   // bar 2 = 5/4: bar 3 starts at 9
+    moved.setMeterFrom (1, 3, 4);                          // now 3/4: what comes after it is 2 beats earlier
+    check (std::abs (moved.rhythms[1].at - 20.0) < 1.0e-9 && std::abs (moved.sections[2].at - 20.0) < 1.0e-9, "rhythms and sections: go along with the bars after a new time signature");
+    auto part = phrase;
+    part.setPickup (1.0);
+    check (std::abs (part.rhythms[0].at - 5.0) < 1.0e-9 && std::abs (part.sections[0].at) < 1.0e-9 && std::abs (part.sections[1].at - 5.0) < 1.0e-9, "rhythms and sections: a pickup");
+    // Shorter than the first flag: it plays from the last bar.
+    auto cut = phrase;
+    cut.lengthBeats = 8.0;
+    const auto last = rhythmParts (cut, open);
+    check (last.size() == 1 && std::abs (last[0].start - 4.0) < 1.0e-9, "rhythms: a phrase that ends before the first flag");
+}
+
+static void testPolyBarsUnderPhrase()
+{
+    // One bar of a rhythm as a time signature, with its groups.
+    auto meter = [] (double cycle, const std::string& pattern, double length = 0.0)
+    {
+        Polyrhythm p;
+        polySetPulses (p, { 4 });
+        p.cycleBeats = cycle;
+        polySetPattern (p.layers[0], pattern);
+        p.layers[0].length = length;
+        MeterChange m;
+        return polyBarAsMeter (p, -1, 0, m) ? m.name() : std::string ("none");
+    };
+    checkEq (meter (4.0, "1 2 3 4"), std::string ("4/4"), "bars from: 4 even hits");
+    checkEq (meter (4.0, "1 2 3 4 5 6 7 8"), std::string ("4/4"), "bars from: 8 even hits");
+    checkEq (meter (4.0, "1 - - 2 - - 3 -"), std::string ("8/8 (3+3+2)"), "bars from: 3+3+2");
+    checkEq (meter (3.5, "1 - - 2 - 3 -"), std::string ("7/8 (3+2+2)"), "bars from: 7/8 with its groups");
+    checkEq (meter (3.5, "1 - 2 - 3 - -"), std::string ("7/8"), "bars from: the usual 7/8");
+    checkEq (meter (3.0, "1 2"), std::string ("6/8"), "bars from: 2 hits in 3 beats");
+    checkEq (meter (3.0, "1"), std::string ("3/4"), "bars from: one hit in 3 beats");
+    checkEq (meter (4.5, "1 - - - - - 2 - -"), std::string ("9/8"), "bars from: 6 + 3 is the usual 9/8");
+    checkEq (meter (4.5, "1"), std::string ("9/8"), "bars from: one hit in 9/8");
+    checkEq (meter (4.0, "1 2 3"), std::string ("4/4"), "bars from: 3 over 4 beats is on no grid");
+    checkEq (meter (4.0, "1 - - 2 -", 1.25), std::string ("5/16 (3+2)"), "bars from: a layer with its own length");
+    checkEq (meter (4.0, "1", 1.0 / 7.0), std::string ("none"), "bars from: no time signature");
+
+    // The phrase: 4 bars of 4/4 with a key and a tempo in bar 3; the rhythm's 7/8 from beat 6 (inside bar 2).
+    Polyrhythm p;
+    polySetPulses (p, { 4 });
+    p.cycleBeats = 3.5;
+    polySetPattern (p.layers[0], "1 - - 2 - 3 -");
+    Phrase a;
+    for (double at : { 0.0, 5.0, 6.0, 9.5, 15.0 }) { NoteEvent n; n.start = at; a.notes.push_back (n); }
+    KeyChange key; key.bar = 2; key.fifths = 2; key.automatic = false;
+    a.keys = { key };
+    a.setTempoFrom (2, 90.0, 120.0);
+    const std::string before = phraseToText (a);
+    bool possible = false;
+    check (polyBarsUnderPhrase (a, p, -1, 6.0, &possible) && possible, "bars under the tab: changed");
+    checkEq (a.meterAt (0).name() + " " + a.meterAt (1).name() + " " + a.meterAt (2).name(), std::string ("4/4 2/4 7/8 (3+2+2)"),
+             "bars under the tab: own bars, a short one up to the start, the rhythm's");
+    check (std::abs (a.barStart (2) - 6.0) < 1.0e-9 && std::abs (a.barStart (3) - 9.5) < 1.0e-9, "bars under the tab: bar lines on the rhythm");
+    check (std::abs (a.lengthBeats - 16.5) < 1.0e-9, "bars under the tab: whole bars");
+    check (std::abs (a.notes[3].start - 9.5) < 1.0e-9 && std::abs (a.notes[4].start - 15.0) < 1.0e-9, "bars under the tab: the notes stay in time");
+    check (a.keys.size() == 1 && a.keys[0].bar == 2 && std::abs (a.bpmAt (2, 120.0) - 90.0) < 1.0e-9, "bars under the tab: key and tempo move along");
+    check (! polyBarsUnderPhrase (a, p, -1, 6.0), "bars under the tab: the same again changes nothing");
+    check (phraseToText (phraseFromText (phraseToText (a))) == phraseToText (a), "bars under the tab: saved with the phrase");
+    // Another rhythm (a layer with 7/8 and 9/8), then the own bars back: exactly as before.
+    polySetPattern (p.layers[0], "1");
+    p = withOldBars (p, "2 3.5 4.5");
+    polyBarsUnderPhrase (a, p, -1, 8.0);
+    checkEq (a.meterAt (2).name() + " " + a.meterAt (3).name(), std::string ("7/8 9/8"), "bars under the tab: a bar list");
+    // No time signature: the own bars are shown.
+    Polyrhythm odd = p;
+    polySetLoops (odd.layers[0], 1); odd.cycleBeats = 1.1;
+    Phrase shown = a;
+    polyBarsUnderPhrase (shown, odd, -1, 8.0, &possible);
+    check (! possible && shown.meters.empty() && std::abs (shown.lengthBeats - 16.0) < 1.0e-9, "bars under the tab: impossible bars");
+    Phrase longer = a;
+    polyOwnBarsBack (a);
+    checkEq (phraseToText (a), before, "bars under the tab: the own bars come back");
+    // Written on past the end meanwhile: the own bars grow to hold it.
+    longer.lengthBeats = 24.0;
+    NoteEvent late; late.start = 21.0;
+    longer.notes.push_back (late);
+    polyBarsUnderPhrase (longer, p, -1, 8.0);
+    check (longer.lengthBeats >= 24.0 - 1.0e-9, "bars under the tab: a longer phrase stays longer");
+    polyOwnBarsBack (longer);
+    check (std::abs (longer.lengthBeats - 24.0) < 1.0e-9 && longer.meters.empty(), "bars under the tab: longer own bars");
+    // A pickup stays; a start at 0 is bar 1.
+    Phrase up;
+    up.setPickup (1.0);
+    polyBarsUnderPhrase (up, p, -1, 1.0);
+    check (std::abs (up.pickupBeats - 1.0) < 1.0e-9 && up.meterAt (1).name() == "7/8" && std::abs (up.barStart (1) - 1.0) < 1.0e-9,
+           "bars under the tab: after a pickup");
+    Phrase zero;
+    polyBarsUnderPhrase (zero, p, -1, 0.0);
+    checkEq (zero.meterAt (0).name() + " " + zero.meterAt (1).name(), std::string ("7/8 9/8"), "bars under the tab: from the first beat");
+}
+
 static void testPolyWriteAt()
 {
     Instrument guitar;
@@ -4030,10 +4503,7 @@ static void testPolyWriteAt()
         // Bars 7/8 9/8 -> the phrase's bars; after them 4/4 again. Written from the cursor's bar line.
         Polyrhythm p;
         polySetPulses (p, { 2 });
-        std::vector<double> bars;
-        polyParseBars ("7/8 9/8", bars);
-        p.numBars = (int) bars.size();
-        for (size_t b = 0; b < bars.size(); ++b) p.bars[b] = bars[b];
+        p = withOldBars (p, "2 3.5 4.5");
         p.followTempo = true;
         Phrase phrase;
         phrase.lengthBeats = 16.0;
@@ -4064,6 +4534,29 @@ static void testPolyWriteAt()
         check (phrase.bpmAt (1, 100.0) == 110.0 && phrase.bpmAt (2, 100.0) == 120.0 && phrase.bpmAt (3, 100.0) == 90.0,
                "poly write at: Speed up bar by bar, then the old tempo");
         check (r.added == 9, "poly write at: 3 hits in 3 cycles");
+    }
+    {
+        // Long cycles: 32 beats is still one bar; 64 beats is no time signature: 16 bars of 4/4 each, and Speed up and the
+        // old tempo come where the cycles are.
+        Polyrhythm p;
+        polySetPulses (p, { 16 });
+        p.cycleBeats = 32.0;
+        p.followTempo = true;
+        Phrase one;
+        const auto r = writePolyrhythmAt (one, guitar, p, 0.0, 1, 120.0, false);
+        check (r.meters && std::abs (one.barBeats (0) - 32.0) < 1.0e-9 && std::abs (phraseFromText (phraseToText (one)).barBeats (0) - 32.0) < 1.0e-9,
+               "poly write at: a 32-beat cycle is one bar, also when saved");
+        p = polyFromText (polyToText (p));
+        p.cycleBeats = 64.0;
+        check (polyFromText (polyToText (p)).cycleBeats == 64.0, "a 64-beat cycle is saved");
+        p.followTempo = false;
+        p.bpm = 100.0;
+        p.rampOn = true; p.rampTo = 120.0; p.rampStep = 10.0; p.rampEvery = 1;
+        Phrase two;
+        const auto w = writePolyrhythmAt (two, guitar, p, 0.0, 2, 90.0, false);
+        check (w.metersImpossible && w.end == 128.0 && w.added == 32 && two.notes.back().start == 124.0 && two.barBeats (0) == 4.0, "poly write at: 64-beat cycles over 4/4 bars");
+        check (two.bpmAt (15, 100.0) == 100.0 && two.bpmAt (16, 100.0) == 110.0 && two.bpmAt (31, 100.0) == 110.0 && two.bpmAt (32, 100.0) == 90.0,
+               "poly write at: the tempo changes with the 64-beat cycles");
     }
     {
         // 7 layers on 6 strings: the one that never hits with another shares its string; notes there end at the next one.
@@ -4337,6 +4830,11 @@ static void testNestedTuplets()
 int main()
 {
     testPolyrhythm();
+    testOldBarList();
+    testLayerBars();
+    testPolyLimits();
+    testAccents();
+    testStepBeats();
     testPickClock();
     testChordNames();
     testChordSymbols();
@@ -4377,6 +4875,9 @@ int main()
     // These leave notation::kBeat changed (finer ticks for their tuplets): after the others.
     testRhythmInOrder();
     testPolyElevens();
+    testPolyUnderPhrase();
+    testRhythmTrack();
+    testPolyBarsUnderPhrase();
     testPolyWriteAt();
     testTupletVoices();
     testSlideParts();

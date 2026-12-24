@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Midi/Polyrhythm.h"
+#include "UI/StillPicture.h"
 #include "UI/Theme.h"
 
 #include <functional>
@@ -24,11 +25,18 @@ namespace gl
         virtual juce::String hintText() const = 0;                      // the line next to the path on top
         virtual juce::String wholeName() const = 0;                     // the first chip of the path: "Whole cycle"
         virtual juce::String stepName() const { return "Step"; }        // a top-level block: "Step 2"
-        virtual bool topIsLoops() const { return false; }               // the top level = a layer's loops
+        virtual bool topIsLoops() const { return false; }               // the top level = a layer's bars
+        // The top blocks' lengths as shares of the whole (bars of different lengths); empty = all as long.
+        virtual std::vector<double> topShares() const { return {}; }
+        // Called just before storeTree when a top block goes away, or one more comes right after `index`.
+        virtual void topBlockChanging (int index, bool added) { juce::ignoreUnused (index, added); }
         virtual bool usesChance() const { return true; }                // right click a hit: how often it plays
         virtual bool splitKeepsRests() const { return false; }          // a split rest: rests (else hits)
         virtual int  maxParts() const { return kMaxPolyGroup; }         // parts in one group at most
-        virtual float hitFlash (int) const { return 0.0f; }             // 0..1: the hit just sounded
+        // Calls f (hit, flash) for every hit that just sounded (flash 1 = now, 0 = gone).
+        virtual void forEachFlash (const std::function<void (int, float)>&) const {}
+        // Another number whenever the tree changed: the view keeps its blocks and its picture until then. -1 = not known.
+        virtual int treeVersion() const { return -1; }
         virtual double playPhase() const { return -1.0; }               // the playhead: 0..1 of the whole, -1 = none
         virtual bool ringsOn (int) const { return false; }              // a rest where a note before still sounds
         virtual juce::String hitName (int hit) const { return juce::String (hit + 1); }
@@ -70,7 +78,7 @@ namespace gl
             Path path;
             bool group = false, rest = false;
             int parts = 0, hit = -1, level = 0;   // hit: its number (a hit or rest, not a group)
-            bool isLoop = false;      // a loop of a layer with loops (the top level then)
+            bool isLoop = false;      // a bar of a layer with several bars (the top level then)
             int leaves = 0;           // a group: the hits under it
             float thinnest = 0.0f;    // a group: the width of the thinnest hit under it (px)
             double beats = 0.0;       // how long it lasts
@@ -87,5 +95,16 @@ namespace gl
         RhythmTreeSource& source;
         Path zoom;
         int hoverBlock = -1;
+        // The blocks and the picture of them, kept while shownKey stays the same.
+        void paintStill (juce::Graphics&, int hovered);
+        void paintBlock (juce::Graphics&, int index, bool hovered, float flash);
+        std::vector<double> stillKey (int hovered) const;
+        std::vector<double> shownKey;
+        std::vector<Block> blocks;
+        std::vector<int> blockOfHit;            // hit - its first hit -> index in blocks
+        int firstHit = 0, levels = 1;
+        double zoomAt = 0.0, zoomShare = 1.0;   // where the zoomed part is in the whole
+        std::pair<juce::String, juce::Rectangle<float>> floating;   // the hovered block's full label, when it did not fit
+        StillPicture still;
     };
 }

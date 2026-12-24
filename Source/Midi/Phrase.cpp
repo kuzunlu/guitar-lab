@@ -156,6 +156,27 @@ namespace gl
         nextGroup = 0;
     }
 
+    int Phrase::sectionAt (double beat) const
+    {
+        int found = -1;
+        for (int i = 0; i < (int) sections.size(); ++i)
+            if (sections[(size_t) i].at <= beat + 1.0e-9) found = i;
+        return found;
+    }
+
+    double Phrase::sectionEnd (int index) const
+    {
+        return index + 1 < (int) sections.size() ? std::min (lengthBeats, sections[(size_t) index + 1].at) : lengthBeats;
+    }
+
+    void Phrase::setSection (double at, const std::string& name)
+    {
+        for (auto& s : sections)
+            if (std::abs (s.at - at) < 1.0e-6) { s.name = name; return; }
+        sections.push_back ({ std::max (0.0, at), name });
+        std::sort (sections.begin(), sections.end(), [] (const Section& a, const Section& b) { return a.at < b.at; });
+    }
+
     void Phrase::sort()
     {
         std::stable_sort (notes.begin(), notes.end(), [] (const NoteEvent& a, const NoteEvent& b) { return a.start < b.start; });
@@ -329,6 +350,21 @@ namespace gl
             out << "B " << t.bar << ' ' << t.bpm << '\n';   // a tempo from that bar on
         for (const auto& k : p.keys)
             out << "K " << k.bar << ' ' << k.fifths << ' ' << (int) k.minor << ' ' << (int) k.automatic << '\n';
+        if (p.rhythmBars.on())   // the bars are the rhythm's: the phrase's own, line by line
+        {
+            out << "R " << p.rhythmBars.source << ' ' << p.rhythmBars.start << ' ' << p.rhythmBars.length << '\n';
+            std::istringstream own (p.rhythmBars.own);
+            for (std::string line; std::getline (own, line);) out << "O " << line << '\n';
+        }
+        // Rhythms under the tab ("W place name", then its text line by line) and named sections.
+        if (! p.rhythms.empty()) out << "Y " << (int) p.rhythmOn << ' ' << p.openRhythm << '\n';
+        for (const auto& r : p.rhythms)
+        {
+            out << "W " << r.at << ' ' << r.name << '\n';
+            std::istringstream text (r.rhythm);
+            for (std::string line; std::getline (text, line);) out << "w " << line << '\n';
+        }
+        for (const auto& s : p.sections) out << "S " << s.at << ' ' << s.name << '\n';
         for (const auto& n : p.notes)
         {
             out << "N " << n.string << ' ' << n.fret << ' ' << n.start << ' ' << n.length << ' ' << n.velocity << ' '
@@ -349,7 +385,7 @@ namespace gl
             out << ' ' << n.vibratoWave << ' ' << n.vibratoCycles << ' ' << n.vibratoCurve.size();   // vibrato curve (added later)
             for (const auto& b : n.vibratoCurve)
                 out << ' ' << b.position << ' ' << b.semitones << ' ' << b.shape;
-            out << '\n';
+            out << ' ' << (int) n.accent << '\n';   // added later
         }
         return out.str();
     }
@@ -358,7 +394,7 @@ namespace gl
     {
         bool validMeter (int beats, int unit)
         {
-            return beats >= 1 && beats <= 16 && (unit == 2 || unit == 4 || unit == 8 || unit == 16);
+            return beats >= 1 && beats <= 32 && (unit == 2 || unit == 4 || unit == 8 || unit == 16);
         }
 
         // The groups at the end of an M / T line; kept only when they add up to the bar.
@@ -423,6 +459,34 @@ namespace gl
                     m.groups = readGroups (ls, m.beatsPerBar);
                     p.meters.push_back (m);
                 }
+            }
+            else if (tag == "R")
+            {
+                ls >> p.rhythmBars.source >> p.rhythmBars.start >> p.rhythmBars.length;
+            }
+            else if (tag == "O" && line.size() > 2)
+            {
+                p.rhythmBars.own += line.substr (2, line.find_last_not_of ('\r') - 1) + '\n';
+            }
+            else if (tag == "Y")
+            {
+                int on = 0;
+                ls >> on >> p.openRhythm;
+                p.rhythmOn = on != 0;
+            }
+            else if (tag == "W" || tag == "S")
+            {
+                double at = 0.0;
+                std::string name;
+                if (! (ls >> at) || at < 0.0) continue;
+                std::getline (ls >> std::ws, name);
+                while (! name.empty() && name.back() == '\r') name.pop_back();
+                if (tag == "W") p.rhythms.push_back ({ at, name, {} });
+                else            p.sections.push_back ({ at, name });
+            }
+            else if (tag == "w" && line.size() > 2 && ! p.rhythms.empty())
+            {
+                p.rhythms.back().rhythm += line.substr (2, line.find_last_not_of ('\r') - 1) + '\n';
             }
             else if (tag == "B")
             {
@@ -510,6 +574,7 @@ namespace gl
                                 n.vibratoCurve.push_back ({ std::clamp (b.position, 0.0, 1.0), std::clamp (b.semitones, 0.0, 12.0),
                                                             std::clamp (b.shape, 0, 3) });
                 }
+                if (int accent = 0; ls >> accent) n.accent = accent != 0;
                 p.notes.push_back (n);
             }
         }
@@ -651,6 +716,8 @@ namespace gl
                 x.start += shift;
                 shiftTuplets (x, shift);
             }
+        for (auto& r : rhythms)  if (r.at >= oldEnd - 1.0e-9) r.at += shift;
+        for (auto& s : sections) if (s.at >= oldEnd - 1.0e-9) s.at += shift;
         for (auto& c : meters) if (c.bar >= next) c.bar += moreBars;
         for (auto& k : keys)   if (k.bar >= next) k.bar += moreBars;
         for (auto& t : tempos) if (t.bar >= next) t.bar += moreBars;
@@ -718,6 +785,9 @@ namespace gl
             x.start += shift;
             shiftTuplets (x, shift);
         }
+        // Rhythms and sections go along (one at the very start stays there).
+        for (auto& r : rhythms)  if (r.at > 1.0e-9) r.at = std::max (0.0, r.at + shift);
+        for (auto& s : sections) if (s.at > 1.0e-9) s.at = std::max (0.0, s.at + shift);
         lengthBeats = std::max (beats > 0.0 ? beats : full, lengthBeats + shift);
         pickupBeats = beats;
         return true;

@@ -136,7 +136,7 @@ namespace gl
                               "TP --- = tremolo picking, x = dead note, "
                               "<12> = natural harmonic, PH = pinch harmonic, b2 = bend 2 half steps, pb = pre-bend, r = release, "
                               "/ \\ = slides, ~ = vibrato, |-3-| = tuplet (3 notes in the time of 2 ...), "
-                              "D / U = down / up pick stroke (a chord: strummed that way)";
+                              "D / U = down / up pick stroke (a chord: strummed that way), > = accent (louder)";
 
         // A bar's number, with its time signature where one starts ("5 (7/8)"; bar 1 only when it is not 4/4).
         std::string barLabel (const Phrase& p, int b)
@@ -213,6 +213,7 @@ namespace gl
             std::vector<std::vector<double>> times;   // [bar][column] beats from the bar start
             std::vector<std::vector<std::vector<std::string>>> cells;
             std::vector<std::vector<int>> picks;      // [bar][column] pick stroke there: 0 none, 1 down, 2 up
+            std::vector<std::vector<bool>> accents;   // [bar][column] an accented note there
             int columns (int bar) const { return (int) times[(size_t) bar].size(); }
         };
 
@@ -271,10 +272,12 @@ namespace gl
 
             g.cells.resize ((size_t) g.bars);
             g.picks.resize ((size_t) g.bars);
+            g.accents.resize ((size_t) g.bars);
             for (int b = 0; b < g.bars; ++b)
             {
                 g.cells[(size_t) b].assign ((size_t) g.columns (b), std::vector<std::string> ((size_t) g.strings));
                 g.picks[(size_t) b].assign ((size_t) g.columns (b), 0);
+                g.accents[(size_t) b].assign ((size_t) g.columns (b), false);
             }
             for (const auto& n : p.notes)
             {
@@ -287,6 +290,7 @@ namespace gl
                 auto& cell = g.cells[(size_t) bar][(size_t) (it - t.begin())][(size_t) n.string];
                 if (cell.empty()) cell = noteTabText (n, slideTargetFollows (p, n));
                 if (auto& pick = g.picks[(size_t) bar][(size_t) (it - t.begin())]; pick == 0) pick = n.pick;
+                if (n.accent) g.accents[(size_t) bar][(size_t) (it - t.begin())] = true;
             }
             return g;
         }
@@ -464,6 +468,24 @@ namespace gl
                 }
             }
 
+            // Accents: > over their notes.
+            {
+                std::string accentLine (lineEnd, ' ');
+                bool any = false;
+                for (int b = first; b < last; ++b)
+                    for (int k = 0; k < g.columns (b); ++k)
+                        if (g.accents[(size_t) b][(size_t) k])
+                        {
+                            accentLine[colPos[(size_t) (b - first)][(size_t) k]] = '>';
+                            any = true;
+                        }
+                if (any)
+                {
+                    accentLine.erase (accentLine.find_last_not_of (' ') + 1);
+                    out << accentLine << "\n";
+                }
+            }
+
             for (int s = 0; s < g.strings; ++s)
             {
                 std::string line = names[(size_t) s];
@@ -561,17 +583,20 @@ namespace gl
             const bool finalLine = last == g.bars;
             const double scale = std::max (finalLine ? std::min (1.6, avail / natural) : avail / natural, 0.2);
 
-            // The rows these bars need above the staff: pick strokes (nearest), tuplet levels (inner below outer), tremolo.
+            // The rows these bars need above the staff: accents (nearest), pick strokes, tuplet levels (inner below outer), tremolo.
             const double from = phrase.barStart (first), to = phrase.barStart (last);
             int levels = 0;
             for (const auto& t : tuplets)
                 if (t.from < to - 1e-6 && t.end > from + 1e-6) levels = std::max (levels, t.level + 1);
-            bool picks = false;
+            bool picks = false, accents = false;
             for (int b = first; b < last; ++b)
+            {
                 for (int pick : g.picks[(size_t) b]) picks = picks || pick != 0;
+                for (bool accent : g.accents[(size_t) b]) accents = accents || accent;
+            }
             const bool tremolo = std::any_of (tremoloSections.begin(), tremoloSections.end(),
                                               [&] (const MarkSection& m) { return m.start < to - 1e-6 && m.end > from + 1e-6; });
-            const int pickRows = picks ? 1 : 0, rows = pickRows + levels + (tremolo ? 1 : 0);
+            const int accentRows = accents ? 1 : 0, markRows = accentRows + (picks ? 1 : 0), rows = markRows + levels + (tremolo ? 1 : 0);
             const double extra = rows * rowGap;
             auto rowY = [&] (int r, double staffTop) { return staffTop + 13.0 + r * rowGap; };
 
@@ -637,13 +662,24 @@ namespace gl
                 bx += bw;
             }
 
+            // Accents over their notes: >
+            if (accents)
+                for (int b = first; b < last; ++b)
+                    for (int k = 0; k < g.columns (b); ++k)
+                        if (g.accents[(size_t) b][(size_t) k])
+                        {
+                            const double px = xs[(size_t) (b - first)][(size_t) k] + 0.5, py = rowY (0, top);
+                            pdf.line (px, py + 4.0, px + 5.0, py + 2.0, 0.8);
+                            pdf.line (px + 5.0, py + 2.0, px, py, 0.8);
+                        }
+
             // Pick strokes over their notes: an open box (down) or a V (up), as in the sheet music.
             if (picks)
                 for (int b = first; b < last; ++b)
                     for (int k = 0; k < g.columns (b); ++k)
                         if (const int pick = g.picks[(size_t) b][(size_t) k]; pick != 0)
                         {
-                            const double px = xs[(size_t) (b - first)][(size_t) k] + 0.5, py = rowY (0, top), s = 4.5;
+                            const double px = xs[(size_t) (b - first)][(size_t) k] + 0.5, py = rowY (accentRows, top), s = 4.5;
                             if (pick == 1)
                             {
                                 pdf.line (px, py, px, py + s, 0.7);
@@ -673,7 +709,7 @@ namespace gl
                 x0 -= 1.0;
                 x1 = (x1 >= 0.0 ? std::min (x1, lastRight) : lastRight) - 3.0;
                 x1 = std::max (x1, x0 + 8.0);
-                const double ry = rowY (pickRows + (levels - 1 - t.level), top) + 4.0;
+                const double ry = rowY (markRows + (levels - 1 - t.level), top) + 4.0;
                 pdf.line (x0, ry, x1, ry, 0.6);
                 pdf.line (x0, ry, x0, ry - 3.0, 0.6);
                 pdf.line (x1, ry, x1, ry - 3.0, 0.6);
@@ -686,7 +722,7 @@ namespace gl
             // "T.P. - - -" over tremolo picking.
             for (const auto& m : tremolos)
             {
-                const double ty = rowY (pickRows + levels, top);
+                const double ty = rowY (markRows + levels, top);
                 pdf.text (m.x0, ty, 6.5, true, "T.P.");
                 for (double dx = m.x0 + PdfWriter::textWidth ("T.P.", 6.5) + 3.0; dx + 2.0 <= m.x1; dx += 5.0)
                     pdf.line (dx, ty + 2.0, dx + 2.5, ty + 2.0, 0.6);
@@ -1167,6 +1203,8 @@ namespace gl
                                     if (staff == 2 && n->bend > 0.0)
                                         tech += "<bend><bend-alter>" + number (n->bend, 1) + "</bend-alter>" + (n->preBend ? "<pre-bend/>" : "")
                                               + (n->releaseLater || bendReleased ? "<release/>" : "") + "</bend>";
+                                    if (i == 0 && std::any_of (ev.notes.begin(), ev.notes.end(), [] (const auto& x) { return x.source != nullptr && x.source->accent; }))
+                                        art += "<accent/>";   // once for a chord
                                     if (n->slideIn < 0) art += "<scoop/>";
                                     if (n->slideIn > 0) art += "<plop/>";
                                     if (n->source != nullptr && n->source->vibrato) orn += "<other-ornament>vibrato</other-ornament>";

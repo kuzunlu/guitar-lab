@@ -27,6 +27,7 @@ namespace gl::theme
     inline const juce::Colour bad         { 0xffff4d5e };
     inline const juce::Colour accent      { 0xfff5b84b };
     inline const juce::Colour timeSig     { 0xff36e2c8 }; // teal: time signatures in the tab view's ruler
+    inline const juce::Colour rhythmMark  { 0xffff7eb6 }; // pink: where the rhythm starts under the tab (Rhythm switch)
     inline const juce::Colour noteBar     { 0xff8a6fd6 }; // violet: how long each note lasts in the tab view
     inline const juce::Colour onAccent    { 0xff1a1407 }; // text on an accent-coloured button
     inline const juce::Colour outline     { 0xff262a33 }; // thin edge of buttons, boxes and text fields

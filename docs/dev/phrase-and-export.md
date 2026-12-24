@@ -2,6 +2,9 @@
 
 The phrase model, playback, recording, time and the exports. Moved from CLAUDE.md.
 
+- **Accent** (`NoteEvent::accent`): `renderPhrase` multiplies the velocity by `accentVelocityScale` (1.5, 127 at most). A > in the tab
+  view (and a lighter bar), text tab, PDF tab, sheet music and MusicXML; not in GP3. `buildMidiFile (false)` = the Export menu's
+  "without accents": no accent in the phrase, nor in the rhythm track (`accentFirst` off).
 - **Palm mute is a switch, not a technique** (`NoteEvent::palmMute`, like `letRing`), so it goes with any technique (a
   palm-muted hammer-on). `Technique::PalmMute` stays only for old phrases (loads as Normal + palmMute) and as the palm
   mute keyswitch's index (it wins over the technique's keyswitch). Tab view, text tab and PDF tab show palm mute and let

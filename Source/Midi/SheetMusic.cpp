@@ -1120,6 +1120,21 @@ namespace gl
                     } });
                 }
 
+            // Accents: >
+            for (int b = sys.first; b < sys.last; ++b)
+                for (const auto& voice : score.bars[(size_t) b].voices)
+                    for (const auto& ev : voice.events)
+                    {
+                        if (std::none_of (ev.notes.begin(), ev.notes.end(), [] (const auto& n) { return n.firstPiece && n.source != nullptr && n.source->accent; })) continue;
+                        const double x = columnX (b, ev.start) + kHead / 2;
+                        marks.push_back ({ x - 0.7 * kSp, x + 0.7 * kSp, 0.9 * kSp + 2.5, [&c, x] (double y)
+                        {
+                            const double w = 0.65 * kSp, y0 = y + 1.2, y1 = y0 + 0.9 * kSp;
+                            c.line (x - w, y1, x + w, (y0 + y1) / 2, 0.7);
+                            c.line (x + w, (y0 + y1) / 2, x - w, y0, 0.7);
+                        } });
+                    }
+
             // Pick strokes: a down stroke is an open square (like a bracket), an up stroke a V.
             for (int b = sys.first; b < sys.last; ++b)
                 for (const auto& voice : score.bars[(size_t) b].voices)

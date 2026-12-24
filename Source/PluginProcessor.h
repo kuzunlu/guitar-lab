@@ -5,6 +5,7 @@
 #include "Midi/MidiRenderer.h"
 #include "Midi/Phrase.h"
 #include "Midi/Polyrhythm.h"
+#include "Midi/RhythmTrack.h"
 #include "Theory/Instrument.h"
 #include "Theory/Reharm.h"
 #include "Theory/Trainer.h"
@@ -267,6 +268,43 @@ public:
     // moving polyBeatsPerMs; polyBpmNow = the tempo now (Speed up changes it).
     std::atomic<double> polyPosition { -1.0 }, polyPositionMs { 0.0 }, polyBeatsPerMs { 0.0 }, polyBpmNow { 0.0 };
 
+    // The rhythms under the tab (Play & Write's Rhythm switch; the flags are in Phrase::rhythms): while Play or the DAW
+    // plays the phrase, each rhythm plays with it from its flag to the next one's, and Play uses its tempo (not with its
+    // Follow tempo). `polyrhythm` is the open flag's rhythm. Message thread.
+    void setRhythmLink (bool on, double at);    // with one flag (or none yet) it goes to `at`; more flags stay
+    bool isRhythmLinked() const { return phrase.rhythmOn && ! phrase.rhythms.empty(); }
+    double rhythmStart() const { return underParts.empty() ? rhythmLinkAt() : underParts.front().start; }   // the first flag, inside the phrase
+    double rhythmLinkAt() const { return phrase.rhythms.empty() ? 0.0 : phrase.rhythms.front().at; }
+    const std::vector<gl::RhythmPart>& rhythmParts() const { return underParts; }   // what plays now, part i = flag i
+    int  rhythmPartAt (double beat) const { return gl::rhythmPartAt (underParts.data(), (int) underParts.size(), beat); }
+    bool rhythmTempoAt (double beat) const;     // Play uses a rhythm's tempo at this beat of the phrase
+    juce::String rhythmFlagName (int flag) const;
+    void moveRhythm (int flag, double at);      // stays between its neighbours
+    int  addRhythm (double at, const std::string& name, const std::string& text);   // its number, -1 = no room or one is there
+    void removeRhythm (int flag);               // the last one: the switch goes off
+    void setRhythmOf (int flag, const std::string& name, const std::string& text);
+    void openRhythm (int flag);                 // into the Polyrhythm tab; the rhythm there goes back to its own flag
+    void setRhythmBpm (int flag, double bpm);
+    // The phrase with the tempos Play has (the rhythms' under the tab); firstBpm = bar 1's. For files (the DAW's tempo is not asked).
+    gl::Phrase heardPhrase (double& firstBpm) const;
+    std::atomic<float> rhythmLevel { 1.0f };    // Rhythm volume: only under the tab, on top of each rhythm's own; saved with the project
+
+    // --- Autosave: a copy of the work once a minute while it changes, deleted when Guitar Lab closes normally. What is
+    // left over is from a crash: the window offers it (message thread).
+    void autosave();
+    static juce::File& recoveryFolder();
+    static juce::File findCrashedCopy();        // the newest copy whose Guitar Lab is gone; none = File()
+    bool loadCrashedCopy (const juce::File& file);
+    std::atomic<bool> polyWithPlay { false };   // the rhythm is running with Play now (polyPosition -1: before its start)
+    double playBpmAt (double beat) const;       // the tempo Play has at a beat of the phrase (message thread)
+
+    // Bars from (Play & Write): while the rhythm plays under the tab, the phrase has its time signatures and groups
+    // (polyBarsUnderPhrase). -2 = its own bars, -1 = the rhythm's, 0.. = that layer's. phraseChanged() keeps them right.
+    int rhythmBarsFrom = -2;              // message thread, saved with the project
+    bool rhythmBarsPossible = true;       // false: the rhythm's bars are no time signatures, so the own ones are shown
+    int barsVersion = 0;                  // goes up when they change (Play & Write shows them again)
+    int rhythmVersion() const { return polyVersion.load(); }
+
     // --- Guitar-to-MIDI tracking ---
     gl::Calibration calibration;         // message thread; copied into the tracker by rebuildTracker()
     std::atomic<bool> calibrating { false }; // true while the wizard runs: tracker sends no MIDI
@@ -324,7 +362,7 @@ private:
     // The metronome clicks in [fromBeat, toBeat) (past the loop length the parts repeat, like the phrase's playback).
     static void addPartClicks (ClickPlan& plan, const MeterPart* parts, int numParts, double loop,
                                double fromBeat, double toBeat, double samplesPerBeat);
-    static constexpr int kMaxMeterParts = 64;
+    static constexpr int kMaxMeterParts = 513;   // a change in every bar (a rhythm's 7/8 9/8 ...)
     juce::SpinLock meterLock;
     std::array<MeterPart, kMaxMeterParts> meterParts {}, audioMeterParts {};
     int    numMeterParts = 1, audioNumMeterParts = 1;
@@ -353,9 +391,32 @@ private:
     // Polyrhythm (audio thread): polyChanged() writes polyShared under polyLock; the audio thread copies it with a
     // try-lock when polyVersion changed.
     // Hits in this block: MIDI notes into out (note-offs half a step later, polyOffs), the built-in hits when `sound`.
-    // transport / ppqStart / bpm = the DAW's or Guitar Lab's own Play (Follow tempo uses them).
+    // transport / ppqStart / bpm = the DAW's or Guitar Lab's own Play (Follow tempo and the Rhythm switch use them);
+    // playEnd = where Play stops or jumps back in this block (the Rhythm switch).
     void renderPolyrhythm (juce::AudioBuffer<float>& audio, juce::MidiBuffer& out, bool transport, double ppqStart,
-                           double bpm, bool sound);
+                           double playEnd, double bpm, bool sound);
+    std::vector<gl::RhythmPart> underParts;   // message thread: the rhythms under the tab
+    // The same for the audio thread (underShared under polyLock; copied with a try-lock when underVersion changed). All
+    // places exist from the start, so copying never allocates.
+    struct UnderTab { std::vector<gl::RhythmPart> parts { (size_t) gl::kMaxRhythmFlags }; int count = 0, open = 0; };
+    UnderTab underShared, audioUnder;
+    std::atomic<int> underVersion { 0 };
+    int audioUnderVersion = -1;
+    bool updateRhythmBars();              // makes the parts, and puts their bars on the phrase, or its own back; true = the bars changed
+    gl::Phrase playedPhrase (const gl::Phrase& from) const;   // with the tempos Play has now
+    std::vector<gl::Phrase::TempoChange> renderedTempos;      // the tempos the phrase was rendered at (and renderedBpm)
+
+    // Autosave: the file is named by a lock this Guitar Lab holds, so another one can see whether it still runs.
+    struct AutosaveTimer : juce::Timer
+    {
+        explicit AutosaveTimer (GuitarLabProcessor& p) : proc (p) { startTimer (60000); }
+        void timerCallback() override { proc.autosave(); }
+        GuitarLabProcessor& proc;
+    };
+    AutosaveTimer autosaveTimer { *this };
+    juce::String autosaveId, autosavedWork;
+    std::unique_ptr<juce::InterProcessLock> autosaveLock;
+    juce::String workSignature() const;   // the music, as text: a copy is only written when it changed
     struct PolyOff { int channel = 0, note = 0, due = 0; };
     std::array<PolyOff, 128> polyOffs {};
     int numPolyOffs = 0;
