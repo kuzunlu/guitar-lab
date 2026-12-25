@@ -39,6 +39,9 @@ namespace gl
         // split. -1 = none (the Polyrhythm tab). Not in the pattern text.
         int  tag = -1;
     };
+    // Beats as people write them: 3, 1/2, 14 1/2, -1/8 (a decimal only when no fraction is that number). And back; "0.5" too.
+    std::string polyBeatsText (double beats);
+    double polyBeatsFromText (const std::string& text);
     // Reads a pattern: numbers or x = hits, - . _ r = rests, ( ) or [ ] = a group sharing one step's time; spaces or
     // commas between. "1 (2,3) 4 (5,6,7,8)". A hit with ?NN plays only NN % of the time: "3?50". false (and why, in plain words) when it cannot.
     bool parsePolyPattern (const std::string& text, std::vector<PolyNode>& steps, std::string* error = nullptr);
@@ -162,6 +165,13 @@ namespace gl
     constexpr double kMinPolyBar = 0.25, kMaxPolyBar = kMaxPolyBeats;   // beats
     bool polyAddBar (Polyrhythm& p, int layer, int after);         // a copy of bar `after`, right after it; false = no room
     bool polyRemoveBar (Polyrhythm& p, int layer, int bar);        // false = it is the only one
+    // Time at the end: a silent piece (one rest, `beats` long) right after bar `after`. Every hit of the layer keeps its time.
+    bool polyAddRest (Polyrhythm& p, int layer, int after, double beats);
+    // An accent on a step (not the first of its bar) = a new bar starts there; an accent taken away = that bar joins the one
+    // before it. No hit moves. False, nothing changes: a bar would be too short, have over kMaxPolyGroup steps, be one too
+    // many, or (joining) the two have steps of different sizes.
+    bool polySplitBar (Polyrhythm& p, int layer, int bar, int step);
+    bool polyJoinBar (Polyrhythm& p, int layer, int bar);
     // Another length for one bar. Its steps keep their size: a longer bar gets more steps (rests when it has rests, else
     // hits), a shorter one loses its last ones. When that is no whole number of steps, the same steps share the new length.
     bool polySetBarBeats (Polyrhythm& p, int layer, int bar, double beats);

@@ -357,6 +357,7 @@ void GuitarLabProcessor::openRhythm (int flag)
     if (phrase.openRhythm >= 0 && phrase.openRhythm < (int) flags.size())
         flags[(size_t) phrase.openRhythm].rhythm = gl::polyToText (polyrhythm);
     polyrhythm = gl::polyFromText (flags[(size_t) flag].rhythm);
+    setPolyLoop (0.0, 0.0);   // it was a part of the other rhythm
     flags[(size_t) flag].rhythm.clear();
     phrase.openRhythm = flag;
     phraseChanged();
@@ -786,7 +787,7 @@ void GuitarLabProcessor::renderPolyrhythm (juce::AudioBuffer<float>& audio, juce
 {
     // The Polyrhythm tab's clock (in cycles): every hit lands on its exact sample, as a MIDI note and (with the
     // built-in sound on) as a hit in the audio.
-    if (polyRestart.exchange (false)) polyClock = 0.0;
+    if (polyRestart.exchange (false)) { polyClock = 0.0; polyRound = 0; }
 
     const int numSamples = std::min (audio.getNumSamples(), (int) polyMix.size());
     if (numSamples <= 0) return;
@@ -817,7 +818,18 @@ void GuitarLabProcessor::renderPolyrhythm (juce::AudioBuffer<float>& audio, juce
         // The clock counts beats: each layer loops at its own length (the cycle, or its own), the cycle number is for
         // Speed up and Gaps.
         // Cycles are bars: when a layer plays 7/8 then 9/8 they have different lengths.
-        const double tempo = p.followTempo || linked ? bpm : gl::polyBpmAt (p, gl::polyBarAt (p, polyClock));
+        // Loop part: outside it, or another part than before = its start. Each time round counts as a cycle.
+        const double loopFrom = polyLoopStart.load(), loopTo = polyLoopEnd.load();
+        const bool looping = ! linked && ! (p.followTempo && transport) && loopTo >= loopFrom + kMinPolyLoop;
+        if (looping)
+        {
+            if (loopFrom != polyLoopFrom || loopTo != polyLoopTo) polyRound = 0;
+            if (polyClock < loopFrom - 1.0e-9 || polyClock >= loopTo - 1.0e-9) polyClock = loopFrom;
+        }
+        polyLoopFrom = looping ? loopFrom : 0.0;
+        polyLoopTo   = looping ? loopTo : 0.0;
+        polyLooping  = looping;
+        const double tempo = p.followTempo || linked ? bpm : gl::polyBpmAt (p, looping ? polyRound.load() : gl::polyBarAt (p, polyClock));
         const double beatsPerSample = tempo / 60.0 / currentSampleRate;
         const double c0 = (p.followTempo && transport) || linked ? ppqStart : polyClock;
         const double c1 = c0 + numSamples * beatsPerSample;
@@ -834,7 +846,7 @@ void GuitarLabProcessor::renderPolyrhythm (juce::AudioBuffer<float>& audio, juce
                 const auto& l = p.layers[(size_t) i];
                 gl::polyForEachHit (p, i, from, to, [&] (double t, int k, long long loop, double)
                 {
-                    if (l.hitRest[(size_t) k] || ! gl::polyCycleSounds (p, i, gl::polyBarAt (p, t)) || count >= (int) hits.size()) return;
+                    if (l.hitRest[(size_t) k] || ! gl::polyCycleSounds (p, i, looping ? polyRound.load() : gl::polyBarAt (p, t)) || count >= (int) hits.size()) return;
                     if (l.hitChance[(size_t) k] < 100)
                     {
                         if (p.rollOnce)   // rolled once: the same variation every time round
@@ -861,6 +873,20 @@ void GuitarLabProcessor::renderPolyrhythm (juce::AudioBuffer<float>& audio, juce
                 gl::polyUnderPhrase (c0, std::min (c1, playEnd), part.start, part.end, loopLength,
                                      [&] (double from, double to, double offset) { collect (part.rhythm, from, to, offset); });
             }
+        else if (looping)
+        {
+            // To the end of the part, then again from its start, on the exact sample.
+            double at = c0;
+            for (double done = 0.0; done < c1 - c0 - 1.0e-12;)
+            {
+                const double to = std::min (loopTo, at + (c1 - c0 - done));
+                collect (p, at, to, done);
+                done += to - at;
+                at = to;
+                if (at >= loopTo - 1.0e-9) { at = loopFrom; ++polyRound; }
+            }
+            polyClock = at;
+        }
         else collect (p, c0, c1, 0.0);
         const float level = linked ? rhythmLevel.load() : 1.0f;
 
@@ -899,7 +925,7 @@ void GuitarLabProcessor::renderPolyrhythm (juce::AudioBuffer<float>& audio, juce
         }
         else
         {
-            polyClock = c1;
+            if (! looping) polyClock = c1;
             polyPosition = c0;
         }
         polyPositionMs = juce::Time::getMillisecondCounterHiRes();
@@ -1460,6 +1486,7 @@ void GuitarLabProcessor::setStateInformation (const void* data, int sizeInBytes)
         reharmInput    = extra.getProperty ("reharmInput", reharmInput).toString();
         reharmKeyTonic = extra.getProperty ("reharmTonic", 0);
         reharmKeyMinor = extra.getProperty ("reharmMinor", false);
+        setPolyLoop (0.0, 0.0);
         polyrhythm     = extra.hasProperty ("polyrhythm") ? gl::polyFromText (extra.getProperty ("polyrhythm").toString().toStdString())
                                                           : gl::Polyrhythm();
         if (phrase.rhythms.empty() && (bool) extra.getProperty ("rhythmLinked", false))   // saved by a test build with one flag

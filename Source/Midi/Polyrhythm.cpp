@@ -308,12 +308,51 @@ namespace gl
         return rounds * l.loops + bar;
     }
 
+    std::string polyBeatsText (double beats)
+    {
+        const double size = std::abs (beats);
+        const std::string sign = beats < 0.0 ? "-" : "";
+        for (int d = 1; d <= 2000; ++d)
+        {
+            const double n = std::round (size * d);
+            if (std::abs (size - n / d) > 1.0e-9 * std::max (1.0, size)) continue;
+            const long long all = (long long) n, whole = all / d, rest = all % d;
+            if (rest == 0) return (whole == 0 ? "" : sign) + std::to_string (whole);
+            return sign + (whole > 0 ? std::to_string (whole) + " " : std::string()) + std::to_string (rest) + "/" + std::to_string (d);
+        }
+        return num (beats);
+    }
+
+    double polyBeatsFromText (const std::string& text)
+    {
+        // "14 1/2", "-1/8", "29/2", "0.25": the numbers add up; the sign in front is for all of it.
+        std::istringstream in (text);
+        std::string word;
+        double all = 0.0;
+        bool minus = false, first = true;
+        while (in >> word)
+        {
+            if (first && word[0] == '-') { minus = true; word.erase (0, 1); }
+            char* end = nullptr;
+            double v = std::strtod (word.c_str(), &end);
+            if (end == word.c_str()) { if (first && word.empty()) continue; break; }   // "beats"
+            if (*end == '/')
+            {
+                const double d = std::strtod (end + 1, nullptr);
+                v = d != 0.0 ? v / d : 0.0;
+            }
+            all += v;
+            first = false;
+        }
+        return std::isfinite (all) ? (minus ? -all : all) : 0.0;
+    }
+
     std::string polyBeatsAsMeter (double beats)
     {
         for (int unit : { 4, 8, 16 })
             if (const double n = beats * unit / 4.0; std::abs (n - std::round (n)) < 1.0e-9 && n >= 1.0 - 1.0e-9)
                 return std::to_string ((int) std::lround (n)) + "/" + std::to_string (unit);
-        return num (beats) + " beats";
+        return polyBeatsText (beats) + " beats";
     }
 
     std::string polyBarsText (const PolyLayer& l)
@@ -534,6 +573,7 @@ namespace gl
             }
             else if (std::all_of (l.barBeats.begin(), l.barBeats.begin() + l.loops, [base] (double b) { return std::abs (b - base) < 1.0e-9; }))
                 l.ownBars = false;
+            if (! l.ownBars) l.barBeats.fill (0.0);   // nothing left over: two equal layers compare as equal
             store (l, stepsOf (l));
         }
 
@@ -544,6 +584,7 @@ namespace gl
             auto next = p.layers[(size_t) layer];
             next.loops = (int) bars.size();
             next.ownBars = true;
+            next.barBeats.fill (0.0);
             for (size_t b = 0; b < bars.size(); ++b) next.barBeats[b] = beats[b];
             if (! polyStoreSteps (next, wrapLoops (bars))) return false;
             p.layers[(size_t) layer] = next;
@@ -605,6 +646,67 @@ namespace gl
         const double length = beats[(size_t) after];
         bars.insert (bars.begin() + after + 1, copy);
         beats.insert (beats.begin() + after + 1, length);
+        return setBars (p, layer, bars, beats);
+    }
+
+    bool polyAddRest (Polyrhythm& p, int layer, int after, double beats)
+    {
+        if (layer < 0 || layer >= p.numLayers || beats < kMinPolyBar - 1.0e-9 || beats > kMaxPolyBar + 1.0e-9) return false;
+        auto bars = loopsOf (p.layers[(size_t) layer]);
+        auto lengths = barLengths (p, layer);
+        if ((int) bars[0].size() > kMaxPolyGroup) return false;   // more steps than one bar of several can hold
+        after = std::clamp (after, 0, (int) bars.size() - 1);
+        PolyNode silent;
+        silent.rest = true;
+        bars.insert (bars.begin() + after + 1, { silent });
+        lengths.insert (lengths.begin() + after + 1, beats);
+        return setBars (p, layer, bars, lengths);
+    }
+
+    bool polySplitBar (Polyrhythm& p, int layer, int bar, int step)
+    {
+        if (layer < 0 || layer >= p.numLayers) return false;
+        auto bars = loopsOf (p.layers[(size_t) layer]);
+        auto beats = barLengths (p, layer);
+        if (bar < 0 || bar >= (int) bars.size() || step < 1 || step >= (int) bars[(size_t) bar].size()) return false;
+        const auto all = bars[(size_t) bar];
+        const double size = beats[(size_t) bar] / (double) all.size();
+        const std::vector<PolyNode> head (all.begin(), all.begin() + step), tail (all.begin() + step, all.end());
+        if ((int) std::max (head.size(), tail.size()) > kMaxPolyGroup) return false;
+        for (const auto* part : { &head, &tail })
+            if (size * (double) part->size() < kMinPolyBar - 1.0e-9) return false;
+        bars[(size_t) bar] = head;
+        beats[(size_t) bar] = size * (double) head.size();
+        bars.insert (bars.begin() + bar + 1, tail);
+        beats.insert (beats.begin() + bar + 1, size * (double) tail.size());
+        return setBars (p, layer, bars, beats);
+    }
+
+    bool polyJoinBar (Polyrhythm& p, int layer, int bar)
+    {
+        if (layer < 0 || layer >= p.numLayers) return false;
+        auto bars = loopsOf (p.layers[(size_t) layer]);
+        auto beats = barLengths (p, layer);
+        if (bar < 1 || bar >= (int) bars.size()) return false;
+        auto a = bars[(size_t) bar - 1], b = bars[(size_t) bar];
+        const double la = beats[(size_t) bar - 1], lb = beats[(size_t) bar];
+        auto same = [] (double x, double y) { return std::abs (x - y) < 1.0e-7; };
+        auto asStep = [] (std::vector<PolyNode>& steps) { PolyNode n; if (steps.size() == 1) n = steps[0]; else n.parts = steps; steps = { n }; };
+        const double sa = la / (double) a.size(), sb = lb / (double) b.size();
+        if (! same (sa, sb))
+        {
+            // A bar of one step that is a group reads as its parts: as long as a step of the other bar = one step again.
+            if (same (lb, sa)) asStep (b);
+            else if (same (la, sb)) asStep (a);
+            else if (same (la, lb)) { asStep (a); asStep (b); }
+            else return false;
+        }
+        a.insert (a.end(), b.begin(), b.end());
+        if ((int) a.size() > (bars.size() == 2 ? kMaxPolyPulses : kMaxPolyGroup)) return false;
+        bars[(size_t) bar - 1] = a;
+        beats[(size_t) bar - 1] = la + lb;
+        bars.erase (bars.begin() + bar);
+        beats.erase (beats.begin() + bar);
         return setBars (p, layer, bars, beats);
     }
 
@@ -852,7 +954,7 @@ namespace gl
         bool anyOwn = false;
         for (int i : layers) anyOwn = anyOwn || p.layers[(size_t) i].length > 0.0 || p.layers[(size_t) i].ownBars;
         const double period = polyPeriod (p);
-        const std::string cycle = "One cycle = " + num (p.cycleBeats) + (p.cycleBeats == 1.0 ? " beat" : " beats")
+        const std::string cycle = "One cycle = " + polyBeatsText (p.cycleBeats) + (p.cycleBeats == 1.0 ? " beat" : " beats")
                                 + " (" + num (seconds) + " s at " + num (p.bpm) + " BPM).";
         if (p.numLayers <= 0)
         {
@@ -914,13 +1016,13 @@ namespace gl
                 {
                     const double back = onUnits (loop) && onUnits (p.cycleBeats)
                                       ? (double) std::lcm (units (loop), units (p.cycleBeats)) / kPolyGrid : 0.0;
-                    lesson.what += " " + capital (layerName (p, i)) + " has its own length: " + num (loop) + " beats ("
-                                 + num (loop * 4.0) + " sixteenths). It loops on its own, so it lands somewhere else in every "
+                    lesson.what += " " + capital (layerName (p, i)) + " has its own length: " + polyBeatsText (loop) + " beats ("
+                                 + polyBeatsText (loop * 4.0) + " sixteenths). It loops on its own, so it lands somewhere else in every "
                                    "cycle (watch it move in the lanes)"
-                                 + (back > 0.0 ? " and starts with the cycle again every " + num (back) + " beats." : ".");
+                                 + (back > 0.0 ? " and starts with the cycle again every " + polyBeatsText (back) + " beats." : ".");
                 }
-            lesson.what += period > 0.0 ? " Everything starts together again every " + num (period) + " beats ("
-                                           + num (polyHasBars (p) ? period / polySequenceBeats (p) * p.layers[(size_t) polyBarLayer (p)].loops : period / p.cycleBeats)
+            lesson.what += period > 0.0 ? " Everything starts together again every " + polyBeatsText (period) + " beats ("
+                                           + polyBeatsText (polyHasBars (p) ? period / polySequenceBeats (p) * p.layers[(size_t) polyBarLayer (p)].loops : period / p.cycleBeats)
                                            + (polyHasBars (p) ? " bars)." : " cycles).")
                                          : " The layers take very long to start together again.";
         }
@@ -933,7 +1035,7 @@ namespace gl
             if (std::abs (polyLoopSteps (l) - p.cycleBeats) < 1.0e-9 && ! l.hasSplits())
                 lesson.what += " " + capital (layerName (p, i)) + " is the beat: one hit every beat.";
             if (std::abs (l.offset) > 1.0e-9)
-                lesson.what += " " + capital (layerName (p, i)) + " comes " + num (std::abs (l.offset)) + " beats "
+                lesson.what += " " + capital (layerName (p, i)) + " comes " + polyBeatsText (std::abs (l.offset)) + " beats "
                              + (l.offset > 0.0 ? "late." : "early.");
         }
 
@@ -942,7 +1044,7 @@ namespace gl
         std::vector<PolyLineUp> ups;
         for (long long bar = 0; polyBarStart (p, bar) < (overPeriod ? period : polyBarLength (p, 0)) - 1.0e-9; ++bar)
             for (auto& u : polyLineUps (p, polyBarStart (p, bar))) ups.push_back (u);
-        const std::string per = overPeriod ? " in " + num (period) + " beats" : anyOwn ? " in the first cycle" : " a cycle";
+        const std::string per = overPeriod ? " in " + polyBeatsText (period) + " beats" : anyOwn ? " in the first cycle" : " a cycle";
         int allTogether = 0;
         for (const auto& u : ups) if (u.layers.size() == layers.size()) ++allTogether;
         const std::string all = layers.size() == 2 ? "The two layers" : "All " + std::to_string (layers.size()) + " layers";
@@ -973,7 +1075,7 @@ namespace gl
         {
             const double span = period > 0.0 ? period : p.cycleBeats;
             lesson.count = "Count 1 to " + std::to_string (grid) + " evenly over "
-                         + (anyOwn ? num (span) + " beats (until everything starts together again)" : std::string ("the cycle"));
+                         + (anyOwn ? polyBeatsText (span) + " beats (until everything starts together again)" : std::string ("the cycle"));
             const double perBeat = grid / span;
             if (std::abs (perBeat - std::round (perBeat)) < 1.0e-9)
                 lesson.count += " (" + std::to_string ((int) std::round (perBeat)) + (perBeat == 1.0 ? " count" : " counts") + " per beat)";

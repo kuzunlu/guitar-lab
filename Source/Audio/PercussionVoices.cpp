@@ -7,6 +7,7 @@ namespace gl
     namespace
     {
         constexpr double twoPi = 6.283185307179586;
+        constexpr double fadeSeconds = 0.006;   // the end of every hit
 
         double lengthOf (PolySound s)
         {
@@ -23,6 +24,13 @@ namespace gl
 
     void PercussionVoices::trigger (PolySound sound, int note, float gain)
     {
+        // One drum has one skin: a new hit ends the hits before it on the same drum (the same sound and pitch). Else fast
+        // hits ring on top of each other, and every one comes out different. Hits at the same moment stay together.
+        const double freq = 440.0 * std::pow (2.0, (note - 69) / 12.0);
+        for (auto& old : voices)
+            if (old.length > 0 && old.pos > 0 && old.sound == sound && (old.freq == freq || ! polySoundHasPitch (sound)))
+                old.length = std::min (old.length, old.pos + (int) (fadeSeconds * sr));
+
         // A free voice, else the oldest one (round robin).
         int chosen = -1;
         for (int i = 0; i < (int) voices.size() && chosen < 0; ++i)
@@ -33,7 +41,7 @@ namespace gl
 
         auto& v = voices[(size_t) chosen];
         v.sound = sound;
-        v.freq = 440.0 * std::pow (2.0, (note - 69) / 12.0);
+        v.freq = freq;
         v.phase = 0.0;
         v.pos = 0;
         v.length = (int) (lengthOf (sound) * sr);
@@ -53,7 +61,7 @@ namespace gl
         const double attack = std::min (1.0, t / 0.001);   // 1 ms: no click from a hard start
         // The last 6 ms fade to silence: a sound cut off while still ringing (a kick at ~4%, a bell at ~17%) clicks,
         // and many hits close together then crackle.
-        const double release = std::min (1.0, (v.length - v.pos) / (0.006 * sr));
+        const double release = std::min (1.0, (v.length - v.pos) / (fadeSeconds * sr));
         double s = 0.0;
         switch (v.sound)
         {

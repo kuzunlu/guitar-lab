@@ -63,6 +63,7 @@ add_library(GuitarLabCore STATIC
     Source/Midi/MusicGlyphs.cpp
     Source/Midi/SheetMusic.cpp
     Source/Midi/Polyrhythm.cpp
+    Source/Midi/PolyPart.cpp
     Source/Midi/RhythmTree.cpp
     Source/Midi/RhythmTrack.cpp
     Source/Midi/SongTab.cpp

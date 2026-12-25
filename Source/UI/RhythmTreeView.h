@@ -43,6 +43,11 @@ namespace gl
         virtual juce::String hitTooltip (int hit, bool rest, double beats, int chance) const = 0;
         virtual juce::String tooltipText() const = 0;                   // over no block
         virtual void treeClicked() {}                                   // a click in it (keyboard focus for Undo)
+        // A drag over the blocks selects a stretch of them (then a plain click acts when the button goes up).
+        virtual bool canSelect() const { return false; }
+        virtual void selectionMade() {}
+        virtual void accentClicked (const std::vector<int>& path) { juce::ignoreUnused (path); }   // Ctrl + right click on a block
+        virtual double copiedShare() const { return 0.0; }              // how long the last copied part is (share of the whole): a frame shows where it would go
         virtual void treeResized() {}                                   // zoomed: its height may change
     };
 
@@ -55,11 +60,13 @@ namespace gl
     public:
         explicit RhythmTreeView (RhythmTreeSource& s) : source (s) {}
         int  heightFor() const;
-        void layerChanged() { zoom.clear(); repaint(); }   // another tree: back to its whole length
+        void layerChanged() { zoom.clear(); clearSelection(); repaint(); }   // another tree: back to its whole length
         void paint (juce::Graphics&) override;
         void mouseDown (const juce::MouseEvent&) override;
+        void mouseDrag (const juce::MouseEvent&) override;
+        void mouseUp (const juce::MouseEvent&) override;
         void mouseMove (const juce::MouseEvent&) override;
-        void mouseExit (const juce::MouseEvent&) override { hoverBlock = -1; repaint(); }
+        void mouseExit (const juce::MouseEvent&) override { hoverBlock = -1; mouseAt = { -1.0f, -1.0f }; repaint(); }
         juce::String getTooltip() override;
 
         // A block is found by its path: the step, then the part in each group below it.
@@ -70,6 +77,19 @@ namespace gl
         void fewerParts (const Path& path); // a group loses its last part
         void zoomTo (const Path& path);    // a group fills the width (empty = the whole)
         const Path& zoomed() const { return zoom; }
+        // Copy and paste (Ctrl + C / Ctrl + V in the Polyrhythm tab): the block under the mouse, as pattern text ("" = the
+        // mouse is on no block), and another one in its place (it lasts as long as the block it replaces).
+        juce::String copyBlock() const;
+        bool overBlock() const { return blockAt (mouseAt) >= 0; }
+        bool pasteBlock (const PolyNode& node);
+        // The selection (shares of the whole): from the start of one hit or rest to the end of another.
+        bool   hasSelection() const { return selTo > selFrom; }
+        double selectionFrom() const { return selFrom; }
+        double selectionTo() const { return selTo; }
+        void   select (double from, double to) { selFrom = from; selTo = to; repaint(); }
+        void   clearSelection() { if (hasSelection()) select (0.0, 0.0); }
+        // Where a paste goes: the start of the hit or rest under the mouse (inside the selection: its start). False = not here.
+        bool   pasteSpot (double& share) const;
 
     private:
         struct Block
@@ -89,12 +109,21 @@ namespace gl
         juce::String crumbName (const Path& path) const;
         int  blockAt (juce::Point<float> p) const;
         bool validZoom();                                     // the zoomed group still there? (else back out)
-        void edit (const std::function<bool (std::vector<PolyNode>&)>& change);
+        bool edit (const std::function<bool (std::vector<PolyNode>&)>& change);   // false = nothing changed
         void toggleGroupRests (const Path& path);   // all its hits silent, or (all silent already) all sound again
         static constexpr float kTop = 30.0f, kLevel = 38.0f, kBlock = 32.0f;
         RhythmTreeSource& source;
         Path zoom;
         int hoverBlock = -1;
+        juce::Point<float> mouseAt { -1.0f, -1.0f };   // outside = on no block
+        double selFrom = 0.0, selTo = 0.0;
+        bool pressed = false, selecting = false;       // a plain press on the blocks; it became a drag
+        float pressX = 0.0f;
+        Path pressedPath;                              // the block pressed on (empty = none)
+        void plainClick (const Path& path);            // silent / sound
+        std::pair<double, double> zoomSpan() const;    // where the zoomed part starts and how long it is (shares)
+        double shareAt (float x) const;
+        std::pair<double, double> cellAt (double share) const;   // the hit or rest there: its start and end
         // The blocks and the picture of them, kept while shownKey stays the same.
         void paintStill (juce::Graphics&, int hovered);
         void paintBlock (juce::Graphics&, int index, bool hovered, float flash);

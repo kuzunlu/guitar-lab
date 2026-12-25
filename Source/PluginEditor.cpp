@@ -450,6 +450,7 @@ bool GuitarLabEditor::keyPressed (const juce::KeyPress& k)
     }
     if (! mods.isCommandDown()) return false;
     const int key = juce::CharacterFunctions::toLowerCase ((juce::juce_wchar) k.getKeyCode());
+    if ((key == 'c' || key == 'v') && currentTab() == PolyTab) return polyPanel.keyPressed (k);   // what the mouse points at: no click needed before
     if (key == 'z' && ! mods.isShiftDown()) { undoStep(); return true; }
     if (key == 'y' || (key == 'z' && mods.isShiftDown())) { redoStep(); return true; }
     return false;

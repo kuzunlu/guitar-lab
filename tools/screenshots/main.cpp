@@ -59,6 +59,8 @@ namespace
                 box->setSelectedId (box->getItemId (i), juce::sendNotificationSync);
     }
 
+    float RhythmTreeViewRow (int level) { return 46.0f + 38.0f * (float) level; }   // the middle of a row of blocks in the step editor
+
     void click (juce::Button* b, const char* what)
     {
         if (b == nullptr) { std::printf ("  (button '%s' not found)\n", what); return; }
@@ -1001,6 +1003,331 @@ namespace
                     proc.polyrhythm.layers[2].muted = false;
                     dynamic_cast<PolyrhythmPanel*> (polyPanel)->refresh();
                     pump (20);
+                    // A muted layer with its own length stands still while the others play; heard, its row shows a new part each cycle.
+                    {
+                        const auto kept = proc.polyrhythm;
+                        proc.polyrhythm = gl::polyFromText ("POLY 1\nC 4 120 0 0.8 0 0 160 5 4\nM 0 0 0 1\nL 4 0 0 76 0.8 0 0 0 0 0 0 1 0\nP 1 2 3 4\n"
+                                                            "L 3 0 5 60 0.8 0 0 0 2.75 1 0 1 0\nP 1 2 3\n");
+                        proc.polyChanged();
+                        full->setToggleState (false, juce::sendNotificationSync);
+                        auto* lanes = findComp<LanesView> (polyPanel, [] (auto&) { return true; });
+                        auto moved = [&] (bool muted)
+                        {
+                            proc.polyrhythm.layers[1].muted = muted;
+                            proc.polyChanged();
+                            dynamic_cast<PolyrhythmPanel*> (polyPanel)->refresh();
+                            proc.setPolyPlaying (true);
+                            auto play = [&] (int blocks)
+                            {
+                                for (int i = 0; i < blocks; ++i) { meterAudio.clear(); meterMidi.clear(); proc.processBlock (meterAudio, meterMidi); }
+                                return lanes->createComponentSnapshot (lanes->getLocalBounds());
+                            };
+                            const auto a = play (60), b = play (188);   // one cycle (2 s) later
+                            int columns = 0;   // the second row: where it differs, the playhead with its glow left out
+                            for (int x = 0; x < a.getWidth(); ++x)
+                                for (int y = a.getHeight() / 2 + 10; y < a.getHeight(); ++y)
+                                    if (a.getPixelAt (x, y) != b.getPixelAt (x, y)) { ++columns; break; }
+                            return columns;
+                        };
+                        const int heard = moved (false), muted = moved (true);
+                        check (lanes != nullptr && muted < 60 && heard > 120,
+                               ("a muted layer stands still in the lanes (columns changed: heard " + juce::String (heard) + ", muted " + juce::String (muted) + ")").toRawUTF8());
+                        writePng (polyPanel->createComponentSnapshot (polyPanel->getLocalBounds()), "muted-stands-still.jpg");
+                        full->setToggleState (true, juce::sendNotificationSync);
+                        // Loop part: a drag in the ruler marks it (it snaps to the beats), a click ends it.
+                        proc.polyrhythm.layers[1].length = 0.0;
+                        dynamic_cast<PolyrhythmPanel*> (polyPanel)->changed (true);
+                        pump (30);
+                        auto at = [&] (double beat, double down)
+                        {
+                            const auto now = juce::Time::getCurrentTime();
+                            const juce::Point<float> pos (LanesView::xAt (beat / 4.0, lanes->getWidth()), 8.0f), start (LanesView::xAt (down / 4.0, lanes->getWidth()), 8.0f);
+                            return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), pos, juce::ModifierKeys::leftButtonModifier, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                                     lanes, lanes, now, start, now, 1, beat != down);
+                        };
+                        proc.setPolyPlaying (false);   // stopped: the lanes show the first cycle
+                        lanes->mouseDown (at (2.95, 2.95)); lanes->mouseDrag (at (1.04, 2.95)); lanes->mouseUp (at (1.04, 2.95));
+                        check (std::abs (proc.polyLoopStart.load() - 1.0) < 1.0e-9 && std::abs (proc.polyLoopEnd.load() - 3.0) < 1.0e-9,
+                               ("Loop part: marked " + juce::String (proc.polyLoopStart.load()) + " to " + juce::String (proc.polyLoopEnd.load())).toRawUTF8());
+                        proc.setPolyPlaying (true);
+                        for (int i = 0; i < 300; ++i) { meterAudio.clear(); meterMidi.clear(); proc.processBlock (meterAudio, meterMidi); }
+                        const double inside = dynamic_cast<PolyrhythmPanel*> (polyPanel)->position();
+                        check (inside >= 1.0 && inside < 3.0, "Loop part: the picture stays inside the part");
+                        writePng (polyPanel->createComponentSnapshot (polyPanel->getLocalBounds()), "loop-part.jpg");
+                        proc.setPolyPlaying (false);
+                        lanes->mouseDown (at (2.0, 2.0)); lanes->mouseUp (at (2.0, 2.0));
+                        check (proc.polyLoopEnd.load() <= proc.polyLoopStart.load(), "Loop part: a click on the ruler ends it");
+                        // The loop stops at the hits of every layer you hear, not only of the selected one.
+                        {
+                            auto* panel = dynamic_cast<PolyrhythmPanel*> (polyPanel);
+                            const auto saved = proc.polyrhythm;
+                            proc.polyrhythm = gl::polyFromText ("POLY 1\nC 4 120 0 0.8 0 0 160 5 1\nM 0 10 0 1\nL 4 0 5 36 0.8 0 0 0 0 0 0 1 0\nP 1 2 3 4\n"
+                                                                "L 5 0 0 76 0.8 0 0 0 0 1 0 1 0\nP 1 2 3 4 5\nL 7 0 0 76 0.8 1 0 0 0 2 0 1 0\nP 1 2 3 4 5 6 7\n");
+                            proc.polyChanged();
+                            panel->refresh();
+                            panel->selectLayer (0);
+                            lanes->mouseDown (at (0.78, 0.78)); lanes->mouseDrag (at (2.42, 0.78)); lanes->mouseUp (at (2.42, 0.78));
+                            check (std::abs (proc.polyLoopStart.load() - 0.8) < 1.0e-9 && std::abs (proc.polyLoopEnd.load() - 2.4) < 1.0e-9,
+                                   ("Loop part: stops at the other layer's hits: " + juce::String (proc.polyLoopStart.load()) + " to " + juce::String (proc.polyLoopEnd.load())).toRawUTF8());
+                            lanes->mouseDown (at (0.57, 0.57)); lanes->mouseDrag (at (2.0, 0.57)); lanes->mouseUp (at (2.0, 0.57));
+                            check (std::abs (proc.polyLoopStart.load() - 0.8) < 1.0e-9, "Loop part: a muted layer has no stops");
+                            proc.setPolyLoop (0.0, 0.0);
+
+                            // Copy and paste: a block onto another one, a layer as a new one, a pattern as a new layer; the rest stays as it was.
+                            auto* editor = findComp<RhythmTreeView> (polyPanel, [] (RhythmTreeView&) { return true; });
+                            auto point = [&] (float share)
+                            {
+                                const auto now = juce::Time::getCurrentTime();
+                                const juce::Point<float> pos (share * (float) editor->getWidth(), 40.0f);
+                                editor->mouseMove (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), pos, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, editor, editor, now, pos, now, 1, false));
+                            };
+                            check (editor != nullptr, "copy and paste: the step editor is there");
+                            gl::polySetPattern (proc.polyrhythm.layers[0], "(1 - 3 (4 5)) 2 3 4");
+                            panel->changed (true);
+                            const auto others = proc.polyrhythm;
+                            point (0.125f);   // the first step (a group)
+                            const auto block = panel->copyText();
+                            check (block == "(1 - 3 (4 5))", ("copy: the block under the mouse: " + block).toRawUTF8());
+                            point (0.625f);   // the third step
+                            panel->pasteText (block);
+                            check (proc.polyrhythm.layers[0].patternText() == "(1 - 3 (4 5)) 6 (7 - 9 (10 11)) 12", ("paste: in place of the block: " + proc.polyrhythm.layers[0].patternText()).c_str());
+                            check (proc.polyrhythm.layers[1] == others.layers[1] && proc.polyrhythm.layers[2] == others.layers[2], "paste: the other layers stay");
+                            writePng (polyPanel->createComponentSnapshot (polyPanel->getLocalBounds()), "paste-block.jpg");
+                            const auto now = juce::Time::getCurrentTime();
+                            editor->mouseExit (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), {}, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, editor, editor, now, {}, now, 1, false));
+                            const auto pasted = proc.polyrhythm;
+                            const auto layerText = panel->copyText();
+                            panel->pasteText (layerText);
+                            auto copyOf = pasted.layers[0];
+                            copyOf.colour = proc.polyrhythm.layers[1].colour;
+                            check (proc.polyrhythm.numLayers == 4 && proc.polyrhythm.layers[1] == copyOf && proc.polyrhythm.layers[0] == pasted.layers[0]
+                                   && proc.polyrhythm.layers[2] == pasted.layers[1] && panel->selectedLayer == 1, "paste: a layer as a new layer, the others stay");
+                            panel->pasteText ("- - 3 -\n- - 7 -");
+                            check (proc.polyrhythm.numLayers == 5 && proc.polyrhythm.layers[2].pulses == 8 && panel->selectedLayer == 2, "paste: a pattern as a new layer");
+                            const auto last = proc.polyrhythm;
+                            for (auto* junk : { "", "hello, this is no rhythm", "1", "POLY 1", "(1 2" })
+                            {
+                                panel->pasteText (junk);
+                                check (proc.polyrhythm == last, ("paste: other text changes nothing: '" + juce::String (junk) + "'").toRawUTF8());
+                            }
+                            panel->undo();
+                            check (proc.polyrhythm.numLayers == 4, "paste: one Undo takes it back");
+
+                            // The box: a drag over the lanes selects time and layers, in steps of the hits and rests there.
+                            proc.polyrhythm = gl::polyFromText ("POLY 1\nC 4 120 0 0.8 0 0 160 5 1\nM 0 10 0 1\nL 4 0 5 36 0.8 0 0 0 0 0 0 1 0\nP (1 2 3 4 5 6 7 8) - 3 4\n"
+                                                                "L 4 0 0 76 0.8 0 0 0 0 1 0 1 0\nP (1 2 3) 2 3 4\nL 7 0 0 76 0.8 0 0 0 0 2 0 1 0\nP 1 2 3 4 5 6 7\n");
+                            proc.polyChanged();
+                            panel->refresh();
+                            panel->changed (true);
+                            pump (400);   // the rows have slid to their places
+                            auto spot = [&] (double beat, float row, double downBeat, float downRow)
+                            {
+                                const auto t = juce::Time::getCurrentTime();
+                                auto pos = [&] (double b, float r) { return juce::Point<float> (LanesView::xAt (b / 4.0, lanes->getWidth()), (float) LanesView::kRuler + (r + 0.5f) * (float) LanesView::kRow); };
+                                return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), pos (beat, row), juce::ModifierKeys::leftButtonModifier, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                                         lanes, lanes, t, pos (downBeat, downRow), t, 1, true);
+                            };
+                            auto drag = [&] (double b1, float r1, double b2, float r2)
+                            {
+                                lanes->mouseDown (spot (b1, r1, b1, r1)); lanes->mouseDrag (spot ((b1 + b2) / 2.0, r1, b1, r1)); lanes->mouseDrag (spot (b2, r2, b1, r1)); lanes->mouseUp (spot (b2, r2, b1, r1));
+                            };
+                            auto boxIs = [&] (int first, int last, double from, double to) { return panel->hasBox() && panel->box.first == first && panel->box.last == last
+                                                                                                    && std::abs (panel->box.from - from) < 1.0e-7 && std::abs (panel->box.to - to) < 1.0e-7; };
+                            auto boxText = [&] { return ("box: " + juce::String (panel->box.first) + "-" + juce::String (panel->box.last) + ", " + juce::String (panel->box.from) + " to " + juce::String (panel->box.to)); };
+                            const auto start = proc.polyrhythm;
+                            drag (0.14, 0.0f, 0.61, 0.0f);   // from a hit, sideways: the smallest parts are 1/8 beat
+                            check (boxIs (0, 0, 0.125, 0.625), boxText().toRawUTF8());
+                            check (proc.polyrhythm == start, "box: selecting changes no hit");
+                            drag (0.26, 0.0f, 0.27, 0.0f);   // too short for a drag: a click
+                            check (! panel->hasBox(), "box: a click ends it");
+                            proc.polyrhythm = start;
+                            panel->changed (true);
+                            drag (0.02, 0.0f, 1.02, 1.0f);   // two layers, the first beat
+                            check (boxIs (0, 1, 0.0, 1.0), boxText().toRawUTF8());
+                            const auto part = panel->copyText();
+                            lanes->mouseMove (spot (2.05, 0.0f, 2.05, 0.0f));
+                            writePng (polyPanel->createComponentSnapshot (polyPanel->getLocalBounds()), "box-copied.jpg");
+                            panel->pasteText (part);
+                            check (proc.polyrhythm.layers[0].patternText() == "(1 2 3 4 5 6 7 8) - (10 11 12 13 14 15 16 17) 18" && proc.polyrhythm.layers[1].patternText() == "(1 2 3) 4 (5 6 7) 8"
+                                   && proc.polyrhythm.layers[2] == start.layers[2], ("box: pasted on two layers: " + proc.polyrhythm.layers[0].patternText() + " | " + proc.polyrhythm.layers[1].patternText()).c_str());
+                            check (boxIs (0, 1, 2.0, 3.0), ("after the paste, " + boxText()).toRawUTF8());
+                            writePng (polyPanel->createComponentSnapshot (polyPanel->getLocalBounds()), "box-pasted.jpg");
+                            panel->keyPressed (juce::KeyPress (juce::KeyPress::deleteKey));
+                            check (proc.polyrhythm.layers[0].patternText() == "(1 2 3 4 5 6 7 8) - (- - - - - - - -) 18" && proc.polyrhythm.layers[1].patternText() == "(1 2 3) 4 (- - -) 8", "box: Delete makes it silent");
+                            panel->undo();
+                            check (proc.polyrhythm.layers[1].patternText() == "(1 2 3) 4 (5 6 7) 8", "box: Undo brings the hits back");
+                            panel->undo();
+                            check (proc.polyrhythm == start, "box: Undo takes the paste back");
+                            drag (3.02, 0.0f, 3.9, 0.0f);
+                            panel->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+                            check (! panel->hasBox(), "box: Esc ends it");
+                            lanes->mouseDown (spot (1.0, 1.0f, 1.0, 1.0f)); lanes->mouseDrag (spot (1.0, 0.0f, 1.0, 1.0f)); lanes->mouseUp (spot (1.0, 0.0f, 1.0, 1.0f));
+                            check (! panel->hasBox() && proc.polyrhythm.layers[1].patternText() == "(1 2 3) (4 5 6) 7 8", ("a drag up on a dot still splits it: " + proc.polyrhythm.layers[1].patternText()).c_str());
+                            panel->clearBox();
+
+                            // The same in the step editor: a drag over its blocks (6 and 9 parts, as in a real kick pattern).
+                            proc.polyrhythm = gl::polyFromText ("POLY 1\nC 4 120 0 0.8 0 0 160 5 1\nM 0 10 0 1\nL 4 0 5 36 0.8 0 0 0 0 0 0 1 0\nP (- 2 3 4 5 6) (1 2 3 4 5 6) (1 2 - - - -) (- - - 4 5 6 - - -)\n"
+                                                                "L 4 0 0 76 0.8 0 0 0 0 1 0 1 0\nP 1 2 3 4\n");
+                            proc.polyChanged();
+                            panel->selectLayer (0);
+                            panel->refresh();
+                            panel->changed (true);
+                            const auto first = proc.polyrhythm;
+                            auto cell = [&] (double beat, double down, int mods)
+                            {
+                                const auto t = juce::Time::getCurrentTime();
+                                auto pos = [&] (double b) { return juce::Point<float> ((float) (b / 4.0) * (float) editor->getWidth(), 85.0f); };   // the row of the small parts
+                                return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), pos (beat), juce::ModifierKeys (mods), 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, editor, editor, t, pos (down), t, 1, beat != down);
+                            };
+                            const int leftButton = juce::ModifierKeys::leftButtonModifier;
+                            auto sweep = [&] (double a, double b) { editor->mouseDown (cell (a, a, leftButton)); editor->mouseDrag (cell (b, a, leftButton)); editor->mouseUp (cell (b, a, leftButton)); };
+                            auto selected = [&] (double a, double b) { return editor->hasSelection() && std::abs (editor->selectionFrom() * 4.0 - a) < 1.0e-9 && std::abs (editor->selectionTo() * 4.0 - b) < 1.0e-9; };
+                            auto selText = [&] { return ("step editor: selected " + juce::String (editor->selectionFrom() * 4.0) + " to " + juce::String (editor->selectionTo() * 4.0)); };
+                            sweep (3.4, 3.6);   // the 3 hits in the middle of the 9: its 4th to 6th part
+                            check (selected (3.0 + 3.0 / 9.0, 3.0 + 6.0 / 9.0) && proc.polyrhythm == first, selText().toRawUTF8());
+                            const auto three = panel->copyText();
+                            editor->mouseMove (cell (2.4, 2.4, 0));   // a silent part of the third step (its 3rd sixth)
+                            writePng (polyPanel->createComponentSnapshot (polyPanel->getLocalBounds()), "editor-copied.jpg");
+                            panel->pasteText (three);
+                            check (proc.polyrhythm.layers[0].patternText() == "(- 2 3 4 5 6) (7 8 9 10 11 12) ((13 14) (15 16 17) (- -)) (- - - 23 24 25 - - -)" && selected (2.0 + 1.0 / 3.0, 2.0 + 2.0 / 3.0)
+                                   && proc.polyrhythm.layers[1] == first.layers[1], ("step editor: 3 of 9 into 6: " + proc.polyrhythm.layers[0].patternText() + ", " + selText().toStdString()).c_str());
+                            writePng (polyPanel->createComponentSnapshot (polyPanel->getLocalBounds()), "editor-pasted.jpg");
+                            panel->keyPressed (juce::KeyPress (juce::KeyPress::deleteKey));
+                            check (proc.polyrhythm.layers[0].patternText() == "(- 2 3 4 5 6) (7 8 9 10 11 12) ((13 14) (- - -) (- -)) (- - - 23 24 25 - - -)", "step editor: Delete makes it silent");
+                            panel->undo(); panel->undo();
+                            check (proc.polyrhythm == first, "step editor: Undo twice = as it was");
+                            sweep (1.9, 0.6);   // to the left, over two steps
+                            check (selected (0.5, 2.0), selText().toRawUTF8());
+                            editor->mouseDown (cell (0.25, 0.25, leftButton)); editor->mouseUp (cell (0.25, 0.25, leftButton));   // a click: silent, no selection
+                            check (! editor->hasSelection() && proc.polyrhythm.layers[0].patternText() == "(- - 3 4 5 6) (7 8 9 10 11 12) (13 14 - - - -) (- - - 22 23 24 - - -)", ("step editor: a click still makes a hit silent: " + proc.polyrhythm.layers[0].patternText()).c_str());
+                            panel->undo();
+                            editor->zoomTo ({ 3 });   // opened: the fourth step fills the width
+                            sweep (0.1, 1.2);         // the first three of its nine parts
+                            check (selected (3.0, 3.0 + 3.0 / 9.0), ("opened group, " + selText()).toRawUTF8());
+                            panel->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+                            check (! editor->hasSelection() && editor->zoomed().size() == 1, "step editor: Esc ends the selection");
+                            editor->zoomTo ({});
+
+                            // 20 steps in 29/8 and an 8th more at the end: the hits stay where they are.
+                            {
+                                std::string steps;
+                                for (int i = 0; i < 20; ++i) steps += i % 3 == 0 ? "(1 2 3 - - - - - -) " : "(1 2 3 4 5 6) ";
+                                proc.polyrhythm = gl::polyFromText ("POLY 1\nC 14.5 70 0 0.8 0 0 160 5 1\nM 0 10 0 1\nL 20 0 5 36 0.8 0 0 0 0 0 0 1 0\nP " + steps + "\n");
+                                proc.polyChanged();
+                                panel->selectLayer (0);
+                                panel->refresh();
+                                panel->changed (true);
+                                auto* cycleBox = findComp<juce::Slider> (polyPanel, [] (juce::Slider& sl) { return sl.getTextValueSuffix() == " beats"; });
+                                check (cycleBox != nullptr && cycleBox->getTextFromValue (14.5) == "14 1/2 beats" && cycleBox->getValueFromText ("14 1/2 beats") == 14.5 && cycleBox->getValueFromText ("29/2") == 14.5
+                                       && cycleBox->getValueFromText ("3.5") == 3.5, "the cycle is shown and read as a fraction");
+                                const auto was = proc.polyrhythm;
+                                auto* bars = findComp<BarsView> (polyPanel, [] (BarsView&) { return true; });
+                                bars->addTime (0, 0.5);
+                                bool same = proc.polyrhythm.layers[0].loops == 2;
+                                std::vector<double> a, b;
+                                gl::polyForEachHit (was, 0, 0.0, 14.5, [&] (double t, int, long long, double) { a.push_back (t); });
+                                gl::polyForEachHit (proc.polyrhythm, 0, 0.0, 14.5, [&] (double t, int, long long, double) { b.push_back (t); });
+                                same = same && a.size() == b.size();
+                                for (size_t i = 0; same && i < a.size(); ++i) same = std::abs (a[i] - b[i]) < 1.0e-9;
+                                check (same && std::abs (gl::polyLayerBeats (proc.polyrhythm, 0) - 15.0) < 1.0e-9, "add time: an 8th at the end, the hits stay");
+                                pump (400);
+                                if (auto* t = findComp<juce::ToggleButton> (polyPanel, [] (juce::ToggleButton& b2) { return b2.getButtonText().startsWith ("Bar view"); })) { t->setToggleState (true, juce::sendNotificationSync); }
+                                pump (100);
+                                writePng (polyPanel->createComponentSnapshot (polyPanel->getLocalBounds()), "add-time.jpg");
+                                panel->undo();
+                                check (proc.polyrhythm == was, "add time: Undo takes it back");
+
+                                // Accents: Ctrl + right click on steps 8 and 15 = bars of 7, 7 and 6 steps.
+                                gl::polySetStepBeats (proc.polyrhythm, 0, 1.0);   // a step = a beat: the bars are 7/4 7/4 6/4
+                                panel->changed (true);
+                                const auto plain = proc.polyrhythm;
+                                auto accent = [&] (double share)
+                                {
+                                    const auto t = juce::Time::getCurrentTime();
+                                    const juce::Point<float> pos ((float) share * (float) editor->getWidth(), RhythmTreeViewRow (proc.polyrhythm.layers[0].loops > 1 ? 1 : 0));
+                                    editor->mouseDown (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), pos, juce::ModifierKeys (juce::ModifierKeys::rightButtonModifier | juce::ModifierKeys::ctrlModifier),
+                                                                         1.0f, 0.0f, 0.0f, 0.0f, 0.0f, editor, editor, t, pos, t, 1, false));
+                                };
+                                check (! proc.polyrhythm.accentFirst, "accents: off at first");
+                                accent (0.5 / 20.0);   // the very first step: accented, no new bar
+                                check (proc.polyrhythm.accentFirst && proc.polyrhythm.layers[0] == plain.layers[0], "accents: the first step gets one");
+                                accent (0.5 / 20.0);
+                                check (proc.polyrhythm == plain, "accents: again on the first step = no accent");
+                                accent (7.5 / 20.0); accent (14.5 / 20.0);
+                                check (proc.polyrhythm.layers[0].loops == 3 && gl::polyBeatsAsMeter (gl::polyBarBeats (proc.polyrhythm, 0, 0)) == "7/4" && gl::polyBeatsAsMeter (gl::polyBarBeats (proc.polyrhythm, 0, 2)) == "6/4"
+                                       && proc.polyrhythm.accentFirst && bars->isVisible(), "accents: they make bars of 7/4, 7/4 and 6/4, and the bars show");
+                                pump (400);
+                                writePng (polyPanel->createComponentSnapshot (polyPanel->getLocalBounds()), "accents.jpg");
+                                accent (0.5 / 20.0);
+                                check (proc.polyrhythm.accentFirst && proc.polyrhythm.layers[0].loops == 3, "accents: the first step keeps the accents of the other bars");
+                                proc.polyrhythm.accentFirst = false;   // the switch off: a bar start gets its accent back before it joins
+                                accent (7.5 / 20.0);
+                                check (proc.polyrhythm.accentFirst && proc.polyrhythm.layers[0].loops == 3, "accents: on a bar start that was not accented");
+                                accent (14.5 / 20.0); accent (7.5 / 20.0);   // again: no accent
+                                check (proc.polyrhythm.layers[0] == plain.layers[0], "accents: again on them = the layer as it was");
+                                if (auto* t = findComp<juce::ToggleButton> (polyPanel, [] (juce::ToggleButton& b2) { return b2.getButtonText().startsWith ("Bar view"); })) { t->setToggleState (false, juce::sendNotificationSync); }
+                            }
+                            proc.polyrhythm = saved;
+                            proc.polyChanged();
+                            panel->selectLayer (0);
+                            panel->refresh();
+                        }
+                        // Fine: it stops at every small part of a split step (a silent one too), and Shift + drag anywhere.
+                        const auto beforeFine = proc.polyrhythm;
+                        gl::polySetPattern (proc.polyrhythm.layers[(size_t) 0], "(1 2 3 4 5 6 7 8) (- - 3 4 5 6 7 8) 3 4");
+                        proc.polyChanged();
+                        dynamic_cast<PolyrhythmPanel*> (polyPanel)->refresh();
+                        lanes->mouseDown (at (0.13, 0.13)); lanes->mouseDrag (at (1.12, 0.13)); lanes->mouseUp (at (1.12, 0.13));
+                        check (std::abs (proc.polyLoopStart.load() - 0.125) < 1.0e-9 && std::abs (proc.polyLoopEnd.load() - 1.125) < 1.0e-9,
+                               ("Loop part: snaps to small parts: " + juce::String (proc.polyLoopStart.load()) + " to " + juce::String (proc.polyLoopEnd.load())).toRawUTF8());
+                        auto shifted = [&] (double beat, double down)
+                        {
+                            const auto e = at (beat, down);
+                            return juce::MouseEvent (e.source, e.position, juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::shiftModifier), 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                                     lanes, lanes, e.eventTime, e.mouseDownPosition, e.mouseDownTime, 1, beat != down);
+                        };
+                        lanes->mouseDown (shifted (2.3, 2.3)); lanes->mouseDrag (shifted (3.21, 2.3)); lanes->mouseUp (shifted (3.21, 2.3));
+                        check (std::abs (proc.polyLoopStart.load() - 2.3) < 0.01 && std::abs (proc.polyLoopEnd.load() - 3.21) < 0.01,
+                               ("Loop part: Shift + drag is free: " + juce::String (proc.polyLoopStart.load()) + " to " + juce::String (proc.polyLoopEnd.load())).toRawUTF8());
+                        proc.setPolyLoop (0.0, 0.0);
+                        proc.polyrhythm = beforeFine;
+                        proc.polyChanged();
+                        dynamic_cast<PolyrhythmPanel*> (polyPanel)->refresh();
+                        // The mouse wheel over a knob, slider or number box scrolls the page: it never changes the value.
+                        int sliders = 0, turned = 0;
+                        std::function<void (juce::Component&)> wheelOver = [&] (juce::Component& c)
+                        {
+                            if (auto* sl = dynamic_cast<juce::Slider*> (&c))
+                            {
+                                const auto now = juce::Time::getCurrentTime();
+                                const double before = sl->getValue();
+                                const juce::Point<float> mid = sl->getLocalBounds().toFloat().getCentre();
+                                for (float turn : { 0.5f, -0.5f, -0.5f })
+                                {
+                                    juce::MouseWheelDetails w {};
+                                    w.deltaY = turn;
+                                    sl->mouseWheelMove (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), mid, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                                                          sl, sl, now + juce::RelativeTime (turn), mid, now, 1, false), w);
+                                    if (sl->getValue() != before) { ++turned; break; }
+                                }
+                                ++sliders;
+                            }
+                            for (auto* child : c.getChildren()) wheelOver (*child);
+                        };
+                        juce::Slider plain;   // the wheel is on here: the check does see a change
+                        plain.setBounds (0, 0, 100, 24);
+                        plain.setValue (5.0, juce::dontSendNotification);
+                        wheelOver (plain);
+                        check (turned == 1, "the wheel check works on a plain slider");
+                        sliders = turned = 0;
+                        wheelOver (*polyPanel);
+                        check (sliders >= 9 && turned == 0, ("the wheel changes no knob in the Polyrhythm tab: " + juce::String (turned) + " of " + juce::String (sliders)).toRawUTF8());
+                        proc.polyrhythm = kept;
+                        proc.setPolyPlaying (true);
+                        for (int i = 0; i < 300; ++i) { meterAudio.clear(); meterMidi.clear(); proc.processBlock (meterAudio, meterMidi); }
+                        dynamic_cast<PolyrhythmPanel*> (polyPanel)->refresh();
+                        pump (20);
+                    }
                     // Own presets: a snapshot saved, the tab changed, the snapshot loaded = everything back (a test folder).
                     {
                         auto* panel = dynamic_cast<PolyrhythmPanel*> (polyPanel);
@@ -1085,7 +1412,7 @@ namespace
                         dynamic_cast<PolyrhythmPanel*> (polyPanel)->refresh();
                         pump (20);
                         auto* box = findComp<juce::Slider> (polyPanel, [] (juce::Slider& c) { return c.getTooltip().startsWith ("Cycle"); });
-                        check (box != nullptr && box->getTextFromValue (box->getValue()) == "5.33 beats", "a cycle between half beats is shown as it is");
+                        check (box != nullptr && box->getTextFromValue (box->getValue()) == "5 1/3 beats", "a cycle between half beats is shown as it is");
                         proc.polyrhythm = gl::polyFromText (was);
                         dynamic_cast<PolyrhythmPanel*> (polyPanel)->refresh();
                         pump (20);
@@ -1608,8 +1935,99 @@ namespace
                 for (float v : wave) peak = std::max (peak, std::abs (v));
                 check (peak > 0.01f && std::abs (wave[(size_t) last]) < 0.002f * peak,
                        ("polyrhythm sound ends without a click: " + gl::polySoundName ((gl::PolySound) s)).c_str());
+
+                // Fast hits sound like a lone one: the hit before does not ring on under them.
+                std::vector<float> fast (48000 * 2, 0.0f);
+                const int gap = 3637, part = 1680;   // 16ths at 198 BPM, and the first 35 ms of a hit
+                for (int h = 0; h < 10; ++h)
+                {
+                    hits.trigger ((gl::PolySound) s, 36, 1.0f);
+                    hits.render (fast.data() + h * gap, gap);
+                }
+                auto level = [part] (const float* x) { double e = 0.0; for (int i = 0; i < part; ++i) e += x[i] * x[i]; return e; };
+                double most = 0.0;
+                for (int h = 1; h < 10; ++h)
+                    most = std::max (most, std::abs (10.0 * std::log10 (level (fast.data() + h * gap) / level (wave.data()))));
+                check (most < 1.5, ("polyrhythm fast hits sound the same: " + gl::polySoundName ((gl::PolySound) s) + " " + std::to_string (most) + " dB").c_str());
             }
         }
+        }
+        if (runs (4))
+        {
+            // Loop part: beats 1 to 2.5 of a 4 beat rhythm, over and over, on the exact sample, in uneven blocks.
+            auto owned = std::make_unique<GuitarLabProcessor>();   // big: not on the stack
+            auto& p = *owned;
+            p.setPlayConfigDetails (2, 2, 48000.0, 512);
+            p.prepareToPlay (48000.0, 512);
+            p.polyrhythm = gl::polyFromText ("POLY 1\nC 4 120 0 0.8 0 0 160 5 1\nM 0 10 0 1\nL 4 0 5 36 0.8 0 0 0 0 0 0 1 0\nP 1 2 3 4\n");
+            p.setPolyLoop (1.0, 2.5);
+            auto hits = [&] (double seconds)
+            {
+                std::vector<double> at;
+                p.polyChanged();
+                p.setPolyPlaying (true);
+                const int sizes[] = { 512, 480, 333, 512, 64, 511 };
+                long long done = 0;
+                for (int k = 0; done < (long long) (48000 * seconds); ++k)
+                {
+                    juce::AudioBuffer<float> buf (2, sizes[k % 6]);
+                    buf.clear();
+                    juce::MidiBuffer midi;
+                    p.processBlock (buf, midi);
+                    for (auto m : midi) if (m.getMessage().isNoteOn() && m.getMessage().getChannel() == 10 && done + m.samplePosition < (long long) (48000 * seconds) - 2)   // the last block runs on past the end
+                        at.push_back ((double) (done + m.samplePosition) / 48000.0);
+                    done += buf.getNumSamples();
+                }
+                p.setPolyPlaying (false);
+                return at;
+            };
+            const auto looped = hits (30.0);   // beats 0, 1, then again after 1.5 beats (0.75 s)
+            bool right = looped.size() == 80;
+            for (size_t i = 0; i < looped.size(); ++i)
+                right = right && std::abs (looped[i] - ((double) (i / 2) * 0.75 + (i % 2) * 0.5)) < 0.0001;
+            check (right, ("Loop part: every hit at its time (" + std::to_string (looped.size()) + " hits)").c_str());
+            p.polyrhythm.rampOn = true;   // Speed up: 5 BPM faster each time round
+            const auto faster = hits (3.0);
+            check (faster.size() > 8 && std::abs ((faster[4] - faster[2]) - 1.5 * 60.0 / 125.0) < 0.02 && std::abs (p.polyBpmNow.load() - 140.0) < 5.1 && p.polyRound.load() >= 4,
+                   ("Loop part: Speed up counts the times round, now " + std::to_string (p.polyBpmNow.load()) + " BPM, round " + std::to_string (p.polyRound.load())).c_str());
+            p.polyrhythm.rampOn = false;
+            p.setPolyLoop (0.0, 0.0);
+            const auto whole = hits (4.0);
+            check (whole.size() == 8 && ! p.polyLooping.load(), "Loop part off: the whole rhythm again");
+        }
+        if (runs (4))
+        {
+            // Slow kicks through the whole plugin, in uneven blocks: every one is the same wave.
+            auto owned = std::make_unique<GuitarLabProcessor>();   // big: not on the stack
+            auto& p = *owned;
+            p.setPlayConfigDetails (2, 2, 48000.0, 512);
+            p.prepareToPlay (48000.0, 512);
+            p.polyrhythm = gl::polyFromText ("POLY 1\nC 17 198 0 0.27 0 0 68 5 4\nM 0 10 0 1\nL 5 0 5 76 0.8 0 0 0 0 2 0 1 0\nP 1 2 3 4 5\n");
+            p.polyChanged();
+            p.setPolyPlaying (true);
+            std::vector<float> wave;
+            const int sizes[] = { 512, 480, 333, 512, 64, 511 };
+            for (int k = 0; wave.size() < 48000 * 6; ++k)
+            {
+                juce::AudioBuffer<float> buf (2, sizes[k % 6]);
+                buf.clear();
+                juce::MidiBuffer midi;
+                p.processBlock (buf, midi);
+                wave.insert (wave.end(), buf.getReadPointer (0), buf.getReadPointer (0) + buf.getNumSamples());
+            }
+            std::vector<size_t> starts;
+            for (size_t i = 0; i < wave.size() && starts.size() < 6; ++i)
+                if (std::abs (wave[i]) > 1.0e-6f && (starts.empty() || i > starts.back() + 40000)) starts.push_back (i);
+            float worst = 0.0f, peak = 0.0f;
+            for (size_t h = 1; h + 1 < starts.size(); ++h)
+                for (size_t i = 0; i < 24000; ++i)
+                {
+                    peak  = std::max (peak, std::abs (wave[starts[0] + i]));
+                    worst = std::max (worst, std::abs (wave[starts[h] + i] - wave[starts[0] + i]));
+                }
+            check (starts.size() >= 5 && peak > 0.01f && worst < 0.01f * peak,
+                   ("slow kicks are the same: " + std::to_string (starts.size()) + " hits, peak " + std::to_string (peak) + ", difference " + std::to_string (worst)).c_str());
+            std::cout << "slow kicks: " << starts.size() << " hits, peak " << peak << ", difference " << worst << std::endl;
         }
         if (runs (8))
         {

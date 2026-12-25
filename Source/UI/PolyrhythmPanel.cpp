@@ -74,27 +74,9 @@ namespace gl
             return { best, best >= 0 ? total / kLengthUnits[best].units : 0 };
         }
 
-        // "1/3", "-1/8", "0.25" -> beats.
-        double parseBeats (const juce::String& text)
-        {
-            const auto t = text.trim().upToFirstOccurrenceOf (" ", false, false);
-            if (t.contains ("/"))
-            {
-                const double d = t.fromFirstOccurrenceOf ("/", false, false).getDoubleValue();
-                return d != 0.0 ? t.upToFirstOccurrenceOf ("/", false, false).getDoubleValue() / d : 0.0;
-            }
-            return t.getDoubleValue();
-        }
-
-        juce::String showBeats (double v)
-        {
-            // Common fractions read better as fractions: 1/3, -1/8.
-            if (std::abs (v - std::round (v)) < 1.0e-6) return juce::String (juce::roundToInt (v));
-            for (int d : { 2, 3, 4, 6, 8, 12, 16, 24, 48 })
-                if (const double n = v * d; std::abs (n - std::round (n)) < 1.0e-6)
-                    return juce::String (juce::roundToInt (n)) + "/" + juce::String (d);
-            return juce::String (v, 3);
-        }
+        // "1/3", "-1/8", "14 1/2", "0.25" -> beats, and back (always as a fraction).
+        double parseBeats (const juce::String& text) { return polyBeatsFromText (text.toStdString()); }
+        juce::String showBeats (double v) { return juce::String (polyBeatsText (v)); }
     }
 
     // =========================================================================
@@ -119,7 +101,19 @@ namespace gl
         if (at < 0.0 || ! running()) return -1.0;
         // The audio thread sets it once a block; between blocks it moves on smoothly (at most 0.2 s ahead).
         const double ms = juce::Time::getMillisecondCounterHiRes() - proc.polyPositionMs.load();
-        return at + juce::jlimit (0.0, 200.0, ms) * proc.polyBeatsPerMs.load();
+        const double now = at + juce::jlimit (0.0, 200.0, ms) * proc.polyBeatsPerMs.load();
+        const double from = proc.polyLoopStart.load(), to = proc.polyLoopEnd.load();
+        return proc.polyLooping.load() && now >= to && to > from ? from + std::fmod (now - to, to - from) : now;
+    }
+
+    bool PolyrhythmPanel::hasLoop() const { return proc.polyLoopEnd.load() >= proc.polyLoopStart.load() + GuitarLabProcessor::kMinPolyLoop; }
+    long long PolyrhythmPanel::cycleAt (double beat) const { return looping() ? proc.polyRound.load() : polyBarAt (poly, beat); }
+
+    void PolyrhythmPanel::setLoop (double start, double end)
+    {
+        proc.setPolyLoop (start, end);
+        lanes.repaint();
+        polygon.repaint();
     }
 
     double PolyrhythmPanel::beatMs() const
@@ -158,15 +152,18 @@ namespace gl
 
     double PolyrhythmPanel::windowStart() const
     {
-        const double pos = position(), length = windowLength();
+        // Stopped: the first part, or where Loop part will start.
+        const double pos = running() ? position() : hasLoop() ? proc.polyLoopStart.load() : -1.0, length = windowLength();
         return pos < 0.0 ? 0.0 : std::floor (pos / length + 1.0e-9) * length;
     }
+
+    double PolyrhythmPanel::windowStart (int layer) const { return polyAudible (poly, layer) ? windowStart() : 0.0; }
 
     double PolyrhythmPanel::silentLayers (double pos) const
     {
         double mask = 0.0;
         for (int i = 0; i < poly.numLayers && pos >= 0.0; ++i)
-            if (! polyCycleSounds (poly, i, polyBarAt (poly, pos))) mask += (double) (1 << i);
+            if (! polyCycleSounds (poly, i, cycleAt (pos))) mask += (double) (1 << i);
         return mask;
     }
 
@@ -179,9 +176,9 @@ namespace gl
         const double beat = beatMs(), most = std::clamp (96 / std::max (1, w.heard), 6, 12);
         const double fade = std::min (150.0, most * beat / w.hitsPerBeat[(size_t) layer] / 3.9);
         const auto& l = poly.layers[(size_t) layer];
-        polyForEachHit (poly, layer, std::max (0.0, pos - 3.9 * fade / beat), pos + 1.0e-6, [&] (double t, int k, long long loop, double)
+        polyForEachHit (poly, layer, std::max (looping() ? proc.polyLoopStart.load() : 0.0, pos - 3.9 * fade / beat), pos + 1.0e-6, [&] (double t, int k, long long loop, double)
         {
-            if (l.hitRest[(size_t) k] || ! polyCycleSounds (poly, layer, polyBarAt (poly, t))) return;
+            if (l.hitRest[(size_t) k] || ! polyCycleSounds (poly, layer, cycleAt (t))) return;
             if (poly.rollOnce && ! polyRolledIn (poly, layer, k, loop)) return;
             f (t, k, (float) std::exp (-std::max (0.0, pos - t) * beat / fade));
         });
@@ -203,7 +200,8 @@ namespace gl
         const double pos = owner.position();
         const bool playing = pos >= 0.0;
         // One turn = the cycle playing (a layer's bars can give cycles different lengths).
-        const long long cycleNow = playing ? polyBarAt (p, pos) : 0;
+        const long long cycleNow = playing ? polyBarAt (p, pos) : owner.hasLoop() ? polyBarAt (p, owner.proc.polyLoopStart.load() + 1.0e-9) : 0;
+        const double heardFrom = owner.looping() ? owner.proc.polyLoopStart.load() - 1.0e-9 : 0.0;   // nothing before it sounded
         const double cycleBeats = polyBarLength (p, cycleNow), barStart = polyBarStart (p, cycleNow);
         const double hand = playing ? juce::jlimit (0.0, 1.0, (pos - barStart) / cycleBeats) : 0.0;
         const int n = p.numLayers;
@@ -238,7 +236,7 @@ namespace gl
         const double silent = owner.silentLayers (pos);   // the layers a Gaps cycle leaves out
         auto alphaOf = [&] (int i)
         {
-            const bool gap = playing && ! polyCycleSounds (p, i, cycleNow);
+            const bool gap = playing && ! polyCycleSounds (p, i, owner.cycleAt (pos));
             return (polyAudible (p, i) ? 1.0f : 0.25f) * (gap ? 0.45f : 1.0f);
         };
 
@@ -311,7 +309,7 @@ namespace gl
             {
                 if (pos < u.beat) break;
                 const float flash = (float) std::exp (-(pos - u.beat) * beatMs / 180.0);
-                if (flash <= 0.02f) continue;
+                if (flash <= 0.02f || u.beat < heardFrom) continue;
                 g.setColour (theme::accent.withAlpha (0.7f * flash));
                 g.drawLine (juce::Line<float> (onCircle (c, u.phase, radius (n - 1) * 0.6f), onCircle (c, u.phase, big)), 1.0f + 3.0f * flash);
                 mark (g, u.phase, flash);
@@ -404,19 +402,34 @@ namespace gl
             const auto& starts = w.starts[(size_t) i];
             const int steps = (int) starts.size() - 1;
             auto runner = corner (i, 0);
-            if (playing && steps >= 2)
+            const bool runs = playing && polyAudible (p, i);   // a muted layer stands still
+            if (runs && steps >= 2)
             {
                 const double local = frac (owner.layerPhase (i, pos) - polyStepPhase (p, i, 0));
                 const int j = stepAt (starts, local);
                 const auto from = corner (i, j), to = corner (i, (j + 1) % steps);
                 runner = from + (to - from) * (float) ((local - starts[(size_t) j]) / (starts[(size_t) j + 1] - starts[(size_t) j]));
             }
-            else if (playing)
+            else if (runs)
                 runner = onCircle (c, owner.layerPhase (i, pos) + polyStepPhase (p, i, 0), radius (i));
             g.setColour (col.withAlpha (0.3f * alpha));
             g.fillEllipse (juce::Rectangle<float> (16.0f, 16.0f).withCentre (runner));
             g.setColour (col.brighter (0.6f).withAlpha (alpha));
             g.fillEllipse (juce::Rectangle<float> (7.0f, 7.0f).withCentre (runner));
+        }
+
+        // Loop part: a gold arc over the part that repeats.
+        if (owner.hasLoop())
+        {
+            const double from = std::max (0.0, (owner.proc.polyLoopStart.load() - barStart) / cycleBeats);
+            const double to = std::min (1.0, (owner.proc.polyLoopEnd.load() - barStart) / cycleBeats);
+            if (to > from)
+            {
+                juce::Path arc;
+                arc.addCentredArc (c.x, c.y, big, big, 0.0f, (float) (from * kTwoPi), (float) (to * kTwoPi), true);
+                g.setColour (theme::accent.withAlpha (0.8f));
+                g.strokePath (arc, juce::PathStrokeType (4.0f));
+            }
         }
 
         // The hand.
@@ -444,7 +457,7 @@ namespace gl
         {
             g.setColour (theme::textDim);
             g.setFont (juce::FontOptions (13.0f));
-            g.drawText ("Cycle " + juce::String (cycleNow + 1), juce::Rectangle<float> (12.0f, 28.0f, 120.0f, 16.0f),
+            g.drawText (owner.looping() ? "Loop " + juce::String (owner.proc.polyRound.load() + 1) : "Cycle " + juce::String (cycleNow + 1), juce::Rectangle<float> (12.0f, 28.0f, 120.0f, 16.0f),
                         juce::Justification::centredLeft);
         }
     }
@@ -504,7 +517,7 @@ namespace gl
         if (layer < 0) return { -1, -1 };
         int best = -1;
         float bestDistance = 9.0f;
-        const double from = owner.windowStart(), cycle = owner.windowLength();
+        const double from = owner.windowStart (layer), cycle = owner.windowLength();
         // Each time a hit sounds in the part shown (an own-length layer may hit more than once, or not at all).
         polyForEachHit (p, layer, from, from + cycle, [&] (double t, int k, long long, double)
         {
@@ -531,14 +544,14 @@ namespace gl
         // Is every window the same picture? Not when a layer's own length does not fit in it, or the dice rolled for each time round.
         bool same = ! p.rollOnce;
         for (int i = 0; i < p.numLayers; ++i)
-            if (const double times = cycle / polyLayerBeats (p, i); std::abs (times - std::round (times)) > 1.0e-9) same = false;
+            if (const double times = cycle / polyLayerBeats (p, i); polyAudible (p, i) && std::abs (times - std::round (times)) > 1.0e-9) same = false;
         // Each layer's row where it is now; a layer being dragged is drawn last, on top, lifted a little.
         std::vector<int> order;
         for (int i = 0; i < (int) rows.size(); ++i) if (i != owner.draggedLayer()) order.push_back (i);
         if (owner.draggedLayer() >= 0 && owner.draggedLayer() < (int) rows.size()) order.push_back (owner.draggedLayer());
         auto alphaOf = [&] (int i)
         {
-            const bool gap = playing && ! polyCycleSounds (p, i, polyBarAt (p, pos));
+            const bool gap = playing && ! polyCycleSounds (p, i, owner.cycleAt (pos));
             return (polyAudible (p, i) ? 1.0f : 0.25f) * (gap ? 0.45f : 1.0f);
         };
         // A span of the part shown (beats from its start), cut at its edges.
@@ -765,6 +778,7 @@ namespace gl
             const auto& l = p.layers[(size_t) i];
             const auto col = owner.colourOf (i);
             const float alpha = alphaOf (i);
+            const double from = owner.windowStart (i);
             const auto& row = rows[(size_t) i];
             const float top = (float) row.top, y = top + row.dotY;
             const int loops = std::max (1, l.loops);
@@ -827,13 +841,28 @@ namespace gl
         }
         });
 
+        // Loop part: shaded, with a gold strip in the ruler (as in Play & Write).
+        if (owner.hasLoop())
+        {
+            const double a = std::max (0.0, (owner.proc.polyLoopStart.load() - from) / cycle), z = std::min (1.0, (owner.proc.polyLoopEnd.load() - from) / cycle);
+            if (z > a)
+            {
+                g.setColour (theme::accent.withAlpha (0.09f));
+                g.fillRect (juce::Rectangle<float>::leftTopRightBottom (xOf (a), (float) kRuler, xOf (z), h));
+                g.setColour (theme::accent.withAlpha (0.38f));
+                g.fillRect (juce::Rectangle<float>::leftTopRightBottom (xOf (a), 0.0f, xOf (z), (float) kRuler - 4.0f));
+            }
+        }
+
         // What moves: the lines and hits that just sounded light up.
         if (playing)
         {
             const double beatMs = owner.beatMs();
+            const double heardFrom = owner.looping() ? owner.proc.polyLoopStart.load() - 1.0e-9 : from;   // nothing before it sounded
             for (const auto& u : ups)
             {
                 if (pos < u.beat) break;
+                if (u.beat < heardFrom) continue;
                 if (const float flash = (float) std::exp (-(pos - u.beat) * beatMs / 180.0); flash > 0.02f) lineUp (g, u, 0.6f * flash, flash);
             }
             for (int i : order)
@@ -850,12 +879,40 @@ namespace gl
         // The hit under the mouse, or being split: a ring.
         const auto hovered = dragging ? std::pair<int, int> { dragLayer, dragHit } : isMouseOver() && dragLayer < 0 ? hitAt (getMouseXYRelative()) : std::pair<int, int> { -1, -1 };
         if (hovered.first >= 0 && hovered.first < p.numLayers)
-            polyForEachHit (p, hovered.first, from, from + cycle, [&] (double t, int k, long long, double)
+            polyForEachHit (p, hovered.first, owner.windowStart (hovered.first), owner.windowStart (hovered.first) + cycle, [&] (double t, int k, long long, double)
             {
+                const double from = owner.windowStart (hovered.first);
                 if (k != hovered.second) return;
                 g.setColour (theme::text);
                 g.drawEllipse (juce::Rectangle<float> (18.0f, 18.0f).withCentre ({ xOf ((t - from) / cycle), (float) rows[(size_t) hovered.first].top + rows[(size_t) hovered.first].dotY }), 1.2f);
             });
+
+        // The box, and (after a copy) a frame where Ctrl + V would put it.
+        if (owner.hasBox())
+        {
+            auto frame = [&] (int first, int last, double a, double z)
+            {
+                return juce::Rectangle<float>::leftTopRightBottom (xOf (a / cycle), (float) rows[(size_t) first].top + 1.0f,
+                                                                   xOf (std::min (cycle, z) / cycle), (float) (rows[(size_t) last].top + rows[(size_t) last].height) - 1.0f);
+            };
+            const auto area = frame (owner.box.first, owner.box.last, owner.box.from, owner.box.to);
+            g.setColour (juce::Colours::white.withAlpha (0.12f));
+            g.fillRoundedRectangle (area, 4.0f);
+            g.setColour (juce::Colours::white.withAlpha (0.85f));
+            g.drawRoundedRectangle (area.reduced (0.5f), 4.0f, 1.4f);
+            int layer = 0;
+            double at = 0.0;
+            if (! boxing && owner.copiedPart.beats > 0.0 && pastePlace (layer, at) && ! area.expanded (6.0f, 0.0f).contains (mouseAt))
+            {
+                const auto target = frame (layer, std::min (p.numLayers, layer + (int) owner.copiedPart.rows.size()) - 1, at, at + owner.copiedPart.beats);
+                juce::Path line, dashed;
+                line.addRoundedRectangle (target.reduced (0.5f), 4.0f);
+                const float dashes[] { 5.0f, 4.0f };
+                juce::PathStrokeType (1.4f).createDashedStroke (dashed, line, dashes, 2);
+                g.setColour (theme::accent.withAlpha (0.9f));
+                g.fillPath (dashed);
+            }
+        }
 
         // The playhead with a short glow behind it.
         if (playing)
@@ -883,15 +940,99 @@ namespace gl
         }
     }
 
+    double LanesView::beatAt (float x) const
+    {
+        return juce::jlimit (0.0, 1.0, (double) ((x - xOf (0.0)) / (xOf (1.0) - xOf (0.0)))) * owner.windowLength();
+    }
+
+    int LanesView::rowAt (float y) const
+    {
+        const auto rows = shownRows();
+        int best = -1;
+        float distance = 1.0e9f;
+        for (int i = 0; i < (int) rows.size(); ++i)
+            if (const float d = std::abs (y - ((float) rows[(size_t) i].top + (float) rows[(size_t) i].height * 0.5f)); d < distance) { distance = d; best = i; }
+        return best;
+    }
+
+    std::vector<double> LanesView::unitsOf (int first, int last) const
+    {
+        const double length = owner.windowLength();
+        std::vector<double> out { 0.0, length };
+        for (int i = std::max (0, first); i <= last && i < owner.poly.numLayers; ++i)
+        {
+            const double from = owner.windowStart (i);
+            polyForEachHit (owner.poly, i, from, from + length, [&] (double t, int, long long, double) { out.push_back (juce::jlimit (0.0, length, t - from)); });
+        }
+        std::sort (out.begin(), out.end());
+        out.erase (std::unique (out.begin(), out.end(), [] (double a, double b) { return b - a < 1.0e-7; }), out.end());
+        return out;
+    }
+
+    bool LanesView::pastePlace (int& layer, double& at) const
+    {
+        if (mouseAt.y < (float) kRuler || mouseAt.y > (float) getHeight() || owner.poly.numLayers <= 0) return false;
+        layer = rowAt (mouseAt.y);
+        const double beat = beatAt (mouseAt.x);
+        if (owner.hasBox() && layer >= owner.box.first && layer <= owner.box.last
+            && mouseAt.x > xOf (owner.box.from / owner.windowLength()) - 6.0f && mouseAt.x < xOf (owner.box.to / owner.windowLength()) + 6.0f)
+        {
+            layer = owner.box.first;
+            at = owner.box.from;
+            return true;
+        }
+        auto units = unitsOf (layer, layer);
+        units.pop_back();   // the end is no start
+        at = *std::min_element (units.begin(), units.end(), [beat] (double a, double b) { return std::abs (a - beat) < std::abs (b - beat); });
+        return true;
+    }
+
+    double LanesView::snapped (float x, bool freely) const
+    {
+        const auto& p = owner.poly;
+        const double from = owner.windowStart(), length = owner.windowLength();
+        const double at = juce::jlimit (0.0, length, (double) ((x - xOf (0.0)) / (xOf (1.0) - xOf (0.0))) * length);
+        if (freely) return from + at;
+        double best = at < length * 0.5 ? 0.0 : length;   // the edges
+        auto look = [&] (double t) { if (t > -1.0e-9 && t < length + 1.0e-9 && std::abs (t - at) < std::abs (best - at)) best = t; };
+        // The beats, counted from the start of the cycle there.
+        const double bar = polyBarStart (p, polyBarAt (p, from + at)) - from;
+        look (bar + std::floor (at - bar));
+        look (bar + std::floor (at - bar) + 1.0);
+        for (int i = 0; i < p.numLayers; ++i)
+        {
+            if (! polyAudible (p, i) && owner.worked().heard > 0) continue;   // the layers you hear
+            const auto& starts = p.layers[(size_t) i].hitAt;                  // every part of its steps, silent ones too
+            const double phrase = polyLayerBeats (p, i), offset = p.layers[(size_t) i].offset;
+            const double round = std::floor ((from + at - offset) / phrase) * phrase + offset - from;
+            const auto next = std::lower_bound (starts.begin(), starts.end(), (at - round) / phrase);
+            if (next != starts.end())   look (round + *next * phrase);
+            if (next != starts.begin()) look (round + *(next - 1) * phrase);
+            look (round + phrase);
+        }
+        return from + best;
+    }
+
     void LanesView::mouseMove (const juce::MouseEvent& e)
     {
-        setMouseCursor (hitAt (e.getPosition()).first >= 0 ? juce::MouseCursor::UpDownResizeCursor : juce::MouseCursor::NormalCursor);
+        mouseAt = e.position;
+        if (e.y < kRuler) setMouseCursor (juce::MouseCursor::IBeamCursor);
+        else setMouseCursor (hitAt (e.getPosition()).first >= 0 ? juce::MouseCursor::UpDownResizeCursor : juce::MouseCursor::NormalCursor);
         repaint();
     }
 
     void LanesView::mouseDown (const juce::MouseEvent& e)
     {
         owner.grabKeyboardFocus();   // Ctrl + Z / Ctrl + Y work after a click here
+        if (e.y < kRuler)
+        {
+            loopAnchor = snapped (e.position.x, e.mods.isShiftDown());
+            loopMoved = false;
+            return;
+        }
+        boxing = false;
+        pressAt = e.position;
+        owner.clearBox();
         const auto rows = shownRows();
         for (int i = 0; i < (int) rows.size(); ++i)
             if (e.y >= rows[(size_t) i].top && e.y < rows[(size_t) i].top + rows[(size_t) i].height) owner.selectLayer (i);
@@ -910,6 +1051,38 @@ namespace gl
 
     void LanesView::mouseDrag (const juce::MouseEvent& e)
     {
+        if (loopAnchor >= 0.0)
+        {
+            if (! loopMoved && std::abs (e.getDistanceFromDragStartX()) < 4) return;
+            loopMoved = true;
+            const double at = snapped (e.position.x, e.mods.isShiftDown());
+            if (std::abs (at - loopAnchor) >= GuitarLabProcessor::kMinPolyLoop) owner.setLoop (std::min (at, loopAnchor), std::max (at, loopAnchor));
+            return;
+        }
+        mouseAt = e.position;
+        const auto moved = e.position - pressAt;
+        if (! boxing && ! dragging && owner.poly.numLayers > 0 && moved.getDistanceFromOrigin() >= 5.0f && (dragLayer < 0 || std::abs (moved.x) > std::abs (moved.y)))
+            boxing = true;
+        if (boxing)
+        {
+            // From the hit or rest nearest to the press to the one nearest to the mouse; at least one of them.
+            const int a = rowAt (pressAt.y), b = rowAt (e.position.y);
+            PolyrhythmPanel::Box box { std::min (a, b), std::max (a, b), 0.0, 0.0 };
+            const auto units = unitsOf (box.first, box.last);
+            auto nearest = [&] (double beat) { return *std::min_element (units.begin(), units.end(), [beat] (double x, double y) { return std::abs (x - beat) < std::abs (y - beat); }); };
+            const double start = nearest (beatAt (pressAt.x)), end = nearest (beatAt (e.position.x));
+            box.from = std::min (start, end);
+            box.to = std::max (start, end);
+            if (box.to - box.from < 1.0e-7)
+            {
+                const auto after = std::upper_bound (units.begin(), units.end() - 1, beatAt (pressAt.x));   // the one pressed on
+                box.to = *after;
+                box.from = after == units.begin() ? 0.0 : *(after - 1);
+            }
+            owner.box = box;
+            repaint();
+            return;
+        }
         if (dragLayer < 0) return;
         const int dy = dragStartY - e.y;
         if (! dragging && std::abs (dy) < 5) return;
@@ -929,6 +1102,20 @@ namespace gl
 
     void LanesView::mouseUp (const juce::MouseEvent&)
     {
+        if (loopAnchor >= 0.0)
+        {
+            loopAnchor = -1.0;
+            if (! loopMoved) owner.setLoop (0.0, 0.0);   // a click on the ruler (no drag) ends the loop
+            return;
+        }
+        if (boxing)
+        {
+            boxing = false;
+            dragLayer = -1;
+            owner.showSelected();
+            repaint();
+            return;
+        }
         if (dragLayer >= 0 && ! dragging)
         {
             polyToggleRest (owner.poly.layers[(size_t) dragLayer], dragHit);
@@ -941,6 +1128,11 @@ namespace gl
 
     juce::String LanesView::getTooltip()
     {
+        if (getMouseXYRelative().y < kRuler)
+            return "Ruler\nDrag here to mark a part (gold): Play then repeats only that part. It snaps to the beats and to every hit and silent part of all layers you hear.\n"
+                   "Hold Shift while you drag: no snapping, any place you like.\n"
+                   "Click here once (no drag) to end the loop.\n"
+                   "With Speed up on, it gets faster as the part comes round again. It works with Play on this tab; under the tab in Play & Write, use Loop section there.";
         const auto [layer, step] = hitAt (getMouseXYRelative());
         if (layer >= 0)
         {
@@ -949,9 +1141,9 @@ namespace gl
             const bool rest = l.hitRest[(size_t) step];
             return "Layer " + juce::String (layer + 1) + ", hit " + juce::String (step + 1) + " of " + juce::String (l.numHits)
                  + (l.loops > 1 ? juce::String() : " (step " + juce::String (l.hitStep[(size_t) step] + 1) + " of " + juce::String (l.pulses) + ")")
-                 + "\nSounds " + juce::String (polyHitPhase (p, layer, step) * polyLayerBeats (p, layer), 2) + " beats into "
+                 + "\nSounds " + showBeats (polyHitPhase (p, layer, step) * polyLayerBeats (p, layer)) + " beats into "
                  + (l.loops > 1 ? "its " + juce::String (l.loops) + " bars (this one is in bar " + juce::String (l.hitStep[(size_t) step] + 1) + ")."
-                    : l.length > 0.0 ? "its own loop (" + juce::String (l.length, 2) + " beats long)." : juce::String ("the cycle."))
+                    : l.length > 0.0 ? "its own loop (" + showBeats (l.length) + " beats long)." : juce::String ("the cycle."))
                  + (rest ? "\nNow silent. Click to make it sound again." : "\nClick to make this hit silent (a rest).")
                  + "\nDrag up to split its step into more even parts (2, 3, 4...), down for fewer; the step keeps its "
                    "length. Shift + drag splits only this one part (a group inside a group).";
@@ -960,7 +1152,9 @@ namespace gl
                "beats, the small ticks the counting grid. Each cell is a step, a dot = a hit, the soft bar = how long it lasts. "
                "A bracket with a number = a step split into that many even parts.\n"
                "Gold lines = layers hitting together. Click a dot to make that hit silent (an empty ring), click again "
-               "to bring it back. Drag a dot up or down to split its step.";
+               "to bring it back. Drag a dot up or down to split its step.\n"
+               "Drag sideways (or from an empty place) = select a part of one or more layers with a box. It snaps to their hits and silent parts. "
+               "Then Ctrl + C = copy, Ctrl + V = paste where the mouse is (a dashed frame shows the place), Delete = silent, Esc = no selection.";
     }
 
     // =========================================================================
@@ -1009,8 +1203,9 @@ namespace gl
 
     juce::String PolyrhythmPanel::LayerTree::hintText() const
     {
-        return "Layer " + juce::String (owner.selectedLayer + 1) + ": click a hit or group = silent, Ctrl + click a group = open it. "
-               "Shift / Alt + left / right click: more / fewer beats or parts (see the tooltip).";
+        if (owner.clipNote.isNotEmpty()) return owner.clipNote;
+        return "Layer " + juce::String (owner.selectedLayer + 1) + ": click = silent, drag = select (then Ctrl + C, Ctrl + V), Ctrl + click a group = open it. "
+               "Shift / Alt + left / right click: more / fewer. Ctrl + right click = accent.";
     }
 
     void PolyrhythmPanel::LayerTree::forEachFlash (const std::function<void (int, float)>& f) const
@@ -1023,13 +1218,13 @@ namespace gl
     double PolyrhythmPanel::LayerTree::playPhase() const
     {
         const double pos = owner.position();
-        if (pos < 0.0) return -1.0;
+        if (pos < 0.0 || ! polyAudible (owner.poly, owner.selectedLayer)) return -1.0;
         return owner.layerPhase (owner.selectedLayer, pos - owner.poly.layers[(size_t) owner.selectedLayer].offset);
     }
 
     juce::String PolyrhythmPanel::LayerTree::hitTooltip (int hit, bool rest, double beats, int chance) const
     {
-        return "Hit " + juce::String (hit + 1) + (rest ? " (silent)" : "") + "\nLasts " + juce::String (beats, 3)
+        return "Hit " + juce::String (hit + 1) + (rest ? " (silent)" : "") + "\nLasts " + showBeats (beats)
              + " beats. Click to make it " + (rest ? "sound again." : "silent (a rest).")
              + (chance < 100 ? "\nPlays " + juce::String (chance) + "% of the time." : juce::String())
              + "\nRight click = how often it plays (100 / 75 / 50 / 25 %)."
@@ -1042,8 +1237,13 @@ namespace gl
         return "Step editor\nThe selected layer's steps as blocks over time (click a layer's row or lane to choose it). "
                "A group sits above its parts. Click a group = all its hits silent / sound; Ctrl + click a group to open it; the path on top goes back (Backspace = one level back). "
                "Click a hit: silent / sound.\n"
+               "Drag over the blocks = select a part, down to the smallest hit or silent part. Then Ctrl + C = copy, Ctrl + V = paste from the block under the mouse "
+               "(a dashed frame shows the place), Delete = silent, Esc = no selection.\n"
                "Shift + click / right click a block = one more / one fewer beat in its group. "
-               "Alt + click / right click = one more / one fewer part inside it.";
+               "Alt + click / right click = one more / one fewer part inside it.\n"
+               "Ctrl + right click a step = an accent: a new bar starts there (the hits keep their times). Again on the start of a bar = no accent, the bar joins the one before it.\n"
+               "On the very first step it turns Accent bar starts on or off: that accent is the start of bar 1.\n"
+               "Ctrl + C copies the block under the mouse (a step, a group or a hit), Ctrl + V puts the copy in place of the block under the mouse.";
     }
 
     // =========================================================================
@@ -1223,7 +1423,7 @@ namespace gl
 
         // The bar playing now is brighter.
         int now = -1;
-        if (const double phase = l.loops > 1 && owner.running() ? owner.layerPhase (layer, owner.position() - l.offset) : -1.0; phase >= 0.0)
+        if (const double phase = l.loops > 1 && owner.running() && polyAudible (p, layer) ? owner.layerPhase (layer, owner.position() - l.offset) : -1.0; phase >= 0.0)
             for (int b = 0; b < l.loops; ++b)
                 if (phase >= polyLoopStart (l, b) - 1.0e-9) now = b;
         const auto steps = polyStepsPerBar (l);
@@ -1270,6 +1470,19 @@ namespace gl
         owner.changed (true);
     }
 
+    void BarsView::addTime (int after, double beats)
+    {
+        owner.checkpoint();
+        if (! polyAddRest (owner.poly, owner.selectedLayer, after, beats))
+        {
+            owner.showNote ("No room: with several bars, a bar holds up to " + juce::String (kMaxPolyGroup) + " steps, and a layer up to " + juce::String (kMaxPolyLoops) + " bars.");
+            return;
+        }
+        if (owner.poly.layers[(size_t) owner.selectedLayer].loops == 2) owner.tree.zoomTo ({});   // its blocks were steps, now they are bars
+        owner.changed (true);
+        owner.showNote ("Added " + showBeats (beats) + (beats > 1.0 ? " beats" : " beat") + " at the end of bar " + juce::String (after + 1) + ". Click the new block to make it sound.");
+    }
+
     void BarsView::removeBar (int bar)
     {
         owner.checkpoint();
@@ -1304,6 +1517,11 @@ namespace gl
         juce::PopupMenu short16;
         for (int n : { 3, 5, 7, 9, 11, 13, 15, 17, 19 }) add (short16, n, juce::String (n) + "/16");
         menu.addSubMenu ("In 16ths", short16);
+        juce::PopupMenu time;
+        for (int n : { 1, 2, 3, 4, 6, 8, 12, 16 })   // ids 2000 + the length in 16ths
+            time.addItem (2000 + n, juce::String (polyBeatsAsMeter (n / 4.0)) + (n == 2 ? "  (half a beat)" : n == 4 ? "  (1 beat)" : ""));
+        menu.addSeparator();
+        menu.addSubMenu ("Add time after it (silent, all hits keep their times)", time, l.loops < kMaxPolyLoops);
         menu.addSeparator();
         menu.addItem (1001, "Copy this bar (the copy comes right after it)", l.loops < kMaxPolyLoops);
         menu.addItem (1002, "Remove this bar", l.loops > 1);
@@ -1316,6 +1534,7 @@ namespace gl
             if (chosen == 1001) safe->addBar (bar);
             else if (chosen == 1002) safe->removeBar (bar);
             else if (chosen == 1003) safe->keepOnly (bar);
+            else if (chosen > 2000) safe->addTime (bar, (chosen - 2000) / 4.0);
             else safe->setBar (bar, chosen / 4.0);
         });
     }
@@ -1337,7 +1556,8 @@ namespace gl
         const auto mouse = getMouseXYRelative().toFloat();
         const int bar = barAt (mouse);
         if (bar >= 0)
-            return "Bar " + juce::String (bar + 1) + "\nClick: its time signature (4/4, 7/8...), copy it or remove it.\n"
+            return "Bar " + juce::String (bar + 1) + "\nClick: its time signature (4/4, 7/8...), add time after it (1/8, 1/4...), copy it or remove it.\n"
+                   "Ctrl + right click a step in the step editor = an accent, a new bar starts there.\n"
                    "Alt + click / right click = one more / one fewer step at its end; the bar gets longer / shorter, the steps keep their size.\n"
                    "Shift + click / right click = one more bar right after it (a copy) / remove it.\n"
                    + (owner.poly.layers[(size_t) owner.selectedLayer].loops < 2
@@ -1351,6 +1571,7 @@ namespace gl
     LayerRow::LayerRow (PolyrhythmPanel& o, int i) : owner (o), index (i)
     {
         pulses.setSliderStyle (juce::Slider::IncDecButtons);
+        pulses.setScrollWheelEnabled (false);   // the wheel scrolls the page
         pulses.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 34, 26);
         pulses.setRange (1, kMaxPolyPulses, 1);
         pulses.setTooltip ("Steps\nHow many even steps this layer has in one cycle (1 to 256). "
@@ -1361,13 +1582,14 @@ namespace gl
         addAndMakeVisible (pulses);
 
         offset.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+        offset.setScrollWheelEnabled (false);   // the wheel scrolls the page
         offset.setTextBoxStyle (juce::Slider::TextBoxRight, false, 70, 24);
         offset.textFromValueFunction = [] (double v) { return showBeats (v); };
         offset.valueFromTextFunction = [] (const juce::String& t) { return parseBeats (t); };
         offset.setDoubleClickReturnValue (true, 0.0);
         offset.setTooltip ("Offset (beats)\nA knob: drag up (or right) = this layer comes later, down (or left) = earlier. "
                            "It snaps to 1/48 of a beat (8ths, 16ths and triplets). Hold Shift while dragging for fine moves "
-                           "(8 times slower, 1/192 beat). Or type any value in the box, fractions too: 1/2, 1/3, -1/8, 0.3. "
+                           "(8 times slower, 1/192 beat). Or type any value in the box, fractions too: 1/2, 1/3, -1/8, 1 1/2. "
                            "Double-click the knob = back to 0.\n"
                            "An offset turns the polygon and moves the dots in the lanes.");
         offset.onValueChange = [this] { changed(); };
@@ -1388,6 +1610,7 @@ namespace gl
             unitBox.addItem (kLengthUnits[k].shortName, k + 2);
         }
         countBox.setSliderStyle (juce::Slider::LinearBarVertical);
+        countBox.setScrollWheelEnabled (false);   // the wheel scrolls the page
         countBox.setRange (1.0, kMaxPolyBeats, 1.0);
         countBox.setValue (4.0, juce::dontSendNotification);
         countBox.setTextBoxIsEditable (true);
@@ -1413,6 +1636,7 @@ namespace gl
         addAndMakeVisible (unitBox);
 
         note.setSliderStyle (juce::Slider::IncDecButtons);
+        note.setScrollWheelEnabled (false);   // the wheel scrolls the page
         note.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 40, 26);
         note.setRange (24, 108, 1);
         note.textFromValueFunction = [] (double v) { return juce::String (midiNoteName ((int) v)); };
@@ -1440,6 +1664,7 @@ namespace gl
         addAndMakeVisible (target);
 
         volume.setSliderStyle (juce::Slider::LinearHorizontal);
+        volume.setScrollWheelEnabled (false);   // the wheel scrolls the page
         volume.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
         volume.setRange (0.0, 1.0, 0.01);
         volume.setDoubleClickReturnValue (true, 0.8);   // double-click = back to the default
@@ -1485,7 +1710,7 @@ namespace gl
                 countBox.setValue (count, juce::dontSendNotification);
             }
             else
-                unitBox.setText (juce::String (l.length, 3) + " beats", juce::dontSendNotification);   // typed in a file
+                unitBox.setText (showBeats (l.length) + " beats", juce::dontSendNotification);   // typed in a file
             if (l.ownBars)   // bars of different lengths: shown here, set in the bars strip
                 unitBox.setText (juce::String (polyBarsText (l)), juce::dontSendNotification);
             countBox.setEnabled (unitBox.getSelectedId() > 1);
@@ -1592,7 +1817,8 @@ namespace gl
             return "Layer " + juce::String (index + 1) + "\nClick: show its steps in the step editor and its pattern above.\n"
                    "Drag up or down: move the layer to another place; the other layers slide out of its way. Its colour "
                    "goes with it. The top layer is layer 1 (it keeps playing in Gaps).\n"
-                   "Ctrl + D: a copy of the selected layer right under it.";
+                   "Ctrl + D: a copy of the selected layer right under it.\n"
+                   "Ctrl + C, Ctrl + V: copy the selected layer (its hits and its sound) and paste it as a new layer, in another rhythm too.";
         return {};
     }
 
@@ -1643,6 +1869,7 @@ namespace gl
                                      "Play & Write keeps its own, until you turn on Rhythm there: then this is its tempo too.");
         label (tempoLabel, "Tempo", tempoTip);
         tempo.setSliderStyle (juce::Slider::LinearHorizontal);
+        tempo.setScrollWheelEnabled (false);   // the wheel scrolls the page
         tempo.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, 24);
         tempo.setRange (1.0, 300.0, 1.0);
         tempo.setTextValueSuffix (" BPM");
@@ -1651,11 +1878,13 @@ namespace gl
         addAndMakeVisible (tempo);
 
         const juce::String cycleTip ("Cycle\nHow many beats one cycle lasts: every layer spreads its hits evenly over it, "
-                                     "and all layers start again together after it. 4 = one bar of 4/4, 3.5 = one bar of 7/8. 0.5 to 256 beats: use - and +, or "
-                                     "click the number and type.\n"
+                                     "and all layers start again together after it. 4 = one bar of 4/4, 3 1/2 = one bar of 7/8. 1/2 to 256 beats: use - and +, or "
+                                     "click the number and type (3 1/2, 7/2 or 3.5).\n"
+                                     "A longer cycle stretches every step. To add time at the end and keep the hits where they are: Bar view, click the bar, Add time after it.\n"
                                      "Layers with their own Length, or with bars of different lengths, do not follow it.");
         label (cycleLabel, "Cycle", cycleTip);
         cycle.setSliderStyle (juce::Slider::IncDecButtons);
+        cycle.setScrollWheelEnabled (false);   // the wheel scrolls the page
         cycle.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 70, 26);
         cycle.setRange (0.5, kMaxPolyBeats, 0.5);
         cycle.setTextValueSuffix (" beats");
@@ -1665,8 +1894,9 @@ namespace gl
         cycle.textFromValueFunction = [this] (double v)
         {
             const double beats = std::abs (v - poly.cycleBeats) < 0.26 ? poly.cycleBeats : v;
-            return juce::String (beats, std::abs (beats * 2.0 - std::round (beats * 2.0)) < 1.0e-6 ? 1 : 2);   // " beats" is the suffix
+            return showBeats (beats);   // " beats" is the suffix
         };
+        cycle.valueFromTextFunction = [] (const juce::String& t) { return parseBeats (t); };
         addAndMakeVisible (cycle);
         stepBeatButton.setTooltip ("1 step = ...\nSays what one step of the selected layer is: a beat, an 8th or a 16th. The Tempo and the Cycle change "
                                    "together, so the rhythm sounds the same, but the BPM is the real one.\n"
@@ -1710,6 +1940,7 @@ namespace gl
             {
                 checkpoint();
                 polyApplyPreset (poly, polyPresets()[(size_t) id - 1]);
+                setLoop (0.0, 0.0);
                 changed (true);
             }
         };
@@ -1807,7 +2038,8 @@ namespace gl
         addAndMakeVisible (addButton);
 
         accentToggle.setTooltip ("Accent bar starts\nThe first hit of every bar is louder (and a little bigger in the picture), so you hear where each bar starts.\n"
-                                 "Each layer follows its own bars: a layer with its own Length gets the accent each time it starts again.");
+                                 "Each layer follows its own bars: a layer with its own Length gets the accent each time it starts again.\n"
+                                 "To put an accent on another step, Ctrl + right click it in the step editor: a new bar starts there.");
         accentToggle.onClick = [this] { poly.accentFirst = accentToggle.getToggleState(); changed(); };
         addAndMakeVisible (accentToggle);
 
@@ -1826,6 +2058,7 @@ namespace gl
         const juce::String rampTip ("Speed up: goal\nThe tempo Speed up stops at. Lower than the Tempo = it slows down instead.");
         label (rampToLabel, "to", rampTip);
         rampTo.setSliderStyle (juce::Slider::LinearHorizontal);
+        rampTo.setScrollWheelEnabled (false);   // the wheel scrolls the page
         rampTo.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, 24);
         rampTo.setRange (1.0, 300.0, 1.0);
         rampTo.setTextValueSuffix (" BPM");
@@ -1857,6 +2090,7 @@ namespace gl
         const juce::String volumeTip ("Volume\nHow loud the polyrhythm is (all layers). Each layer also has its own volume.");
         label (volumeLabel, "Volume", volumeTip);
         volume.setSliderStyle (juce::Slider::LinearHorizontal);
+        volume.setScrollWheelEnabled (false);   // the wheel scrolls the page
         volume.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
         volume.setRange (0.0, 1.0, 0.01);
         volume.setDoubleClickReturnValue (true, 0.8);   // double-click = back to the default
@@ -1882,7 +2116,7 @@ namespace gl
         theme::primary (writeButton);
         writeButton.setTooltip ("Write to Play & Write\nWrites the polyrhythm into the phrase from the bar the cursor is in: "
                                 "each cycle (or bar of the layer the bar lines follow) becomes a bar with its time signature (4 beats = 4/4, "
-                                "3.5 = 7/8), and the rhythm's tempo and Speed up become tempo changes (not with Follow tempo); "
+                                "3 1/2 = 7/8), and the rhythm's tempo and Speed up become tempo changes (not with Follow tempo); "
                                 "after it, the bars and tempo go back to what they were. Each heard layer goes on its own "
                                 "string (at its Note), one note per hit, as long as the hit (Keep accents while writing: with the accents); with more layers "
                                 "than strings, layers that never hit at the same moment share a string. Groups that do not fit "
@@ -1994,6 +2228,7 @@ namespace gl
 
     void PolyrhythmPanel::selectLayer (int index)
     {
+        clearBox();   // Ctrl + C copies this layer now
         if (index != selectedLayer) tree.layerChanged();
         selectedLayer = std::clamp (index, 0, std::max (0, poly.numLayers - 1));
         showPattern();
@@ -2095,6 +2330,7 @@ namespace gl
         if (! text.startsWith ("POLY")) return false;
         checkpoint();
         poly = polyFromText (text.toStdString());
+        setLoop (0.0, 0.0);
         changed (true);
         refresh();
         for (const auto& line : juce::StringArray::fromLines (text))
@@ -2123,7 +2359,7 @@ namespace gl
             const bool fits = polySetStepBeats (*next, layer, choices[k].beats);
             const double bpm = poly.bpm * choices[k].beats / now;
             menu.addItem (k + 1, juce::String (choices[k].name) + ":  " + juce::String (bpm, 1).replace (".0", "") + " BPM"
-                                 + (fits ? ", cycle " + juce::String (next->cycleBeats, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " beats"
+                                 + (fits ? ", cycle " + showBeats (next->cycleBeats) + " beats"
                                          : juce::String (" (out of range)")),
                           fits, std::abs (now - choices[k].beats) < 1.0e-9);
         }
@@ -2132,7 +2368,10 @@ namespace gl
         {
             if (safe == nullptr || chosen == 0) return;
             safe->checkpoint();
+            const double was = polyLayerBeats (safe->poly, layer);
             if (! polySetStepBeats (safe->poly, layer, choices[chosen - 1].beats)) return;
+            const double longer = polyLayerBeats (safe->poly, layer) / was;   // the part that repeats stays the same music
+            safe->setLoop (safe->proc.polyLoopStart.load() * longer, safe->proc.polyLoopEnd.load() * longer);
             safe->changed (true);
             safe->refresh();   // the Tempo and Cycle boxes
         });
@@ -2238,6 +2477,8 @@ namespace gl
     bool PolyrhythmPanel::keyPressed (const juce::KeyPress& k)
     {
         const auto mods = k.getModifiers();
+        if (hasSelection() && k.getKeyCode() == juce::KeyPress::escapeKey) { clearBox(); return true; }
+        if (hasSelection() && (k.getKeyCode() == juce::KeyPress::deleteKey || k.getKeyCode() == juce::KeyPress::backspaceKey)) { silenceSelection(); return true; }
         if (k.getKeyCode() == juce::KeyPress::backspaceKey && ! tree.zoomed().empty())
         {
             // The step editor goes back one level (Whole cycle > Step 2 > Part 3 -> Step 2).
@@ -2249,6 +2490,8 @@ namespace gl
         if (! mods.isCommandDown()) return false;
         const int key = juce::CharacterFunctions::toLowerCase ((juce::juce_wchar) k.getKeyCode());
         if (key == 'd') { duplicateLayer (selectedLayer); return true; }
+        if (key == 'c') { if (const auto text = copyText(); text.isNotEmpty()) juce::SystemClipboard::copyTextToClipboard (text); return true; }
+        if (key == 'v') { pasteText (juce::SystemClipboard::getTextFromClipboard().replace ("\r\n", "\n").trim()); return true; }
         if (key == 'z' && ! mods.isShiftDown()) { undo(); return true; }
         if (key == 'y' || (key == 'z' && mods.isShiftDown())) { redo(); return true; }
         return false;
@@ -2256,20 +2499,194 @@ namespace gl
 
     void PolyrhythmPanel::duplicateLayer (int index)
     {
-        if (index < 0 || index >= poly.numLayers || poly.numLayers >= kMaxPolyLayers) return;
+        if (index < 0 || index >= poly.numLayers) return;
+        const auto same = poly.layers[(size_t) index];
+        insertLayer (index + 1, same);
+    }
+
+    void PolyrhythmPanel::insertLayer (int index, const PolyLayer& layer)
+    {
+        if (index < 0 || index > poly.numLayers || poly.numLayers >= kMaxPolyLayers) return;
         checkpoint();
-        for (int i = poly.numLayers; i > index + 1; --i)
+        for (int i = poly.numLayers; i > index; --i)
             poly.layers[(size_t) i] = poly.layers[(size_t) i - 1];
-        poly.layers[(size_t) index + 1] = poly.layers[(size_t) index];
+        poly.layers[(size_t) index] = layer;
         ++poly.numLayers;
         for (int c = 0; c < kMaxPolyLayers; ++c)   // the copy gets a colour no other layer has
             if (std::none_of (poly.layers.begin(), poly.layers.begin() + poly.numLayers, [c] (const PolyLayer& l) { return l.colour == c; }))
             {
-                poly.layers[(size_t) index + 1].colour = c;
+                poly.layers[(size_t) index].colour = c;
                 break;
             }
         changed (true);
-        selectLayer (index + 1);
+        selectLayer (index);
+    }
+
+    juce::String PolyrhythmPanel::copyText()
+    {
+        if (poly.numLayers <= 0) return {};
+        if (tree.hasSelection())
+        {
+            const double a = layerTime (tree.selectionFrom()), b = layerTime (tree.selectionTo());
+            copiedPart = { b - a, { polyPartOf (poly, selectedLayer, a, b) } };
+            showNote ("Copied. Point at a block here, or at a place in the lanes, and press Ctrl + V.");
+            return juce::String (polyPartToText (copiedPart));
+        }
+        if (hasBox())
+        {
+            copiedPart = {};
+            copiedPart.beats = box.to - box.from;
+            for (int i = box.first; i <= box.last; ++i)
+                copiedPart.rows.push_back (polyPartOf (poly, i, windowStart (i) + box.from, windowStart (i) + box.to));
+            showNote ("Copied. Point at the place in the lanes and press Ctrl + V.");
+            return juce::String (polyPartToText (copiedPart));
+        }
+        if (const auto block = tree.copyBlock(); block.isNotEmpty())
+        {
+            showNote ("Copied this block. Point at another one and press Ctrl + V.");
+            return block;
+        }
+        Polyrhythm one = poly;
+        one.numLayers = 1;
+        one.layers[0] = poly.layers[(size_t) selectedLayer];
+        showNote ("Copied layer " + juce::String (selectedLayer + 1) + ". Ctrl + V adds it as a new layer.");
+        return juce::String (polyToText (one));
+    }
+
+    void PolyrhythmPanel::pasteText (const juce::String& text)
+    {
+        if (text.length() > 100000) return;
+        if (PolyPart part; polyPartFromText (text.toStdString(), part)) { pastePart (part); return; }
+        const int place = std::min (poly.numLayers, selectedLayer + 1);
+        const bool full = poly.numLayers >= kMaxPolyLayers;
+        if (text.startsWith ("POLY ") && text.contains ("\nL "))   // without a layer in it, it is no copied layer
+        {
+            const auto from = polyFromText (text.toStdString());
+            if (from.numLayers < 1) return;
+            if (full) { showNote ("No room: there are " + juce::String (kMaxPolyLayers) + " layers already."); return; }
+            insertLayer (place, from.layers[0]);
+            showNote ("Pasted as layer " + juce::String (selectedLayer + 1) + ".");
+            return;
+        }
+        std::vector<PolyNode> steps;
+        const auto pattern = text.replaceCharacter ('\n', ' ').toStdString();   // copied over several lines
+        // Only a pattern's own signs: plain words on the clipboard are no rhythm (the reader takes any word as a hit).
+        if (text.isEmpty() || ! text.containsOnly ("0123456789xX-._()[]?, \t\n") || ! parsePolyPattern (pattern, steps) || steps.empty())
+        {
+            showNote ("Nothing to paste: copy a block or a layer first (Ctrl + C).");
+            return;
+        }
+        if (tree.overBlock())
+        {
+            PolyNode node = steps.front();
+            if (steps.size() > 1) { node = PolyNode(); node.parts = steps; }   // several steps: a group of them
+            showNote (tree.pasteBlock (node) ? "Pasted. Ctrl + Z takes it back." : "It does not fit here: too many hits.");
+            return;
+        }
+        if (steps.size() == 1) { showNote ("Point at a block of the step editor, then press Ctrl + V."); return; }
+        if (full) { showNote ("No room: there are " + juce::String (kMaxPolyLayers) + " layers already."); return; }
+        auto layer = polyDefaultLayer (poly.numLayers, 1);
+        if (! polySetPattern (layer, pattern)) { showNote ("That pattern has too many hits."); return; }
+        insertLayer (place, layer);
+        showNote ("Pasted the pattern as layer " + juce::String (selectedLayer + 1) + ".");
+    }
+
+    void PolyrhythmPanel::accentStep (const std::vector<int>& path)
+    {
+        if (path.empty() || poly.numLayers <= 0) return;
+        const auto& l = poly.layers[(size_t) selectedLayer];
+        const bool severalBars = l.loops > 1;
+        const int bar = severalBars ? path[0] : 0;
+        const size_t at = severalBars ? 1 : 0;   // where the step is in the path
+        const int step = path.size() > at ? path[at] : 0;
+        for (size_t k = at + 1; k < path.size(); ++k)
+            if (path[k] != 0) { showNote ("An accent starts a bar, so it goes on the first part of a step."); return; }
+        if (step == 0 && (bar == 0 || ! poly.accentFirst))
+        {
+            // The first step of a bar: its accent is the "Accent bar starts" switch.
+            const bool others = std::any_of (poly.layers.begin(), poly.layers.begin() + poly.numLayers, [] (const PolyLayer& o) { return o.loops > 1; });
+            if (poly.accentFirst && others) { showNote ("This step has an accent already. To end the accents of all bars, turn off Accent bar starts."); return; }
+            checkpoint();
+            poly.accentFirst = ! poly.accentFirst;
+            accentToggle.setToggleState (poly.accentFirst, juce::dontSendNotification);
+            changed (true);
+            showNote (poly.accentFirst ? "Accent: the first step of every bar is louder now." : "No accent on the first step.");
+            return;
+        }
+        checkpoint();
+        auto next = poly;
+        const bool add = step > 0;
+        if (! (add ? polySplitBar (next, selectedLayer, bar, step) : polyJoinBar (next, selectedLayer, bar)))
+        {
+            showNote (! add ? "These two bars do not fit into one: their steps have different sizes, or there are over " + juce::String (kMaxPolyGroup) + " of them."
+                            : "No bar can start here: a bar has 1 to " + juce::String (kMaxPolyGroup) + " steps, is a 16th or longer, and a layer has up to " + juce::String (kMaxPolyLoops) + " bars.");
+            return;
+        }
+        if (add) next.accentFirst = true;   // so it is heard
+        poly = next;
+        if (poly.layers[(size_t) selectedLayer].loops > 1) barToggle.setToggleState (true, juce::dontSendNotification);   // the bars it made
+        tree.layerChanged();   // its blocks are bars now, or steps again
+        changed (true);
+        accentToggle.setToggleState (poly.accentFirst, juce::dontSendNotification);
+        showNote (add ? "Accent: a new bar starts here. Ctrl + right click it again = no accent." : "No accent: the two bars are one again.");
+    }
+
+    void PolyrhythmPanel::pastePart (const PolyPart& part)
+    {
+        int layer = 0;
+        double at = 0.0;
+        // In the step editor: the selected layer, from the block under the mouse (more rows: the layers below it).
+        double share = 0.0;
+        const bool inTree = tree.pasteSpot (share);
+        if (inTree) layer = selectedLayer;
+        else if (! lanes.pastePlace (layer, at)) { showNote ("Point at a block, or at a place in the lanes, then press Ctrl + V."); return; }
+        const double length = polyLayerBeats (poly, selectedLayer);
+        const double beats = std::min (part.beats, inTree ? length * (1.0 - share) : windowLength() - at);   // not over the end of what is shown
+        const int count = std::min ((int) part.rows.size(), poly.numLayers - layer);
+        auto next = poly;
+        for (int i = 0; i < count; ++i)
+            if (! polyPutPart (next, layer + i, inTree ? layerTime (share) : windowStart (layer + i) + at, beats, part.rows[(size_t) i]))
+            {
+                showNote ("It does not fit into the steps of layer " + juce::String (layer + i + 1) + " there. Try the start of a step.");
+                return;
+            }
+        checkpoint();
+        poly = next;
+        changed();
+        if (inTree) tree.select (share, share + beats / length);
+        else        box = { layer, layer + count - 1, at, at + beats };
+        lanes.repaint();
+        showNote (beats < part.beats - 1.0e-6 ? "Pasted up to the end; the rest did not fit. Ctrl + Z takes it back."
+                  : count < (int) part.rows.size() ? "Pasted. There are not enough layers below for all of it. Ctrl + Z takes it back."
+                                                   : "Pasted. Ctrl + Z takes it back.");
+    }
+
+    double PolyrhythmPanel::layerTime (double share) const
+    {
+        return poly.layers[(size_t) selectedLayer].offset + share * polyLayerBeats (poly, selectedLayer);
+    }
+
+    void PolyrhythmPanel::silenceSelection()
+    {
+        checkpoint();
+        if (tree.hasSelection()) polySilencePart (poly, selectedLayer, layerTime (tree.selectionFrom()), layerTime (tree.selectionTo()));
+        else for (int i = box.first; i <= box.last; ++i) polySilencePart (poly, i, windowStart (i) + box.from, windowStart (i) + box.to);
+        changed();
+        lanes.repaint();
+        showNote ("Silent. Ctrl + Z takes it back.");
+    }
+
+    void PolyrhythmPanel::showNote (const juce::String& text)
+    {
+        clipNote = text;
+        tree.repaint();
+        juce::Component::SafePointer<PolyrhythmPanel> safe (this);
+        juce::Timer::callAfterDelay (3000, [safe, text]
+        {
+            if (safe == nullptr || safe->clipNote != text) return;
+            safe->clipNote.clear();
+            safe->tree.repaint();
+        });
     }
 
     void PolyrhythmPanel::addLayer()
@@ -2443,7 +2860,7 @@ namespace gl
         place (cycleLabel, 44);
         place (cycle, 128);
         place (stepBeatButton, 92);
-        place (presetBox, 150);
+        place (presetBox, juce::jlimit (112, 150, controls.getRight() - row.getX() - (146 + 124 + 2 * 8)));
         presetName.setBounds (presetBox.getBounds());   // over the preset box while a name is typed
         place (accentToggle, 146);
         place (followToggle, 124);

@@ -280,6 +280,13 @@ public:
     bool isPolyPlaying() const { return polyPlaying.load(); }
     // Where it is: polyPosition beats since Play (-1 = stopped) at polyPositionMs (Time::getMillisecondCounterHiRes),
     // moving polyBeatsPerMs; polyBpmNow = the tempo now (Speed up changes it).
+    // Loop part: only [polyLoopStart, polyLoopEnd) repeats (beats since Play), while the tab runs on its own clock (not with
+    // Play & Write or the DAW). Speed up and Gaps then count the rounds. End <= start = off.
+    void setPolyLoop (double start, double end) { polyLoopStart = start; polyLoopEnd = end; }
+    std::atomic<double> polyLoopStart { 0.0 }, polyLoopEnd { 0.0 };
+    std::atomic<bool>   polyLooping { false };   // it repeats a part now
+    std::atomic<int>    polyRound { 0 };         // how many times round it has been
+    static constexpr double kMinPolyLoop = 0.05;   // beats
     std::atomic<double> polyPosition { -1.0 }, polyPositionMs { 0.0 }, polyBeatsPerMs { 0.0 }, polyBpmNow { 0.0 };
 
     // The rhythms under the tab (Play & Write's Rhythm switch; the flags are in Phrase::rhythms): while Play or the DAW
@@ -440,6 +447,7 @@ private:
     int audioPolyVersion = -1;
     std::atomic<bool> polyPlaying { false }, polyRestart { false };
     double polyClock = 0.0;               // beats since Play
+    double polyLoopFrom = 0.0, polyLoopTo = 0.0;   // the part that repeats now (audio thread)
     uint32_t polyDice = 0x9e3779b9u;      // the dice for hits that play only sometimes (a small fixed generator)
     gl::PercussionVoices percussion;
     std::vector<float> polyMix;           // one block of the hits (mono), sized in prepareToPlay

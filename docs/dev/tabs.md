@@ -166,7 +166,7 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    `PolyLayer::length` beats, 0 = the cycle; Offset = a knob, `OffsetSlider`: drag, Shift = 8x finer; + Layer under the rows adds a 1-step layer; Ctrl + D = `duplicateLayer` (copy under the selected one, new colour); X removes any layer, 0 layers is allowed; Length box: Cycle / 3..15 sixteenths or eighths / 1..16 beats) looping on
    their own (a polymeter: 5 vs 7 on 16ths). Time is in beats everywhere (`polyLayerBeats`, the audio clock, `polyPosition`);
    `polyPeriod` = when all heard layers start together again (lcm in 1/`kPolyGrid` = 1/240240 beat = 1680 x 11 x 13, so 5s, 7s, 11s and 13s in a
-   beat fit; muted layers and, when no heard layer uses it, the cycle do not count); **Full period** switch: the lanes go
+   beat fit; muted layers and, when no heard layer uses it, the cycle do not count; a muted layer stands still in every picture: `windowStart (layer)`); **Full period** switch: the lanes go
    full width under the table and show `windowLength()` (the period, at most 256 beats) instead of one cycle (C1, C2... restart each period; only own lengths heard = the ruler counts their common unit, 1..35 sixteenths, total at the right); Length box =
    a unit sub-menu (`kLengthUnits`, `PolyLayer::lengthUnit` remembers it) x any count; a hit can play only sometimes
    (`PolyNode::chance` / `hitChance`, "3?50" in the pattern, right-click in the step editor; `Polyrhythm::rollOnce` false =
@@ -238,6 +238,21 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
   in the project) and calls `proc.polyChanged()`; the audio thread copies it with a try-lock. The panel reads
   `polyPosition` / `polyPositionMs` / `polyCyclesPerMs` and moves on smoothly between blocks (`VBlankAttachment`).
   Play stops when the tab is hidden or the window is closed (like the Reharm Lab's Play).
+  **Copy and paste** (`copyText` / `pasteText`, Ctrl + C / Ctrl + V, text on the clipboard): the step editor's block under the mouse as pattern
+  text (`RhythmTreeView::copyBlock` / `pasteBlock`: it takes the place of the block under the mouse), else the selected layer as a
+  one-layer `POLY 1` text (pasted as a new layer under the selected one). A pattern of several steps pasted beside the blocks = a new layer.
+  **The box** (`PolyrhythmPanel::box`, layers + beats into the part shown): a sideways drag in the lanes, snapped to the hits and rests of
+  its layers (`LanesView::unitsOf`). It goes first for Ctrl + C (`PART 1` text, `Midi/PolyPart`), Delete = `silenceSelection`.
+  The same in the step editor for the selected layer (`RhythmTreeView::select`, shares of the layer; `canSelect` = only in this tab: a plain click acts on mouse up there). One of the two at a time.
+  `polyPutPart` puts a stretch of time into a layer: groups stay when the hits fit into their parts, else the step is split anew (up to 31 parts, groups in groups); nothing outside moves.
+  **Beats are shown as fractions** (`polyBeatsText` / `polyBeatsFromText`: 14 1/2, -1/8), never decimals; BPM and seconds stay decimals.
+  **Add time after it** (menu of a bar in `BarsView`, `polyAddRest`): a silent bar of its own length, so no hit moves (a longer Cycle stretches every step).
+  **Accents** (Ctrl + right click a step: `accentStep`, `polySplitBar` / `polyJoinBar`): an accent is a bar start, so it splits the layer into bars of their own length (`ownBars`); nothing else is stored. On a bar start while `accentFirst` is off (and on step 1) it switches `accentFirst`.
+  The mouse wheel never changes a knob, slider or number box in this tab (`setScrollWheelEnabled (false)` on each): it scrolls the page.
+  **Loop part** (`setPolyLoop`, `polyLoopStart` / `polyLoopEnd` = beats since Play, not saved, like Play & Write's Loop section):
+  a drag in the lanes' ruler (`LanesView::snapped`: beats and every hit or rest of the layers you hear, Shift = free; a click there ends it, there is no switch); `renderPolyrhythm`
+  jumps back on the exact sample. While it repeats (`polyLooping`), Speed up and Gaps count `polyRound` instead of cycles
+  (`PolyrhythmPanel::cycleAt`). Only on the tab's own clock. Another rhythm (preset, flag, project) ends it; "1 step = ..." moves it along.
 - **Rhythms under the tab** (Play & Write's Rhythm switch, `rhythmToggle`): the flags are in the phrase (`Phrase::rhythms`,
   `rhythmOn`, `openRhythm`; text lines Y, W, w), so Undo, projects and snapshots have them. At most `kMaxRhythmFlags`. One flag is
   **open**: its rhythm is `proc.polyrhythm` (the Polyrhythm tab), its text in the phrase is empty; `proc.openRhythm (flag)` swaps

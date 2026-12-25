@@ -1,5 +1,6 @@
 #include "UI/RhythmTreeView.h"
 
+#include <tuple>
 #include <algorithm>
 #include <cmath>
 
@@ -194,6 +195,55 @@ namespace gl
         return out;
     }
 
+    std::pair<double, double> RhythmTreeView::zoomSpan() const
+    {
+        double at = 0.0, length = 1.0;
+        auto steps = source.treeSteps();
+        auto* list = &steps;
+        for (int index : zoom)
+        {
+            if (index >= (int) list->size()) break;
+            const auto [from, share] = topSpan (list == &steps ? source.topShares() : std::vector<double>(), (size_t) index, list->size());
+            at += length * from;
+            length *= share;
+            list = &(*list)[(size_t) index].parts;
+        }
+        return { at, length };
+    }
+
+    double RhythmTreeView::shareAt (float x) const
+    {
+        const auto [at, length] = zoomSpan();
+        return at + length * (double) juce::jlimit (0.0f, (float) getWidth() - 0.5f, x) / (double) std::max (1, getWidth());
+    }
+
+    std::pair<double, double> RhythmTreeView::cellAt (double share) const
+    {
+        const auto steps = source.treeSteps();
+        const auto shares = source.topShares();
+        const auto* list = &steps;
+        double at = 0.0, length = 1.0;
+        while (! list->empty())
+        {
+            size_t k = 0;
+            auto spanOf = [&] (size_t i) { return topSpan (list == &steps ? shares : std::vector<double>(), i, list->size()); };
+            while (k + 1 < list->size() && at + length * spanOf (k + 1).first <= share + 1.0e-12) ++k;
+            const auto [from, part] = spanOf (k);
+            at += length * from;
+            length *= part;
+            list = &(*list)[k].parts;
+        }
+        return { at, at + length };
+    }
+
+    bool RhythmTreeView::pasteSpot (double& share) const
+    {
+        if (! source.hasTree() || mouseAt.x < 0.0f || mouseAt.y < kTop - 4.0f) return false;
+        const double at = shareAt (mouseAt.x);
+        share = hasSelection() && at >= selFrom && at < selTo ? selFrom : cellAt (at).first;
+        return true;
+    }
+
     int RhythmTreeView::blockAt (juce::Point<float> p) const
     {
         const auto blocks = layoutBlocks();
@@ -204,6 +254,7 @@ namespace gl
 
     void RhythmTreeView::mouseMove (const juce::MouseEvent& e)
     {
+        mouseAt = e.position;
         hoverBlock = blockAt (e.position);
         repaint();
     }
@@ -232,20 +283,7 @@ namespace gl
                 if (blockOfHit.empty()) firstHit = blocks[(size_t) i].hit;
                 blockOfHit.push_back (i);   // the hits are numbered in the order of the blocks
             }
-            zoomAt = 0.0;
-            zoomShare = 1.0;
-            if (! zoom.empty())
-            {
-                auto steps = source.treeSteps();
-                auto* list = &steps;
-                for (int index : zoom)
-                {
-                    const auto [from, share] = topSpan (list == &steps ? source.topShares() : std::vector<double>(), (size_t) index, list->size());
-                    zoomAt += zoomShare * from;
-                    zoomShare *= share;
-                    list = &(*list)[(size_t) index].parts;
-                }
-            }
+            std::tie (zoomAt, zoomShare) = zoomSpan();
             shownKey = stillKey (hovered);
         }
         if (source.treeVersion() < 0) paintStill (g, hovered);
@@ -276,6 +314,33 @@ namespace gl
             g.drawText (floating.first, chip, juce::Justification::centred, false);
         }
 
+        // The selection, and (after a copy) a frame where Ctrl + V would put it.
+        if (hasSelection())
+        {
+            auto frame = [&] (double a, double z)
+            {
+                auto xOf = [&] (double share) { return (float) (juce::jlimit (0.0, 1.0, (share - zoomAt) / zoomShare) * (double) getWidth()); };
+                return juce::Rectangle<float>::leftTopRightBottom (xOf (a), card.getY(), xOf (z), card.getBottom());
+            };
+            if (const auto area = frame (selFrom, selTo); area.getWidth() > 0.5f)
+            {
+                g.setColour (juce::Colours::white.withAlpha (0.14f));
+                g.fillRoundedRectangle (area, 5.0f);
+                g.setColour (juce::Colours::white.withAlpha (0.9f));
+                g.drawRoundedRectangle (area.reduced (0.75f), 5.0f, 1.5f);
+            }
+            double at = 0.0;
+            if (const double copied = source.copiedShare(); copied > 0.0 && ! selecting && pasteSpot (at) && at != selFrom)
+            {
+                juce::Path line, dashed;
+                line.addRoundedRectangle (frame (at, at + copied).reduced (0.75f), 5.0f);
+                const float dashes[] { 5.0f, 4.0f };
+                juce::PathStrokeType (1.5f).createDashedStroke (dashed, line, dashes, 2);
+                g.setColour (juce::Colours::white);
+                g.fillPath (dashed);
+            }
+        }
+
         // The playhead, when it is inside the zoomed part: a soft glow, a line and a small marker on top.
         if (const double phase = source.playPhase(); phase >= zoomAt && phase < zoomAt + zoomShare)
         {
@@ -301,6 +366,7 @@ namespace gl
             for (size_t i = 0; i < path.size(); ++i) if (path[i].first.contains (mouse)) key[3] = (double) i;
         }
         for (int index : zoom) key.push_back (index);
+        key.push_back ((double) source.hintText().hashCode());   // the line on top (a short message after a copy)
         return key;
     }
 
@@ -455,7 +521,7 @@ namespace gl
         else
         {
             const auto number = source.hitName (b.hit) + (b.chance < 100 ? "  " + juce::String (b.chance) + "%" : juce::String());
-            names.addArray ({ number + "  (" + juce::String (b.beats, 3).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " beat)",
+            names.addArray ({ number + "  (" + juce::String (polyBeatsText (b.beats)) + " beat)",
                               number, juce::String (b.hit + 1) });
         }
         g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
@@ -471,12 +537,35 @@ namespace gl
         if (hovered && shown != 0) floating = { names[0], b.area };
     }
 
-    void RhythmTreeView::edit (const std::function<bool (std::vector<PolyNode>&)>& change)
+    bool RhythmTreeView::edit (const std::function<bool (std::vector<PolyNode>&)>& change)
     {
         auto steps = source.treeSteps();
-        if (! change (steps)) return;
+        if (! change (steps)) return false;
         tidy (steps);
-        source.storeTree (steps);
+        return source.storeTree (steps);
+    }
+
+    juce::String RhythmTreeView::copyBlock() const
+    {
+        const int i = source.hasTree() ? blockAt (mouseAt) : -1;
+        if (i < 0) return {};
+        auto steps = source.treeSteps();
+        const auto* node = nodeAt (steps, layoutBlocks()[(size_t) i].path);
+        return node == nullptr ? juce::String() : juce::String (polyPatternText ({ *node }));
+    }
+
+    bool RhythmTreeView::pasteBlock (const PolyNode& pasted)
+    {
+        const int i = source.hasTree() ? blockAt (mouseAt) : -1;
+        if (i < 0) return false;
+        const auto path = layoutBlocks()[(size_t) i].path;
+        return edit ([&] (std::vector<PolyNode>& steps)
+        {
+            auto* node = nodeAt (steps, path);
+            if (node == nullptr) return false;
+            *node = pasted;
+            return true;
+        });
     }
 
     void RhythmTreeView::split (const Path& path)
@@ -580,12 +669,23 @@ namespace gl
         for (const auto& [box, path] : crumbs())
             if (box.contains (at)) { zoomTo (path); return; }
         const int i = blockAt (at);
+        const bool right = e.mods.isPopupMenu();
+        pressed = selecting = false;
+        mouseAt = at;
+        if (source.canSelect() && source.hasTree() && at.y >= kTop - 4.0f && ! right && ! e.mods.isAnyModifierKeyDown())
+        {
+            // A click or a drag? The button going up tells.
+            pressed = true;
+            pressX = at.x;
+            pressedPath = i >= 0 ? layoutBlocks()[(size_t) i].path : Path();
+            return;
+        }
         if (i < 0) return;
         const auto b = layoutBlocks()[(size_t) i];
-        const bool right = e.mods.isPopupMenu();
         // Shift: the beats around it (its group) get one more / one fewer. Alt: the beat itself gets more / fewer parts.
         if (e.mods.isShiftDown()) { if (right) remove (b.path); else addBeside (b.path); return; }
         if (e.mods.isAltDown())   { if (right) fewerParts (b.path); else split (b.path); return; }
+        if (right && e.mods.isCtrlDown()) { source.accentClicked (b.path); return; }
         if (right)
         {
             // A right click on a hit: how often it plays, 100 -> 75 -> 50 -> 25 -> 100 %.
@@ -602,8 +702,32 @@ namespace gl
             return;
         }
         if (b.group && e.mods.isCommandDown()) { zoomTo (b.path); return; }   // Ctrl + click: open the group
-        if (b.group) { toggleGroupRests (b.path); return; }                   // all its hits silent / sound
-        const auto path = b.path;
+        plainClick (b.path);
+    }
+
+    void RhythmTreeView::mouseDrag (const juce::MouseEvent& e)
+    {
+        if (! pressed || (! selecting && std::abs (e.position.x - pressX) < 5.0f)) return;
+        selecting = true;
+        mouseAt = e.position;
+        const auto a = cellAt (shareAt (pressX)), b = cellAt (shareAt (e.position.x));
+        select (std::min (a.first, b.first), std::max (a.second, b.second));
+    }
+
+    void RhythmTreeView::mouseUp (const juce::MouseEvent&)
+    {
+        const bool wasPressed = pressed, wasSelecting = selecting;
+        pressed = selecting = false;
+        if (wasSelecting) source.selectionMade();
+        else if (wasPressed && ! pressedPath.empty()) plainClick (pressedPath);
+    }
+
+    void RhythmTreeView::plainClick (const Path& path)
+    {
+        auto now = source.treeSteps();
+        const auto* clicked = nodeAt (now, path);
+        if (clicked == nullptr) return;
+        if (! clicked->parts.empty()) { toggleGroupRests (path); return; }   // all its hits silent / sound
         edit ([&path] (std::vector<PolyNode>& steps)
         {
             auto* node = nodeAt (steps, path);
