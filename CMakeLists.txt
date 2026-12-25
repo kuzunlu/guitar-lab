@@ -65,12 +65,14 @@ add_library(GuitarLabCore STATIC
     Source/Midi/Polyrhythm.cpp
     Source/Midi/RhythmTree.cpp
     Source/Midi/RhythmTrack.cpp
+    Source/Midi/SongTab.cpp
     Source/Tracking/PitchDetector.cpp
     Source/Tracking/Spectrum.cpp
     Source/Tracking/Calibration.cpp
     Source/Tracking/GuitarTracker.cpp
     Source/Tracking/PolyTracker.cpp
     Source/Tracking/NoteLearner.cpp
+    Source/Tracking/SongChords.cpp
 )
 target_include_directories(GuitarLabCore PUBLIC Source)
 
@@ -98,6 +100,7 @@ target_sources(GuitarLab PRIVATE
     Source/PluginEditor.cpp
     Source/Audio/PluckSynth.cpp
     Source/Audio/PercussionVoices.cpp
+    Source/Audio/SongPlayer.cpp
     Source/UI/FretboardComponent.cpp
     Source/UI/PianoComponent.cpp
     Source/UI/InstrumentBar.cpp
@@ -111,6 +114,7 @@ target_sources(GuitarLab PRIVATE
     Source/UI/TonnetzView.cpp
     Source/UI/PolyrhythmPanel.cpp
     Source/UI/RhythmTreeView.cpp
+    Source/UI/SongPanel.cpp
 )
 
 target_compile_definitions(GuitarLab PUBLIC

@@ -8,6 +8,7 @@
 #include "UI/PolyrhythmPanel.h"
 #include "UI/ReharmPanel.h"
 #include "UI/ShapesPanel.h"
+#include "UI/SongPanel.h"
 #include "UI/Theme.h"
 #include "UI/Tooltip.h"
 #include "UI/TrackerPanel.h"
@@ -27,7 +28,7 @@ public:
     bool keyPressed (const juce::KeyPress&) override;   // Ctrl + Z / Ctrl + Y (Ctrl + Shift + Z) on every tab
 
 private:
-    enum Tab { TrackerTab = 0, PlayTab = 1, ShapesTab = 2, ReharmTab = 3, TrainerTab = 4, PolyTab = 5 };
+    enum Tab { TrackerTab = 0, PlayTab = 1, ShapesTab = 2, ReharmTab = 3, TrainerTab = 4, PolyTab = 5, SongTab = 6 };
 
     // TabbedComponent only tells subclasses when the tab changes.
     struct Tabs : public juce::TabbedComponent
@@ -46,7 +47,7 @@ private:
         std::function<void (int)> onChange;
         void currentTabChanged (int index, const juce::String&) override
         {
-            if (auto* b = getTabButton (index); b != nullptr && ! shown.isEmpty())
+            if (auto* b = getTabButton (index); b != nullptr && ! shown.isEmpty() && isShowing())
             {
                 from = shown;
                 to = b->getBounds().toFloat().reduced (0.0f, 3.0f);
@@ -134,6 +135,7 @@ private:
     gl::TrainerPanel       trainerPanel;
     gl::TrackerPanel       trackerPanel;
     gl::PolyrhythmPanel    polyPanel;
+    gl::SongPanel          songPanel;
     Tabs tabs;
     HeaderTabs headerTabs;                // the tab buttons, in the header
     juce::Label chordName;                // chord analyser, in the header at the right of the tabs

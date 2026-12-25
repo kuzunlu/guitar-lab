@@ -142,6 +142,28 @@ namespace
         return out;
     }
 
+    // A made-up song (C Am F G, a second of silence first), 33 s, 120 BPM.
+    void writeSong (const juce::File& wav)
+    {
+        wav.deleteFile();
+        constexpr double rate = 44100.0;
+        const std::vector<std::vector<int>> chords { { 36, 48, 52, 55, 60, 64 }, { 33, 45, 52, 57, 60, 64 }, { 29, 41, 48, 53, 57, 60 }, { 31, 43, 47, 50, 55, 59 } };
+        juce::AudioBuffer<float> audio (2, (int) (rate * 33.0));
+        audio.clear();
+        for (int b = 0; b < 64; ++b)
+            for (int note : chords[(size_t) (b / 4 % 4)])
+                for (int i = 0; i < 22050; ++i)
+                {
+                    float v = 0.0f;
+                    for (int h = 1; h < 6; ++h) v += (float) (0.03 / h * std::sin (6.283185307 * 440.0 * std::pow (2.0, (note - 69) / 12.0) * h * i / rate) * std::exp (-2.0 * i / rate));
+                    for (int c = 0; c < 2; ++c) audio.addSample (c, 44100 + b * 22050 + i, v);
+                }
+        juce::WavAudioFormat format;
+        std::unique_ptr<juce::OutputStream> out = wav.createOutputStream();
+        if (auto writer = format.createWriterFor (out, juce::AudioFormatWriterOptions().withSampleRate (rate).withNumChannels (2).withBitsPerSample (16)))
+            writer->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples());
+    }
+
     std::vector<float> silence (double seconds) { return std::vector<float> ((size_t) (seconds * 48000.0), 0.0f); }
 
     NoteEvent note (int string, int fret, double start, double length, Technique t = Technique::Normal)
@@ -306,9 +328,9 @@ namespace
     }
 
     // Exercise the real editor without a desktop window, sound device or user presets.
-    // part: 0 = everything, 1..7 = one part (they do not need each other, so they can run at the same time, each with its
+    // part: 0 = everything, 1..8 = one part (they do not need each other, so they can run at the same time, each with its
     // own output folder): 1 = Guitar -> MIDI and Play & Write, 2 = shapes and Reharm Lab, 3 = Polyrhythm, 4 = the rest, 5, 6 and 7 = more
-    // random clicks on the step editor.
+    // random clicks on the step editor, 8 = Song Chords.
     int checkEditor (GuitarLabProcessor& proc, std::unique_ptr<juce::AudioProcessorEditor>& ed, int part)
     {
         auto runs = [part] (int which) { return part == 0 || part == which; };
@@ -1102,6 +1124,9 @@ namespace
                     // Bar view: a switch that only shows the bars of the selected layer; the clicks on them change only that layer.
                     auto* rhythmPanel = dynamic_cast<PolyrhythmPanel*> (polyPanel);
                     rhythmPanel->selectLayer (0);
+                    check (findComp<juce::TextButton> (polyPanel, [] (juce::TextButton& b)
+                           { return b.getTooltip().startsWith ("Play / Stop") && b.getProperties()["look"].toString() == "round" && b.getWidth() == 40 && b.getHeight() == 40; }) != nullptr,
+                           "Play is the round button of Play & Write");
                     auto* strip = findComp<BarsView> (polyPanel, [] (BarsView&) { return true; });
                     auto* barView = findComp<juce::ToggleButton> (polyPanel, [] (juce::ToggleButton& b) { return b.getButtonText() == "Bar view"; });
                     check (strip != nullptr && ! strip->isVisible() && barView != nullptr && ! barView->getToggleState(), "Bar view is off at first");
@@ -1586,6 +1611,162 @@ namespace
             }
         }
         }
+        if (runs (8))
+        {
+            // Song Chords: a made-up song file (C Am F G, two beats of silence first) from the file to the tab.
+            tabs->setCurrentTabIndex (6);
+            pump (50);
+            auto* song = findComp<SongPanel> (root, [] (auto&) { return true; });
+            auto* view = findComp<SongView> (root, [] (auto&) { return true; });
+            check (song != nullptr && view != nullptr, "Song Chords panel not found");
+            picture ("song-empty");
+            const auto wav = outDir.getChildFile ("Made-up song.wav");
+            writeSong (wav);
+            auto wait = [&] { for (int i = 0; i < 400 && proc.songPlayer.job != nullptr; ++i) { pump (25); song->timerTick(); } pump (60); };
+            song->openFile (outDir.getChildFile ("not there.wav"));
+            check (proc.song.beats.empty() && proc.work.songProblem.isNotEmpty(), "song: a missing file is reported");
+            song->openFile (wav);
+            check (proc.songPlayer.job != nullptr, "song: the analysis runs on its own thread");
+            wait();
+            auto names = [&] { juce::StringArray n; for (auto& c : proc.song.chords) if (! c.name.empty()) n.add (juce::String (c.name)); return n.joinIntoString (" "); };
+            check (names() == "C Am F G C Am F G C Am F G C Am F G", ("song: chords " + names()).toRawUTF8());
+            check (std::abs (proc.song.bpm - 120.0) < 2.0 && proc.song.beatsPerBar == 4, "song: tempo");
+            song->timerTick();
+            wait();
+            check (proc.songPlayer.isOpen() && ! proc.work.songPeaks.empty(), "song: ready to play, with its picture");
+            picture ("song-chords");
+            writePng (snap (*root), "song-small-window.png");
+            {
+                // The smallest window: every tab name in the header can be read in full.
+                int tabNames = 0, cut = 0;
+                std::function<void (juce::Component&)> look = [&] (juce::Component& c)
+                {
+                    if (auto* b = dynamic_cast<juce::TabBarButton*> (&c); b != nullptr && b->isVisible() && b->getHeight() > 0)
+                    {
+                        ++tabNames;
+                        const auto font = b->getLookAndFeel().getTabButtonFont (*b, (float) b->getHeight());
+                        if (juce::GlyphArrangement::getStringWidthInt (font, b->getButtonText()) > b->getTextArea().getWidth()) ++cut;
+                    }
+                    for (auto* child : c.getChildren()) look (*child);
+                };
+                look (*root);
+                check (tabNames >= 7 && cut == 0, ("song: " + juce::String (cut) + " of " + juce::String (tabNames) + " tab names cut off").toRawUTF8());
+            }
+
+            // Playing: the sound comes out, the green line moves, the chord is shown.
+            auto* play = button (song, "Play");
+            click (play, "song play");
+            pump (300);
+            float loud = 0.0f;
+            for (int n = 0; n < 300; ++n)
+            {
+                juce::AudioBuffer<float> buf (2, 512);
+                buf.clear();
+                juce::MidiBuffer midi;
+                proc.processBlock (buf, midi);
+                loud = std::max (loud, buf.getMagnitude (0, 512));
+                if (n % 20 == 0) pump (5);
+            }
+            song->timerTick();
+            check (loud > 0.02f && view->playhead > 1.0 && view->sounding >= 0, "song: plays and moves");
+            check (! song->marks().empty(), "song: the shape is on the neck");
+            check (play != nullptr && play->getButtonText() == "Stop", "song: the button shows Stop while it plays");
+            picture ("song-playing");
+            std::thread audioRuns ([&proc] { for (int n = 0; n < 60; ++n) { juce::AudioBuffer<float> buf (2, 512); buf.clear(); juce::MidiBuffer midi; proc.processBlock (buf, midi); juce::Thread::sleep (3); } });
+            click (play, "song stop");
+            audioRuns.join();
+            song->timerTick();
+            check (! proc.songPlayer.isPlaying(), "song: stops");
+
+            // Changes by hand, each one Undo step.
+            view->setView (0.0, 60.0);
+            auto mouse = [&] (juce::Point<float> at, juce::Point<float> from, int clicks, bool right = false)
+            {
+                const auto now = juce::Time::getCurrentTime();
+                return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at,
+                                         right ? juce::ModifierKeys::rightButtonModifier : juce::ModifierKeys::leftButtonModifier,
+                                         1.0f, 0.0f, 0.0f, 0.0f, 0.0f, view, view, now, from, now, clicks, at != from);
+            };
+            const auto first = std::find_if (proc.song.chords.begin(), proc.song.chords.end(), [] (auto& c) { return c.name == "Am"; }) - proc.song.chords.begin();
+            const auto card = view->cardArea ((int) first).getCentre();
+            view->mouseDown (mouse (card, card, 1));
+            view->mouseUp (mouse (card, card, 1));
+            check (proc.work.songSelected == (int) first, "song: a click selects a card");
+            picture ("song-selected");
+            auto* own = findComp<juce::TextEditor> (song, [] (juce::TextEditor& t) { return t.getTooltip().startsWith ("Own name"); });
+            if (own != nullptr)
+            {
+                own->setText ("nonsense");
+                own->onReturnKey();
+                check (proc.song.chords[(size_t) first].name == "Am", "song: a name that is no chord changes nothing");
+                own->setText ("Am7");
+                own->onReturnKey();
+                check (proc.song.chords[(size_t) first].name == "Am7" && names().contains ("Am "), "song: only this card gets the new name");
+                if (auto* every = toggle (song, "Change every one like it"))
+                {
+                    every->setToggleState (true, juce::dontSendNotification);
+                    view->mouseDown (mouse (view->cardArea ((int) first + 1).getCentre(), view->cardArea ((int) first + 1).getCentre(), 1));
+                    own->setText ("Fmaj7");
+                    own->onReturnKey();
+                    check (! names().contains ("F ") && names().contains ("Fmaj7"), "song: every card like it");
+                    every->setToggleState (false, juce::dontSendNotification);
+                }
+            }
+            else check (false, "song: own name box not found");
+            const auto cards = proc.song.chords.size();
+            view->mouseDoubleClick (mouse (card, card, 2));
+            check (proc.song.chords.size() == cards + 1, "song: double-click cuts a card in two");
+            ed->keyPressed (juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0));
+            check (proc.song.chords.size() == cards, "song: Undo");
+            const juce::Point<float> edge (view->xOf (proc.song.chords[(size_t) first].end), card.y);
+            const double was = proc.song.chords[(size_t) first].end;
+            view->mouseDown (mouse (edge, edge, 1));
+            view->mouseDrag (mouse (edge.translated (-32.0f, 0.0f), edge, 1));
+            view->mouseUp (mouse (edge.translated (-32.0f, 0.0f), edge, 1));
+            check (std::abs (proc.song.chords[(size_t) first].end - (was - 0.5)) < 0.06, "song: dragging the line moves the change one beat");
+            ed->keyPressed (juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0));
+            check (std::abs (proc.song.chords[(size_t) first].end - was) < 0.001, "song: Undo puts the line back");
+            click (button (song, "x 2"), "double tempo");
+            check (std::abs (proc.song.bpm - 240.0) < 4.0, "song: x 2");
+            click (button (song, "/ 2"), "half tempo");
+            const int one = proc.song.firstDownbeat;
+            for (int i = 0; i < 4; ++i) click (button (song, "Move the 1"), "move the 1");
+            check (proc.song.firstDownbeat == one && std::abs (proc.song.bpm - 120.0) < 2.0, "song: / 2, and the 1 comes round");
+
+            // Saved with a project; a snapshot has the chords but not the folder.
+            juce::MemoryBlock state;
+            proc.getStateInformation (state);
+            const auto text = songToText (proc.song);
+            check (! proc.snapshotText().contains ("songPath") && proc.snapshotText().contains ("songName"), "song: no folder in a snapshot");
+            proc.song = {};
+            proc.songPath.clear();
+            proc.setStateInformation (state.getData(), (int) state.getSize());
+            pump (100);
+            wait();
+            check (songToText (proc.song) == text && proc.songPath == wav.getFullPathName(), "song: comes back with the project");
+
+            // Into the tab, at the real times: the first chord on beat 1, the song's tempo.
+            const auto phraseBefore = phraseToText (proc.phrase);
+            click (button (song, "Write to Play & Write"), "write song");
+            pump (100);
+            check (tabs->getCurrentTabIndex() == 1, "song: Play & Write opens");
+            check (proc.phrase.barCount() >= 16 && std::abs (proc.params.getRawParameterValue (ParamIDs::internalBpm)->load() - 120.0f) <= 1.0f, "song: bars and tempo written");
+            picture ("song-written");
+            ed->keyPressed (juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0));
+            check (phraseToText (proc.phrase) == phraseBefore, "song: Undo brings the phrase back");
+            tabs->setCurrentTabIndex (6);
+            click (button (song, "To Reharm Lab"), "song to reharm");
+            check (tabs->getCurrentTabIndex() == 3 && proc.reharmInput.contains ("Am7"), "song: Reharm Lab gets the chords");
+            tabs->setCurrentTabIndex (6);
+            song->openFile (wav);
+            click (button (song, "Cancel"), "cancel");
+            wait();
+            check (songToText (proc.song) == text, "song: Cancel keeps the song from before");
+            ed->setSize (1320, 860);
+            pump (60);
+            picture ("song-wide");
+            writePng (snap (*root), "song-window.png");
+        }
         std::printf ("Editor checks: %d failures\n", failures);
         return failures == 0 ? 0 : 1;
     }
@@ -1792,6 +1973,29 @@ int main (int argc, char** argv)
         pump (60);
         writePng (poly->createComponentSnapshot (poly->getLocalBounds()), "m-polymeter.png");
         proc->setPolyPlaying (false);
+    }
+
+    // ---------------------------------------------------------------- Song Chords
+    tabs->setCurrentTabIndex (6);
+    if (auto* song = findComp<SongPanel> (root, [] (auto&) { return true; }))
+    {
+        const auto wav = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("GuitarLabSong", ".wav");
+        writeSong (wav);
+        song->openFile (wav);
+        for (int i = 0; i < 400 && proc->songPlayer.job != nullptr; ++i) { pump (25); song->timerTick(); }
+        proc->songName = "My song";
+        song->refresh();
+        if (auto* view = findComp<SongView> (root, [] (auto&) { return true; }))
+            for (int i = 0; i < (int) proc->song.chords.size(); ++i)
+                if (proc->song.chords[(size_t) i].name == "F") { view->onSelect (i); break; }
+        pump (100);
+        writePng (snap (*root), "19-song-chords.png");
+        writePng (snap (*root), "m-song.png", { 0, 0, 1320, 860 });
+        proc->songPlayer.close();
+        proc->song = {};
+        proc->songPath.clear();
+        song->refresh();
+        wav.deleteFile();
     }
 
     // ---------------------------------------------------------------- 5. Trainer

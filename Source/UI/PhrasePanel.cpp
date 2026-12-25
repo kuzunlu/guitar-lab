@@ -4256,6 +4256,22 @@ namespace gl
                                                                             : " chords added at the cursor"), juce::dontSendNotification);
     }
 
+    void PhrasePanel::writeSong (const SongPhrase& song, const juce::String& name)
+    {
+        pushUndo();
+        if (auto* p = proc.params.getParameter (ParamIDs::internalBpm))
+            p->setValueNotifyingHost (p->convertTo0to1 ((float) song.firstBpm));
+        proc.loopStart = 0.0;
+        proc.loopEnd = 0.0;
+        tab.cursor = 0.0;
+        restorePhrase (phraseToText (song.phrase));
+        updateLoopButton();
+        juce::String status (juce::String (song.written) + " chords of \"" + name + "\" written at their real times (the phrase was replaced; Undo brings it back)");
+        if (! song.phrase.tempos.empty()) status << ". The tempo follows the recording";
+        if (song.leftOut > 0) status << ". Left out: " << song.leftOut << " (no shape on this tuning, or past bar 512)";
+        statusLabel.setText (status + ".", juce::dontSendNotification);
+    }
+
     void PhrasePanel::writePolyrhythm (const Polyrhythm& poly, int cycles, bool asHeard, bool accents)
     {
         // From the cursor's bar line: each cycle becomes a bar (its time signature), the rhythm's tempo the phrase's.

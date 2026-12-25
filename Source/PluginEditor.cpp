@@ -12,7 +12,8 @@ GuitarLabEditor::GuitarLabEditor (GuitarLabProcessor& p)
       reharmPanel (p, fretboard, piano),
       trainerPanel (p),
       trackerPanel (p),
-      polyPanel (p)
+      polyPanel (p),
+      songPanel (p)
 {
     proc.discardPendingUiEvents();
     setLookAndFeel (&lnf);
@@ -29,6 +30,7 @@ GuitarLabEditor::GuitarLabEditor (GuitarLabProcessor& p)
     tabs.addTab ("Reharm Lab",    theme::panel, &reharmPanel,  false);
     tabs.addTab ("Trainer",       theme::panel, &trainerPanel, false);
     tabs.addTab ("Polyrhythm & Polymeter", theme::panel, &polyPanel, false);
+    tabs.addTab ("Song Chords",   theme::panel, &songPanel,    false);
     for (int i = 0; i < tabs.getNumTabs(); ++i)
         headerTabs.addTab (tabs.getTabNames()[i], theme::background, -1);
     headerTabs.getTabButton (TrackerTab)->setTooltip (
@@ -53,6 +55,9 @@ GuitarLabEditor::GuitarLabEditor (GuitarLabProcessor& p)
         "5:4, 2 to 8... in the same time) and polymeters (groups that loop on their own, like 5 against 7 on 16ths). "
         "Split steps into faster parts. See them as polygons and lanes, hear them, learn how to count them (slow to fast), "
         "and write them into Play & Write.");
+    headerTabs.getTabButton (SongTab)->setTooltip (
+        "Song Chords\nOpen a song file and get its chords as cards, at their real times. Play along with the shapes on the neck, "
+        "correct a chord with a click, and write them all into Play & Write.");
     tabs.setTabBarDepth (0);                       // the buttons are in the header (headerTabs)
     tabs.getTabbedButtonBar().setVisible (false);
     headerTabs.onChange = [this] (int index) { tabs.setCurrentTabIndex (index); };
@@ -163,6 +168,17 @@ GuitarLabEditor::GuitarLabEditor (GuitarLabProcessor& p)
         phrasePanel.writeChords (chords, replace);
         tabs.setCurrentTabIndex (PlayTab);
     };
+    songPanel.onDisplayChanged    = [this] { if (currentTab() == SongTab) updateDisplay(); };
+    songPanel.onWrite             = [this] (const gl::SongPhrase& song)
+    {
+        phrasePanel.writeSong (song, proc.songName);
+        tabs.setCurrentTabIndex (PlayTab);
+    };
+    songPanel.onSendChords        = [this] (const juce::String& chords)
+    {
+        reharmPanel.setProgression (chords);
+        tabs.setCurrentTabIndex (ReharmTab);
+    };
     trainerPanel.onDisplayChanged = [this] { updateDisplay(); };
     trackerPanel.onDisplayChanged = [this] { if (currentTab() == TrackerTab) updateDisplay(); };
     shapesPanel.onDisplayChanged  = [this] { if (currentTab() == ShapesTab) updateDisplay(); };
@@ -211,6 +227,7 @@ void GuitarLabEditor::reloadAll()
     phrasePanel.restoreUi();
     trackerPanel.restoreUi();
     polyPanel.restoreUi();
+    songPanel.restoreUi();
     tabs.setCurrentTabIndex (juce::jlimit (0, tabs.getNumTabs() - 1, (int) proc.uiState.getProperty ("tab", (int) TrackerTab)));
     headerTabs.setCurrentTabIndex (currentTab(), false);
     instrumentBar.refresh();
@@ -239,6 +256,7 @@ void GuitarLabEditor::instrumentChanged()
         phrasePanel.refresh();
         trackerPanel.refresh();
         polyPanel.refresh();   // its To tab boxes list this guitar's strings
+        songPanel.refresh();   // its chord shapes
         resized(); // the fretboard height depends on the string count
     }
     updateDisplay();
@@ -274,6 +292,15 @@ void GuitarLabEditor::updateDisplay()
             marks = reharmPanel.marks();
             boardLayer = scale;
             pianoLayer = reharmPanel.chordLayer().empty() ? scale : reharmPanel.chordLayer();
+            fretboard.setHeatMap ({});
+            fretboard.setFretRangeHighlight (-1, -1);
+            fretboard.setShowAllNoteNames (instrumentBar.showAllNames());
+            break;
+
+        case SongTab:
+            marks = songPanel.marks();
+            boardLayer = scale;
+            pianoLayer = songPanel.chordLayer().empty() ? scale : songPanel.chordLayer();
             fretboard.setHeatMap ({});
             fretboard.setFretRangeHighlight (-1, -1);
             fretboard.setShowAllNoteNames (instrumentBar.showAllNames());
@@ -394,6 +421,14 @@ void GuitarLabEditor::applyStep (const GuitarLabProcessor::PanelWork::AppStep& s
         || ! std::equal (now.reharm.result.begin(), now.reharm.result.end(), step.reharm.result.begin(),
                          [] (const gl::TimedChord& x, const gl::TimedChord& y) { return x.chord == y.chord && x.beats == y.beats && x.substituted == y.substituted; }))
         reharmPanel.restore (step.reharm);
+    if (gl::songToText (proc.song) != step.song || proc.songPath != step.songPath)
+    {
+        proc.song = gl::songFromText (step.song);
+        proc.songPath = step.songPath;
+        proc.songName = step.songName;
+        proc.work.songProblem.clear();
+        songPanel.refresh();
+    }
     if (step.tab >= 0 && step.tab < tabs.getNumTabs() && step.tab != currentTab())
         tabs.setCurrentTabIndex (step.tab);
     updateDisplay();
@@ -410,6 +445,7 @@ bool GuitarLabEditor::keyPressed (const juce::KeyPress& k)
             return false;
         if (currentTab() == PlayTab) { phrasePanel.togglePlay(); return true; }
         if (currentTab() == PolyTab) { polyPanel.togglePlay(); return true; }
+        if (currentTab() == SongTab) { songPanel.togglePlay(); return true; }
         return false;
     }
     if (! mods.isCommandDown()) return false;
@@ -461,6 +497,7 @@ void GuitarLabEditor::timerCallback()
         offerCrashedCopy();
     }
     phrasePanel.timerTick();
+    songPanel.timerTick();
     trackerPanel.timerTick(); // always: the frame queue must be emptied even when the tab is hidden
 }
 
@@ -517,6 +554,7 @@ int GuitarLabEditor::panelHeight (int width)
         case PlayTab:    return phrasePanel.heightFor (width);
         case TrainerTab: return 330;
         case PolyTab:    return polyPanel.heightFor (width);
+        case SongTab:    return songPanel.heightFor (width);
         default:         return 400;
     }
 }
@@ -543,10 +581,21 @@ void GuitarLabEditor::layoutPage()
 
     // The header: the tabs after the logo, the chord name in the space up to the version number.
     const int tabsX = instrumentBar.logoRight() + 16, headEnd = instrumentBar.headerRightStart();
-    int tabsWidth = 0;
-    for (int i = 0; i < headerTabs.getNumTabs(); ++i)
-        if (auto* b = headerTabs.getTabButton (i)) tabsWidth += b->getBestTabLength (32) + 2;
-    tabsWidth = juce::jmin (tabsWidth + 8, headEnd - tabsX - 120);
+    const int tabsRoom = headEnd - tabsX - 120;
+    auto tabsWidthWith = [&] (const juce::StringArray& names)
+    {
+        int w = 8;
+        for (int i = 0; i < headerTabs.getNumTabs(); ++i)
+            if (auto* b = headerTabs.getTabButton (i))
+                w += juce::GlyphArrangement::getStringWidthInt (lnf.getTabButtonFont (*b, 32.0f), names[i]) + 32;
+        return w;
+    };
+    // Short names when the window is too narrow for the full ones.
+    static const juce::StringArray shortNames { "Guitar -> MIDI", "Play & Write", "Shapes", "Reharm", "Trainer", "Polyrhythm", "Song" };
+    const auto fullNames = tabs.getTabNames();
+    const auto& names = tabsWidthWith (fullNames) <= tabsRoom ? fullNames : shortNames;
+    for (int i = 0; i < headerTabs.getNumTabs(); ++i) headerTabs.setTabName (i, names[i]);
+    const int tabsWidth = juce::jmin (tabsWidthWith (names), tabsRoom);
     headerTabs.setBounds (tabsX, (gl::InstrumentBar::kHeaderHeight - 38) / 2, tabsWidth, 38);
     chordName.setBounds (headerTabs.getRight() + 12, 0, juce::jmax (0, headEnd - headerTabs.getRight() - 24), gl::InstrumentBar::kHeaderHeight);
 }

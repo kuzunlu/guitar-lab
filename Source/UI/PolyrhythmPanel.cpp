@@ -1622,6 +1622,7 @@ namespace gl
                                "To hear it under your tab, turn on Rhythm in Play & Write: while that plays, this picture runs with it and "
                                "Stop stops it.");
         playButton.onClick = [this] { togglePlay(); };
+        playButton.getProperties().set ("look", "round");   // the same button as in Play & Write
         addAndMakeVisible (playButton);
         flagLabel.setColour (juce::Label::textColourId, theme::rhythmMark);
         flagLabel.setTooltip ("The rhythm you edit here\nYour tab in Play & Write has several rhythms, one at each pink flag. "
@@ -2433,9 +2434,10 @@ namespace gl
     void PolyrhythmPanel::resized()
     {
         const int width = getWidth();
-        auto row = getLocalBounds().reduced (12, 0).withY (10).withHeight (30);
+        playButton.setBounds (12, 23, 40, 40);   // round, as tall as in Play & Write, beside both rows
+        const auto controls = getLocalBounds().reduced (12, 0).withTrimmedLeft (52);
+        auto row = controls.withY (10).withHeight (30);
         auto place = [&row] (juce::Component& c, int w) { c.setBounds (row.removeFromLeft (w)); row.removeFromLeft (8); };
-        place (playButton, 84);
         place (tempoLabel, 48);
         place (tempo, 140);
         place (cycleLabel, 44);
@@ -2446,14 +2448,14 @@ namespace gl
         place (accentToggle, 146);
         place (followToggle, 124);
 
-        row = getLocalBounds().reduced (12, 0).withY (46).withHeight (30);
+        row = controls.withY (46).withHeight (30);
         place (rampToggle, 92);
         place (rampToLabel, 22);
-        place (rampTo, 170);
+        place (rampTo, 134);
         place (rampStepBox, 92);
         place (rampEveryBox, 128);
         place (gapLabel, 40);
-        place (gapBox, 190);
+        place (gapBox, 174);
         place (volumeLabel, 54);
         place (volume, 110);
         flagLabel.setBounds (row.withTrimmedLeft (4));

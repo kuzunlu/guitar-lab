@@ -1,7 +1,7 @@
 # Guitar Lab
 
 A VST3 audio effect plugin with MIDI output (plus a standalone app) for guitarists. Built with C++20 and JUCE.
-Six tabs share one 24-fret neck (6 to 9 strings, any tuning), a piano view at the bottom, and a
+Seven tabs share one 24-fret neck (6 to 9 strings, any tuning), a piano view at the bottom, and a
 **chord analyser** in the header, right of the tabs (names the chord of whatever sounds: "Chord: Cmaj7/E").
 Tab order (= the `Tab` enum in `PluginEditor.h`, = the `addTab` order):
 
@@ -11,6 +11,7 @@ Tab order (= the `Tab` enum in `PluginEditor.h`, = the `addTab` order):
 4. **Reharm Lab** – progressions, substitutions, Recommend, Tonnetz.
 5. **Trainer** – note, interval and ear quizzes with a heat map.
 6. **Polyrhythm & Polymeter** – layers of even steps, own lengths, step editor, writing into Play & Write.
+7. **Song Chords** – a song file -> its chords as cards at their real times, play along, write into Play & Write.
 
 **Read before working on:**
 - a tab's features (what each control does, names in the code) -> `docs/dev/tabs.md`
@@ -49,7 +50,7 @@ Inno Setup 6.7.3 is installed for the owner's user only (`%LOCALAPPDATA%\Program
   (Ableton: MIDI track -> MIDI From = the guitar track, second box = Guitar Lab). Do not make it an instrument
   again: then Ableton only allows it on MIDI tracks and the guitar audio cannot reach it.
 - **Guitar -> MIDI is the first tab and opens by default.** The `Tab` enum in `PluginEditor.h` must match
-  the `addTab` order (Tracker, Play, Shapes, Reharm, Trainer, Polyrhythm). That tab also has the **Built-in sound** switch (same `synthOn` parameter as in
+  the `addTab` order (Tracker, Play, Shapes, Reharm, Trainer, Polyrhythm, Song). That tab also has the **Built-in sound** switch (same `synthOn` parameter as in
   MIDI / Sound settings): on to practise with Guitar Lab's own sound, off when the MIDI plays another instrument.
 - `COMPANY_NAME` is `Kursat` (the vendor name DAWs show), the same as the owner's stream-bridge plugin.
 - Keep `PLUGIN_MANUFACTURER_CODE Kuzu` and `PLUGIN_CODE GtLb` unchanged: together they are the plugin's ID.
@@ -60,10 +61,10 @@ Inno Setup 6.7.3 is installed for the owner's user only (`%LOCALAPPDATA%\Program
 | Folder | What | Depends on JUCE? |
 |---|---|---|
 | `Source/Theory/` | Notes, instrument + tunings, chords + Roman numerals, reharm engine, voicing search (`findVoicings`, `findShapes` for any note set), trainer logic, `ChordFinder` (notes -> chord names, chord symbol -> notes), `ChordSuggest` (key guess, next-chord ideas, scales), `Tonnetz` (P/L/R moves, the grid) | **No** |
-| `Source/Midi/` | `Phrase` (the note/technique model), `MidiRenderer` (phrase -> MIDI events), `PhraseRecorder` (tracked MIDI -> phrase notes), `TabExport` (tab text for a note; text tab, PDF, MusicXML and GP3 files), `ChordTimeline` (phrase -> chord names over time), `Notation` (phrase -> standard notation), `SheetMusic` (the sheet music PDF), `MusicGlyphs` (clef, notes, rests... as PDF paths), `PdfWriter`, `Polyrhythm` (the Polyrhythm tab's layers, line-ups, counting grid, lessons, writing into a phrase), `RhythmTrack` (the rhythms under the tab: flags -> parts, tempos, notes), `RhythmTree` (a rhythm tree <-> notes with tuplets inside tuplets, shared by the Polyrhythm tab and Play & Write's Rhythm...) | **No** |
-| `Source/Tracking/` | `PitchDetector` (YIN on a downsampled copy), `Spectrum` (FFT, tone colour, chroma), `Calibration` + `CalibrationSession` (wizard logic), `GuitarTracker` (audio -> notes/bends/velocity/chords; runs `PolyTracker` in poly mode) | **No** |
-| `Source/Audio/` | `PluckSynth`: small built-in plucked-string sound (one voice per MIDI channel); `PercussionVoices`: the Polyrhythm tab's hits (sine + noise, no samples) | Yes |
-| `Source/UI/` | Fretboard, piano, top bar, the six tab panels (`ShapesPanel` = Chord Shapes, `PolyrhythmPanel`), `RhythmTreeView` (the step editor, shared), `IntonationView`, theme + tooltip look, `Tooltip.h` (tooltips wait 1 s; a component with the property "tipOutside", like the Play & Write tab view, gets its tips above or below it, never over it), `StillPicture.h` (the part of a moving view that stands still, kept as a picture), `UiMemory.h` (panel state that survives closing the window). The top bar's **Manual** button opens `Manual/index.html` next to the app, else the latest GitHub release | Yes |
+| `Source/Midi/` | `Phrase` (the note/technique model), `MidiRenderer` (phrase -> MIDI events), `PhraseRecorder` (tracked MIDI -> phrase notes), `TabExport` (tab text for a note; text tab, PDF, MusicXML and GP3 files), `ChordTimeline` (phrase -> chord names over time), `Notation` (phrase -> standard notation), `SheetMusic` (the sheet music PDF), `MusicGlyphs` (clef, notes, rests... as PDF paths), `PdfWriter`, `Polyrhythm` (the Polyrhythm tab's layers, line-ups, counting grid, lessons, writing into a phrase), `RhythmTrack` (the rhythms under the tab: flags -> parts, tempos, notes), `RhythmTree` (a rhythm tree <-> notes with tuplets inside tuplets, shared by the Polyrhythm tab and Play & Write's Rhythm...), `SongTab` (a song's chords: edits, text, -> phrase) | **No** |
+| `Source/Tracking/` | `PitchDetector` (YIN on a downsampled copy), `Spectrum` (FFT, tone colour, chroma), `Calibration` + `CalibrationSession` (wizard logic), `GuitarTracker` (audio -> notes/bends/velocity/chords; runs `PolyTracker` in poly mode), `SongChords` (a whole recording -> chords, beats, bars; offline) | **No** |
+| `Source/Audio/` | `PluckSynth`: small built-in plucked-string sound (one voice per MIDI channel); `PercussionVoices`: the Polyrhythm tab's hits (sine + noise, no samples); `SongPlayer`: plays a song file, reads it on a thread | Yes |
+| `Source/UI/` | Fretboard, piano, top bar, the seven tab panels (`ShapesPanel` = Chord Shapes, `PolyrhythmPanel`, `SongPanel`), `RhythmTreeView` (the step editor, shared), `IntonationView`, theme + tooltip look, `Tooltip.h` (tooltips wait 1 s; a component with the property "tipOutside", like the Play & Write tab view, gets its tips above or below it, never over it), `StillPicture.h` (the part of a moving view that stands still, kept as a picture), `UiMemory.h` (panel state that survives closing the window). The top bar's **Manual** button opens `Manual/index.html` next to the app, else the latest GitHub release | Yes |
 | `Source/PluginProcessor.*` | Parameters, state save/load, playback in sync with the host, live notes | Yes |
 | `Source/PluginEditor.*` | Lays out the window and routes fretboard/piano clicks to the open tab | Yes |
 | `Tests/CoreTests.cpp` | Plain asserts for `Theory/`, `Midi/` and `Tracking/` (no framework) | No |
@@ -88,7 +89,7 @@ Keep `Theory/`, `Midi/` and `Tracking/` free of JUCE, so they stay testable and 
   Live notes from the UI go through `juce::MidiMessageCollector`.
 - After changing anything that affects MIDI output, call `proc.phraseChanged()`.
 - **One Undo for the whole app** (`proc.work.undoSteps` / `redoSteps`, run by `GuitarLabEditor::undoStep` / `redoStep`,
-  Ctrl + Z / Ctrl + Y on every tab): a step = the phrase, the polyrhythm and the Reharm Lab as they were + the tab. Before a
+  Ctrl + Z / Ctrl + Y on every tab): a step = the phrase, the polyrhythm, the Reharm Lab and the song's chords as they were + the tab. Before a
   change, call the tab's `pushUndo()` / `checkpoint()` (they call `proc.rememberStep (tab)`); `dropLastStep()` when the
   change did not happen. Undo puts back what differs and opens that tab. Tuning, tracker settings and the Shapes tab are
   not in it yet.
@@ -99,13 +100,13 @@ Keep `Theory/`, `Midi/` and `Tracking/` free of JUCE, so they stay testable and 
   member of a panel. Open tab and window size are in `proc.uiState` too. Add new controls to the memory.
 - **One scroll bar for the whole page** (`GuitarLabEditor::layoutPage`). Panels do not scroll up/down by themselves:
   a panel with a growing list reports `heightFor (width)` and calls `onHeightChanged`; the editor makes the page
-  taller. Only the Play & Write tab view scrolls sideways.
+  taller. Only the Play & Write tab view and the Song Chords view scroll sideways.
 - **Look ("Studio Dark", `UI/Theme.h`, one `LookAndFeel` for all tabs):** dark flat colours, rounded buttons and boxes,
   every ToggleButton drawn as a switch (it slides between off and on with an ease in and out, `toggleAnimation`). Component properties pick other looks: `look="pill"` (rounded toggle, the
   Play & Write transport), `look="round"` (+ `icon="record"`: round Play / Stop / Record buttons), `look="icon"` +
   `icon="manual" | "settings" | "snapshot"` (line icons in the header). The tabs are `HeaderTabs` in the header
   (`InstrumentBar` draws the header, `kHeaderHeight`); the TabbedComponent's own bar is hidden and both are kept in step. The open tab's amber block slides to a clicked tab
-  (`HeaderTabs` timer, `tabPill` in the look). `theme::primary (button)` fills a button with the accent colour: use it
+  (`HeaderTabs` timer, `tabPill` in the look). In a narrow window they get short names (`layoutPage`). `theme::primary (button)` fills a button with the accent colour: use it
   only for the one or two main actions of a tab (Calibrate, Listen, Play, Reharmonize, Next...), so the eye finds them.
 - **Every control needs a detailed tooltip.** First line = short title (shown bold), then plain-English lines
   that explain what it does and when to use it. Components that change by hover (fretboard, piano, tab view,
@@ -115,7 +116,7 @@ Keep `Theory/`, `Midi/` and `Tracking/` free of JUCE, so they stay testable and 
 - Plugin state (tuning, phrase, trainer stats, reharm input, keyswitches) is saved as plain text inside the
   `GuitarLabData` child of the parameter tree. Keep old fields readable when adding new ones.
 - **Snapshots** (header button, `proc.snapshotText()` / `proc.loadSnapshot()`): a `.guitarlab` file = the whole state
-  XML, without `calibration`, `calibrationDraft` and `trainer` (they belong to the person). Opening one keeps the
+  XML, without `calibration`, `calibrationDraft` and `trainer` (they belong to the person) and `songPath` (a folder). Opening one keeps the
   receiver's own values for those. A new personal field goes into `kPersonalState` in `PluginProcessor.cpp`.
 
 - **Autosave** (`proc.autosave()`, once a minute when the work changed): a copy in `%APPDATA%/Guitar Lab/Recovery`, deleted when

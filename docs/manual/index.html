@@ -189,6 +189,7 @@ footer { padding-block: 40px 60px; color: var(--muted); font-size: 0.9rem; }
     <a href="#reharm">Reharm Lab</a>
     <a href="#trainer">Trainer</a>
     <a href="#poly">Polyrhythm &amp; Polymeter</a>
+    <a href="#song">Song Chords</a>
     <a href="#midisound">MIDI / Sound</a>
     <a href="#neck">Fretboard &amp; piano</a>
   </div>
@@ -272,7 +273,7 @@ footer { padding-block: 40px 60px; color: var(--muted); font-size: 0.9rem; }
   <ol class="maplist">
     <li><b>Header and top bar</b>: the header holds the tabs, the <b>chord name</b> of what sounds now, the version and three small buttons: <span class="chip">Snapshot</span> (share icon), <span class="chip">Manual</span> (book) and <span class="chip">MIDI / Sound...</span> (sliders). Under it: your guitar (strings, tuning) and the scale display. <a href="#topbar">Details</a></li>
     <li><b>Fretboard</b>: 24 frets. Shows what is sounding; click it to play. <a href="#neck">Details</a></li>
-    <li><b>Tabs</b> (in the header): Guitar → MIDI (opens first), Play &amp; Write, Chord Shapes, Reharm Lab, Trainer, Polyrhythm &amp; Polymeter. <a href="#analyser">Chord name details</a></li>
+    <li><b>Tabs</b> (in the header): Guitar → MIDI (opens first), Play &amp; Write, Chord Shapes, Reharm Lab, Trainer, Polyrhythm &amp; Polymeter, Song Chords. <a href="#analyser">Chord name details</a></li>
     <li><b>Tab area</b>: the controls of the tab you picked.</li>
     <li><b>Piano</b>: the same notes on a keyboard. <a href="#neck">Details</a></li>
   </ol>
@@ -286,7 +287,7 @@ footer { padding-block: 40px 60px; color: var(--muted); font-size: 0.9rem; }
 <section id="topbar">
   <div class="head">
     <h2>Top bar</h2>
-    <p>Tell Guitar Lab what guitar you have. Do this <b>before</b> you calibrate: a calibration only fits the tuning it was made for.</p>
+    <p>Tell Guitar Lab what guitar you have. Do this <b>before</b> you calibrate: a calibration only fits the tuning it was made for. In a narrow window the tabs have short names: <b>Shapes</b>, <b>Reharm</b>, <b>Polyrhythm</b> and <b>Song</b>.</p>
   </div>
   <figure class="shot"><img src="img/m-topbar.jpg" width="1320" height="64" alt="The top bar"></figure>
   <div class="controls">
@@ -629,6 +630,30 @@ step opens the tab it was made on; remove everything (Undo brings it back).</p><
     <div class="row"><div class="ctl"><span class="chip">Speed up</span><span class="chip">Gaps</span></div><div class="what"><p><b>Speed up</b>: Play starts at the Tempo and gets faster by a step every few cycles, up to a goal. <b>Gaps</b>: in some cycles every layer but layer 1 goes silent; keep them going in your head and check that you are still together when they come back.</p></div><span class="tag opt t">Optional</span></div>
     <div class="row"><div class="ctl"><span class="chip">Write to Play &amp; Write</span></div><div class="what"><p>Writes 1 to 16 cycles into Play &amp; Write, from the bar the cursor is in, one to one: each cycle (or bar of the layer the bar lines follow) becomes a bar with its time signature (4 beats = 4/4, 3.5 = 7/8), and the rhythm's tempo and Speed up become tempo changes (not with Follow tempo); after it the bars and tempo are as before. Each heard layer goes on its own string at its Note, one note per hit, as long as the hit. <b>Keep accents while writing</b> (the switch under the layers, also for Re-time selection; it does not change what you hear in this tab): on = the hits that are louder here (Accent bar starts) become accented notes; off = every note is as loud. With more layers than strings, a layer that never hits at the same moment as another shares its string; a layer that cannot be placed is named in Play &amp; Write's status line. Groups that do not fit the beat are written as tuplets (a beat split in 3 = a triplet), splits inside splits as tuplets inside tuplets (a bracket inside the bracket), and the sheet music writes a tuplet against another rhythm (3 against 2, 3 against 5) in two voices. <b>As heard</b> on: layers silent in a cycle (Gaps) stay empty there, and hits that play only sometimes are written only where they play; off: every hit. Then choose the notes (select and type a fret number) and set the lengths there. One Undo in Play &amp; Write takes it back.</p></div><span class="tag opt t">Optional</span></div>
     <div class="row"><div class="ctl"><span class="chip">To tab</span><span class="chip">Re-time selection</span><span class="chip">+ Layer from selection</span></div><div class="what"><p>The bridge to Play &amp; Write for rhythm only: the pitches come from your notes, the timing from the layers. Select notes in Play &amp; Write (a riff, chords), then press <b>Re-time selection</b> here: they keep their pitches and move onto the hits, for the cycles set next to Write, from where the first selected note starts. Each layer's <b>To tab</b> says which notes it takes: <b>Chords</b> = the selected notes no string layer takes, a chord at a time; <b>String 1, 2...</b> = only the notes on that string, one at a time, so every string can have its own rhythm (for example the 5 on the low string and the 7 on the chords); <b>Not used</b> = left out. The notes are used in order and start again from the first when there are more hits; each rings until the next hit. One Undo takes it back. <b>+ Layer from selection</b> goes the other way: a new layer with a hit where each selected note starts (16ths, triplets, 32nds, 5s, 7s, 11s or 13s), as long as whole beats from the first note to the end of the last. Notes with tuplets (also tuplets inside tuplets, made with Rhythm...) become a layer with the same groups, so writing it back gives the same tuplets. Its menu asks: <b>One layer</b> = every string together (notes starting together are one hit), or <b>One layer per string</b> = each string keeps its own rhythm, all layers as long and starting together, with To tab set to their string, so Re-time selection later puts each rhythm back on its own string.</p></div><span class="tag opt t">Optional</span></div>
+  </div>
+</section>
+
+<!-- ============================================================ SONG CHORDS -->
+<section id="song">
+  <div class="head">
+    <h2>Song Chords tab</h2>
+    <p>Open a song file and get its chords as cards, at their real times in the song. Play along, correct what is wrong, and write the chords into Play &amp; Write.</p>
+  </div>
+  <figure class="shot"><img src="img/m-song.jpg" width="1320" height="860" alt="Song Chords"><figcaption>Every card is a chord. The green line is where you are; the chosen chord's shape is below and on the neck.</figcaption></figure>
+  <div class="controls">
+    <h3>The song</h3>
+    <div class="row"><div class="ctl"><span class="chip">Open song...</span></div><div class="what"><p>A WAV, MP3, FLAC, OGG or AIFF file, at most 20 minutes. Or drag the file onto the tab. The file stays where it is: a project remembers its place and the chords, a snapshot only the chords.</p>
+      <p class="sub">What to expect: a clear guitar or piano works best. In a full band most plain chords are right, but 7ths, slash chords (C/E) and jazz chords are often a guess. A card with a <b>?</b> is one to check by ear.</p></div><span class="tag often t">Use often</span></div>
+    <div class="row"><div class="ctl"><span class="chip">Play</span></div><div class="what"><p>Plays the song (also: Space). The chord that sounds is lit and its shape is on the neck. Click in the song, or in the narrow strip with the whole song, to go to another place. Mouse wheel = move along, Ctrl + wheel = zoom.</p></div><span class="tag often t">Use often</span></div>
+    <div class="row"><div class="ctl"><span class="chip">Tempo</span><span class="chip">/ 2</span><span class="chip">x 2</span></div><div class="what"><p>The tempo found in the song. The beats follow the band when it gets faster or slower. Counted twice too fast or too slow? Press <b>/ 2</b> or <b>x 2</b>. Really wrong? Type the right tempo and press Enter: Guitar Lab listens again (your own changes to the chords are lost; Undo brings them back).</p></div><span class="tag opt t">Optional</span></div>
+    <div class="row"><div class="ctl"><span class="chip">Beats a bar</span><span class="chip">Move the 1</span></div><div class="what"><p>Where the bar lines are. <b>Move the 1</b> moves them one beat later; a right click on a beat in the song starts a bar there. The chords do not move.</p></div><span class="tag opt t">Optional</span></div>
+  </div>
+  <div class="controls">
+    <h3>The chords</h3>
+    <div class="row"><div class="ctl"><span class="chip">A card</span></div><div class="what"><p>Click = hear it and see its shape. Below it: the other chords it could be (one click to use one), <b>Own name</b> (type it and press Enter) and <b>No chord</b>. <b>Change every one like it</b> gives the new name to every card with the same chord.</p>
+      <p class="sub">Drag the line between two cards when the chord changes earlier or later. Double-click a card to cut it in two at that beat.</p></div><span class="tag often t">Use often</span></div>
+    <div class="row"><div class="ctl"><span class="chip">Write to Play &amp; Write</span></div><div class="what"><p>Writes every chord as a strummed shape at its real time: the bars, the tempo and its changes follow the recording. It replaces what is in Play &amp; Write (Undo there brings it back).</p></div><span class="tag often t">Use often</span></div>
+    <div class="row"><div class="ctl"><span class="chip">To Reharm Lab</span></div><div class="what"><p>Sends the chords and their lengths to the Reharm Lab, to look for other chords.</p></div><span class="tag opt t">Optional</span></div>
   </div>
 </section>
 

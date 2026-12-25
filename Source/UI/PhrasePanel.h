@@ -232,6 +232,7 @@ namespace gl
         // One Undo step.
         void writeChords (const std::vector<std::pair<Voicing, double>>& chords, bool replace);
         // The Polyrhythm tab's layers, `cycles` cycles at the cursor (the cursor moves after them). One Undo step.
+        void writeSong (const SongPhrase& song, const juce::String& name);   // the Song Chords tab's chords: replaces the phrase
         void writePolyrhythm (const Polyrhythm& poly, int cycles, bool asHeard, bool accents);   // asHeard: Gaps and chance hits as they sound
         // The selected notes onto the Polyrhythm tab's hits (polyRetimeNotes). One Undo step.
         void retimeSelection (const Polyrhythm& poly, int cycles, bool accents);

@@ -15,6 +15,9 @@ writing tools around one shared fretboard (6 to 9 strings, any tuning).
 - **Chord Shapes**: type any chord (`Cmaj7`, `F#m7b5`, `D/F#`) and see every playable shape.
 - **Reharm Lab**: type a progression and get substitutions with playable, voice-led voicings.
 - **Trainer**: note, interval and ear-training quizzes that focus on your weak spots.
+- **Polyrhythm & Polymeter**: build layered rhythms, hear and count them, and write them into Play & Write.
+- **Song Chords**: open a song file and get its chords as cards at their real times, ready to correct, play along with
+  and write into Play & Write.
 
 ## Download
 

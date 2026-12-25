@@ -135,6 +135,7 @@ void GuitarLabProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     inputCopy.setSize (gl::kMaxStrings, maxBlock);
     synth.prepare (sampleRate);
     percussion.prepare (sampleRate);
+    songPlayer.prepare (sampleRate, maxBlock);
     polyMix.assign ((size_t) maxBlock, 0.0f);
     liveCollector.reset (sampleRate);
     liveCollector.ensureStorageAllocated (4096);
@@ -565,6 +566,9 @@ GuitarLabProcessor::PanelWork::AppStep GuitarLabProcessor::currentStep (int tab,
     s.phrase = gl::phraseToText (phrase);
     s.poly = polyBefore != nullptr ? *polyBefore : gl::polyToText (polyrhythm);
     s.reharm = { reharmInput, reharmKeyTonic, reharmKeyMinor, work.reharmResult, work.reharmVoicings, work.reharmVoicingChoice };
+    s.song = gl::songToText (song);
+    s.songPath = songPath;
+    s.songName = songName;
     s.tab = tab;
     return s;
 }
@@ -583,7 +587,8 @@ void GuitarLabProcessor::rememberStep (int tab, const std::string* polyBefore)
 {
     auto s = currentStep (tab, polyBefore);
     auto& steps = work.undoSteps;
-    if (! steps.empty() && steps.back().phrase == s.phrase && steps.back().poly == s.poly && sameReharm (steps.back().reharm, s.reharm))
+    if (! steps.empty() && steps.back().phrase == s.phrase && steps.back().poly == s.poly
+        && steps.back().song == s.song && steps.back().songPath == s.songPath && sameReharm (steps.back().reharm, s.reharm))
         return;   // nothing changed since the last step
     steps.push_back (std::move (s));
     if (steps.size() > 200)
@@ -1310,6 +1315,8 @@ void GuitarLabProcessor::processPart (juce::AudioBuffer<float>& audio, juce::Mid
     renderCue (audio);
     renderPolyrhythm (audio, out, playing, ppqStart, playEnd, bpm, params.getRawParameterValue (ParamIDs::synthOn)->load() > 0.5f);
 
+    songPlayer.render (audio);
+
     // --- Hear the guitar itself (mixed to mono, sent to every output channel) ---
     if (numIn > 0 && params.getRawParameterValue (ParamIDs::trackMonitor)->load() > 0.5f)
         for (int ch = 0; ch < getTotalNumOutputChannels(); ++ch)
@@ -1340,6 +1347,13 @@ void GuitarLabProcessor::getStateInformation (juce::MemoryBlock& destData)
     extra.setProperty ("polyrhythm", juce::String (gl::polyToText (polyrhythm)), nullptr);
     extra.setProperty ("rhythmBarsFrom", rhythmBarsFrom, nullptr);   // the Rhythm switch and its flags are in the phrase
     extra.setProperty ("rhythmLevel", rhythmLevel.load(), nullptr);
+
+    if (const auto text = gl::songToText (song); ! text.empty())
+    {
+        extra.setProperty ("song", juce::String (text), nullptr);
+        extra.setProperty ("songName", songName, nullptr);
+        extra.setProperty ("songPath", songPath, nullptr);
+    }
 
     juce::StringArray ks;
     for (int k : midiSettings.keyswitch) ks.add (juce::String (k));
@@ -1374,6 +1388,7 @@ juce::String GuitarLabProcessor::snapshotText()
     auto state = juce::ValueTree::fromXml (*xml);
     auto extra = state.getChildWithName ("GuitarLabData");
     for (const auto* id : kPersonalState) extra.removeProperty (id, nullptr);
+    extra.removeProperty ("songPath", nullptr);   // a folder on the sender's computer: the chords travel, the file does not
     state.setProperty ("guitarLabSnapshot", 1, nullptr);
     return state.toXmlString();
 }
@@ -1455,6 +1470,13 @@ void GuitarLabProcessor::setStateInformation (const void* data, int sizeInBytes)
         rhythmBarsFrom = extra.getProperty ("rhythmBarsFrom", -2);
         rhythmLevel = juce::jlimit (0.0f, 1.5f, (float) extra.getProperty ("rhythmLevel", 1.0f));
 
+        songPlayer.cancelJob();            // it was for the song before
+        song     = gl::songFromText (extra.getProperty ("song").toString().toStdString());
+        songName = extra.getProperty ("songName").toString();
+        songPath = extra.getProperty ("songPath").toString();   // the Song Chords tab opens the file
+        work.songSelected = -1;
+        work.songProblem.clear();
+
         auto ks = juce::StringArray::fromTokens (extra.getProperty ("keyswitches").toString(), ",", "");
         for (int i = 0; i < ks.size() && i < (int) gl::Technique::NumTechniques; ++i)
             midiSettings.keyswitch[i] = ks[i].getIntValue();
@@ -1498,7 +1520,7 @@ juce::File& GuitarLabProcessor::recoveryFolder()
 juce::String GuitarLabProcessor::workSignature() const
 {
     juce::String s;
-    s << gl::phraseToText (phrase) << gl::polyToText (polyrhythm) << reharmInput;
+    s << gl::phraseToText (phrase) << gl::polyToText (polyrhythm) << reharmInput << gl::songToText (song);
     for (int n : instrument.tuning()) s << " " << n;
     return s;
 }

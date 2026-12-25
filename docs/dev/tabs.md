@@ -267,3 +267,23 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
 - Ear quizzes (`QuizMode::Ear*`) hide every dot until answered. "Play it back" is answered by
   `TrainerPanel::heard()` (the editor passes the sounding notes each tick while the Trainer tab is open);
   `ignoreUntil` skips the question's own notes.
+
+## Song Chords (`UI/SongPanel`, tab 7)
+
+- **Finding the chords** (`Tracking/SongChords`, `analyseSong`; no JUCE, offline, about 3 s for a 5-minute song): sound at 11 kHz ->
+  onsets -> tempo + beats (dynamic programming) -> spectrum on a pitch grid -> `NoteFinder` (which notes with their overtones add up to
+  the sound) -> treble and bass notes per half beat -> the best chain of chords (Viterbi; a change costs less on a beat) -> bars.
+  `SongChord::sure` < 0.25 = the card shows "?". `others` = the next 5 names.
+- Measured (`tools/benchmark/SongBench.cpp`, IDMT dataset4, electric guitar, the half not used for tuning; right root / also right
+  major-minor type, of the time): guitar alone 80 / 74 %, with made-up drums, bass and melody 85 / 77 %; cards without "?" 83-87 % right,
+  with "?" 68 %; the right root is the card's or one of its choices 91-96 %. NOT measured on real full songs.
+  Tried without a gain on that half: a second window (8192), comparing repeated parts, taking the drums out first, a second longer listen
+  at the unsure chords.
+- **Changing and writing** (`Midi/SongTab`): `songRename` / `songSplit` / `songMoveEdge` / `songDouble`, `songToText` (saved as `song`),
+  `songToPhrase` = strummed shapes (`songShape`: the most usual fingering) at their real times: phrase beat 0 = the song's first beat, beats
+  before the first 1 = a pickup, a tempo change only where one tempo would be more than 30 ms off. Tests: `testSongChords`.
+- **The file** (`Audio/SongPlayer`): `open` / `play` stream it from disk (`AudioTransportSource`), `startJob` reads it on its own thread
+  (loudness picture, and the chords); `SongPanel::takeJob` takes the result over. JUCE's own readers only: the Windows Media one needs a DLL
+  that some Windows editions do not have. The audio is never saved; `songPath` is left out of snapshots (it is a folder on the sender's
+  computer). `syncFile` opens the song of a loaded project. The song stops when another tab opens or the window closes.
+- `SongView` scrolls sideways (wheel, Ctrl + wheel = zoom), `SongOverview` = the whole song. Changes are Undo steps (`AppStep::song`).

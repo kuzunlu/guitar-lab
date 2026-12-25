@@ -6,6 +6,7 @@
 #include "Midi/Polyrhythm.h"
 #include "Midi/RhythmTrack.h"
 #include "Midi/RhythmTree.h"
+#include "Midi/SongTab.h"
 #include "Midi/TabExport.h"
 #include "Midi/ChordTimeline.h"
 #include "Theory/ChordFinder.h"
@@ -4827,8 +4828,135 @@ static void testNestedTuplets()
     }
 }
 
+// Song Chords: a made-up song (guitar-like chords, a bass, drums) with a tempo that moves, then edits and the tab.
+static void testSongChords()
+{
+    constexpr double rate = 44100.0, tau = 6.283185307179586;
+    struct Part { const char* name; std::vector<int> notes; int beats; };
+    const std::vector<Part> parts { { "C", { 36, 48, 52, 55, 60, 64 }, 4 }, { "Am", { 33, 45, 52, 57, 60, 64 }, 4 }, { "F", { 29, 41, 48, 53, 57, 60 }, 4 },
+                                    { "G", { 31, 43, 47, 50, 55, 59 }, 4 }, { "E5", { 28, 40, 47, 52 }, 2 }, { "Dm", { 38, 50, 57, 62, 65 }, 2 }, { "G", { 31, 43, 47, 50, 55, 59 }, 4 } };
+    std::vector<float> x ((size_t) (rate * 60.0), 0.0f);
+    std::vector<double> beats;
+    std::vector<std::pair<double, std::string>> truth;
+    std::mt19937 rng (3);
+    std::uniform_real_distribution<float> noise (-1.0f, 1.0f);
+    double t = 1.0;
+    for (int round = 0; round < 3; ++round)
+        for (auto& part : parts)
+        {
+            truth.push_back ({ t, part.name });
+            for (int b = 0; b < part.beats; ++b)
+            {
+                const double len = 60.0 / (100.0 + 0.15 * (double) beats.size());   // from 100 up to 110 BPM
+                beats.push_back (t);
+                const size_t from = (size_t) (t * rate), n = (size_t) (len * rate);
+                for (int note : part.notes)
+                {
+                    const double hz = 440.0 * std::pow (2.0, (note - 69) / 12.0);
+                    for (size_t i = 0; i < n; ++i)
+                        for (int h = 1; h <= 6; ++h)
+                            x[from + i] += (float) (0.05 * std::sin (tau * hz * h * (double) i / rate) / h * std::exp (-2.0 * (double) i / rate));
+                }
+                for (size_t i = 0; i < 4000; ++i) x[from + i] += 0.25f * noise (rng) * std::exp (-(float) i / 700.0f);
+                t += len;
+            }
+        }
+    x.resize ((size_t) ((t + 0.5) * rate));
+
+    auto song = analyseSong (x.data(), x.size(), rate);
+    double right = 0.0, all = 0.0;
+    for (double at = beats.front(); at < t; at += 0.01)
+    {
+        std::string want;
+        for (auto& [s, n] : truth) if (s <= at) want = n;
+        const int i = songChordAt (song, at);
+        all += 1.0;
+        right += i >= 0 && song.chords[(size_t) i].name == want;
+    }
+    check (right > 0.93 * all, "song chords: the right chord at the right time (" + std::to_string (right / all) + ")");
+    check (std::abs (song.bpm - 105.0) < 4.0 && song.beatsPerBar == 4, "song chords: tempo and bars (" + std::to_string (song.bpm) + ")");
+    int close = 0;
+    for (double b : beats) for (double f : song.beats) if (std::abs (f - b) < 0.05) { ++close; break; }
+    check (close >= (int) beats.size() - 2, "song chords: the beats are found");
+    check (! song.chords.empty() && song.chords.front().name.empty() && song.chords.front().end > 0.7, "song chords: silence before the song is no chord");
+    for (size_t i = 1; i < song.chords.size(); ++i) check (std::abs (song.chords[i].start - song.chords[i - 1].end) < 1.0e-9, "song chords: no gaps");
+    check (analyseSong (x.data(), x.size(), rate, {}, [] (float p) { return p < 0.3f; }).beats.empty(), "song chords: stopped = nothing");
+    check (analyseSong (x.data(), 1000, rate).beats.empty(), "song chords: too short = nothing");
+    const std::vector<float> silent ((size_t) (rate * 5.0), 0.0f);
+    const auto quiet = analyseSong (silent.data(), silent.size(), rate);
+    for (auto& c : quiet.chords) check (c.name.empty(), "song chords: silence has no chord");
+
+    // Saved and read back.
+    const auto text = songToText (song);
+    check (songToText (songFromText (text)) == text, "song chords: text round trip");
+    check (songToText ({}).empty() && songFromText ("").beats.empty() && songFromText ("S x\nB 1\nC 3 2").beats.empty(), "song chords: no song, broken text");
+
+    // As tab: every chord starts at its real time, although the band gets faster.
+    const Instrument guitar;
+    const auto tab = songToPhrase (song, guitar);
+    check (tab.leftOut == 0 && tab.written > 10, "song tab: every chord is written");
+    auto secondsOf = [&] (const SongPhrase& s, double beat)     // the real time Play reaches a beat of the phrase
+    {
+        double at = 0.0;
+        for (int bar = 0; s.phrase.barStart (bar) < beat; ++bar)
+            at += (std::min (beat, s.phrase.barStart (bar + 1)) - s.phrase.barStart (bar)) * 60.0 / s.phrase.bpmAt (bar, s.firstBpm);
+        return at;
+    };
+    double worst = 0.0;
+    for (auto& c : song.chords)
+        if (! c.name.empty() && c.start >= song.beats.front())
+            worst = std::max (worst, std::abs (song.beats.front() + secondsOf (tab, std::round (songBeatAt (song, c.start) * 2.0) / 2.0) - c.start));
+    check (worst < 0.06, "song tab: the real times are kept (" + std::to_string (worst) + " s)");
+    check (tab.phrase.tempos.size() >= 2 && tab.phrase.tempos.size() < 15, "song tab: the tempo follows the band");
+    check (tab.phrase.notes.size() > 40 && phraseToText (phraseFromText (phraseToText (tab.phrase))) == phraseToText (tab.phrase), "song tab: a normal phrase");
+
+    // An even tempo: one tempo, no changes, also over a long song. A pickup before the first 1.
+    SongAnalysis even;
+    for (int i = 0; i < 1000; ++i) even.beats.push_back (0.25 + i * 60.0 / 121.37 + 0.008 * std::sin (i * 1.7));
+    even.bpm = 121.37;
+    even.seconds = even.beats.back();
+    even.firstDownbeat = 2;
+    even.chords = { { 0.0, even.beats[2], "G", 1.0f, {} }, { even.beats[2], even.beats[900], "Cmaj7", 0.5f, { "C", "Em" } }, { even.beats[900], even.seconds, "zzz", 1.0f, {} } };
+    const auto one = songToPhrase (even, guitar);
+    check (one.phrase.tempos.size() <= 1 && one.phrase.pickupBeats == 2.0, "song tab: a steady song has one tempo");
+    check (std::abs (0.25 + secondsOf (one, 900.0) - even.beats[900]) < 0.04, "song tab: no drift over a long song");
+    check (one.written == 2 && one.leftOut == 1, "song tab: a name that is no chord is left out");
+    check (songToPhrase (even, guitar, 8).phrase.barCount() <= 8, "song tab: at most so many bars");
+
+    // Changes by hand.
+    auto e = even;
+    songRename (e, 1, "G", false);
+    check (e.chords.size() == 2 && e.chords[0].name == "G" && e.chords[0].end == even.beats[900], "song edit: the same names join");
+    e = even;
+    songSplit (e, 1, 10.1);
+    check (e.chords.size() == 4 && std::abs (e.chords[2].start - even.beats[10]) < 1.0e-9 && e.chords[2].name == "Cmaj7", "song edit: split");
+    songRename (e, 2, "Em", false);
+    check (e.chords[2].name == "Em" && e.chords[2].others.front() == "Cmaj7", "song edit: the old name stays a choice");
+    songMoveEdge (e, 1, 12.0);
+    check (std::abs (e.chords[1].end - even.beats[12]) < 1.0e-9 && e.chords[2].start == e.chords[1].end, "song edit: move an edge");
+    songMoveEdge (e, 1, -50.0);
+    check (e.chords[1].end > e.chords[1].start && e.chords[2].end > e.chords[2].start, "song edit: an edge stops at the chord's start");
+    auto twice = even;
+    check (songDouble (twice, true) && twice.beats.size() == 1999 && songDouble (twice, false) && twice.beats.size() == 1000 && twice.firstDownbeat == even.firstDownbeat % 2 + 0,
+           "song edit: twice as fast and back");
+    for (int i = 0; i < 20; ++i) songDouble (twice, true);
+    check (twice.bpm <= 300.0, "song edit: never faster than 300 BPM");
+
+    for (const char* n : { "C", "Am", "F", "G5", "Bb", "F#m7b5", "C/E", "Dsus4", "Baug", "G#dim7", "Ebmaj7" })
+        check (! songShape (n, guitar).frets.empty(), std::string ("song shape: ") + n);
+    for (int strings = 6; strings <= 9; ++strings)
+    {
+        Instrument g;
+        g.setNumStrings (strings);
+        check (! songShape ("Am7", g).frets.empty(), "song shape on " + std::to_string (strings) + " strings");
+    }
+    check (songShape ("hello", guitar).frets.empty(), "song shape: not a chord");
+    check (chordsForReharm (songSpans (song)).find ("Am") != std::string::npos, "song chords for the Reharm Lab");
+}
+
 int main()
 {
+    testSongChords();
     testPolyrhythm();
     testOldBarList();
     testLayerBars();

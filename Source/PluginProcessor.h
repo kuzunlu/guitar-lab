@@ -2,10 +2,12 @@
 
 #include "Audio/PercussionVoices.h"
 #include "Audio/PluckSynth.h"
+#include "Audio/SongPlayer.h"
 #include "Midi/MidiRenderer.h"
 #include "Midi/Phrase.h"
 #include "Midi/Polyrhythm.h"
 #include "Midi/RhythmTrack.h"
+#include "Midi/SongTab.h"
 #include "Theory/Instrument.h"
 #include "Theory/Reharm.h"
 #include "Theory/Trainer.h"
@@ -104,6 +106,12 @@ public:
     gl::Trainer    trainer;
     gl::MidiSettings midiSettings;  // keyswitches etc; numbers from params are copied in by syncSettings()
 
+    // Song Chords tab: the chords found in a song file (message thread; saved with the project). The audio itself is never
+    // saved: songPath says where the file is (left out of snapshots).
+    gl::SongAnalysis song;
+    juce::String songPath, songName;
+    gl::SongPlayer songPlayer;
+
     // Text fields that are saved with the project.
     juce::String reharmInput { "I V vi IV" };
 
@@ -188,6 +196,12 @@ public:
         unsigned phraseIdeaRound = 0;
         gl::Key phraseIdeaKey;
 
+        // Song Chords
+        std::vector<float> songPeaks;             // the song's loudness picture (SongPlayer::kPeaksPerSecond)
+        juce::String songPeaksFor;                // ... of this file
+        juce::String songProblem;                 // what went wrong with the last file
+        int songSelected = -1;
+
         // Polyrhythm: polyCurrent = the tab after its last change (polyToText); a change after a pause (or a checkpoint)
         // starts a new Undo step, so one slider drag is one step.
         std::string polyCurrent;
@@ -196,7 +210,7 @@ public:
         // The whole app's Undo / Redo (Ctrl + Z / Ctrl + Y, and the Undo buttons). A step is how the work was before a
         // change: the phrase, the polyrhythm and the Reharm Lab together, and the tab it was made on, so a change that
         // crosses tabs (Re-time selection, Write to Play & Write, To Reharm Lab...) comes back in one step.
-        struct AppStep { std::string phrase, poly; ReharmState reharm; int tab = 0; };
+        struct AppStep { std::string phrase, poly, song; juce::String songPath, songName; ReharmState reharm; int tab = 0; };
         std::vector<AppStep> undoSteps, redoSteps;
     } work;
     int  reharmKeyTonic = 0;
