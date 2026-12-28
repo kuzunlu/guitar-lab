@@ -1,6 +1,7 @@
 #include "UI/RhythmTreeView.h"
 
 #include <tuple>
+#include <utility>
 #include <algorithm>
 #include <cmath>
 
@@ -236,11 +237,20 @@ namespace gl
         return { at, at + length };
     }
 
+    bool RhythmTreeView::copiesSelection() const
+    {
+        if (! hasSelection() || ! selPasted) return hasSelection();
+        const double at = shareAt (mouseAt.x);
+        return mouseAt.x >= 0.0f && mouseAt.y >= kTop - 4.0f && at >= selFrom && at < selTo;
+    }
+
     bool RhythmTreeView::pasteSpot (double& share) const
     {
         if (! source.hasTree() || mouseAt.x < 0.0f || mouseAt.y < kTop - 4.0f) return false;
         const double at = shareAt (mouseAt.x);
-        share = hasSelection() && at >= selFrom && at < selTo ? selFrom : cellAt (at).first;
+        if (hasSelection() && ((at >= selFrom && at < selTo) || mouseAt == pastedAt)) { share = selTo; return true; }
+        const auto [from, to] = cellAt (at);
+        share = at < (from + to) / 2.0 ? from : to;
         return true;
     }
 
@@ -255,8 +265,10 @@ namespace gl
     void RhythmTreeView::mouseMove (const juce::MouseEvent& e)
     {
         mouseAt = e.position;
+        const int before = hoverBlock;
         hoverBlock = blockAt (e.position);
         repaint();
+        if (hoverBlock != before) source.hoverChanged();
     }
 
     void RhythmTreeView::paint (juce::Graphics& g)
@@ -293,7 +305,7 @@ namespace gl
         source.forEachFlash ([&] (int hit, float flash)
         {
             const int k = hit - firstHit;
-            if (k >= 0 && k < (int) blockOfHit.size()) paintBlock (g, blockOfHit[(size_t) k], blockOfHit[(size_t) k] == hovered, flash);
+            if (k >= 0 && k < (int) blockOfHit.size()) { paintBlock (g, blockOfHit[(size_t) k], blockOfHit[(size_t) k] == hovered, flash); paintAccent (g, blockOfHit[(size_t) k]); }
         });
 
         const auto col = source.treeColour();
@@ -314,7 +326,7 @@ namespace gl
             g.drawText (floating.first, chip, juce::Justification::centred, false);
         }
 
-        // The selection, and (after a copy) a frame where Ctrl + V would put it.
+        // The selection, and (after a copy) a line where Ctrl + V would put it in.
         if (hasSelection())
         {
             auto frame = [&] (double a, double z)
@@ -329,16 +341,11 @@ namespace gl
                 g.setColour (juce::Colours::white.withAlpha (0.9f));
                 g.drawRoundedRectangle (area.reduced (0.75f), 5.0f, 1.5f);
             }
-            double at = 0.0;
-            if (const double copied = source.copiedShare(); copied > 0.0 && ! selecting && pasteSpot (at) && at != selFrom)
-            {
-                juce::Path line, dashed;
-                line.addRoundedRectangle (frame (at, at + copied).reduced (0.75f), 5.0f);
-                const float dashes[] { 5.0f, 4.0f };
-                juce::PathStrokeType (1.5f).createDashedStroke (dashed, line, dashes, 2);
-                g.setColour (juce::Colours::white);
-                g.fillPath (dashed);
-            }
+        }
+        if (double at = 0.0; source.showsPastePlace() && ! selecting && pasteSpot (at) && at > zoomAt - 1.0e-9 && at < zoomAt + zoomShare + 1.0e-9)
+        {
+            const float x = juce::jlimit (1.5f, (float) getWidth() - 1.5f, (float) ((at - zoomAt) / zoomShare) * (float) getWidth());
+            theme::insertMark (g, x, card.getY(), card.getBottom());
         }
 
         // The playhead, when it is inside the zoomed part: a soft glow, a line and a small marker on top.
@@ -401,7 +408,7 @@ namespace gl
         g.setColour (theme::textDim);
         g.setFont (juce::FontOptions (12.0f));
         const float hintX = path.empty() ? 0.0f : path.back().first.getRight() + 16.0f;
-        g.drawText (source.hintText(), juce::Rectangle<float> (hintX, 2.0f, (float) getWidth() - hintX, 22.0f),
+        g.drawText (source.hintText(), juce::Rectangle<float> (hintX, 2.0f, (float) getWidth() - hintX - source.headerRight(), 22.0f),
                     juce::Justification::centredLeft, true);
 
         // The card behind the blocks, a faint band on every second level.
@@ -417,7 +424,26 @@ namespace gl
         // The blocks: groups above their parts, one row per level.
         floating = {};
         for (int i = 0; i < (int) blocks.size(); ++i)
-            paintBlock (g, i, i == hovered, 0.0f);
+            { paintBlock (g, i, i == hovered, 0.0f); paintAccent (g, i); }
+    }
+
+    void RhythmTreeView::paintAccent (juce::Graphics& g, int i)
+    {
+        // The hit it starts with: the blocks are in time order, a group right before its parts.
+        size_t first = (size_t) i;
+        while (first < blocks.size() && blocks[first].hit < 0) ++first;
+        if (first >= blocks.size() || ! source.accentOn (blocks[first].hit)) return;
+        const auto& b = blocks[(size_t) i];
+        const auto r = b.area.reduced (1.5f, 0.0f);
+        g.setColour (juce::Colours::white);
+        if (! b.isLoop) g.fillRect (r.withHeight (3.0f).withWidth (std::max (3.0f, r.getWidth())));
+        if (r.getWidth() < (b.group ? 84.0f : 48.0f)) return;   // no room next to its text
+        juce::Path mark;   // >
+        mark.startNewSubPath (r.getX() + 5.0f, r.getY() + 8.0f);
+        mark.lineTo (r.getX() + 13.0f, r.getY() + 12.0f);
+        mark.lineTo (r.getX() + 5.0f, r.getY() + 16.0f);
+        g.setColour (b.group || b.rest ? juce::Colours::white : juce::Colours::black.withAlpha (0.8f));
+        g.strokePath (mark, juce::PathStrokeType (2.0f));
     }
 
     void RhythmTreeView::paintBlock (juce::Graphics& g, int i, bool hovered, float flash)
@@ -545,27 +571,25 @@ namespace gl
         return source.storeTree (steps);
     }
 
-    juce::String RhythmTreeView::copyBlock() const
-    {
-        const int i = source.hasTree() ? blockAt (mouseAt) : -1;
-        if (i < 0) return {};
-        auto steps = source.treeSteps();
-        const auto* node = nodeAt (steps, layoutBlocks()[(size_t) i].path);
-        return node == nullptr ? juce::String() : juce::String (polyPatternText ({ *node }));
-    }
-
-    bool RhythmTreeView::pasteBlock (const PolyNode& pasted)
+    bool RhythmTreeView::blockSpan (double& from, double& to) const
     {
         const int i = source.hasTree() ? blockAt (mouseAt) : -1;
         if (i < 0) return false;
+        const auto steps = source.treeSteps();
+        const auto* list = &steps;
         const auto path = layoutBlocks()[(size_t) i].path;
-        return edit ([&] (std::vector<PolyNode>& steps)
+        double length = 1.0;
+        from = 0.0;
+        for (int index : path)
         {
-            auto* node = nodeAt (steps, path);
-            if (node == nullptr) return false;
-            *node = pasted;
-            return true;
-        });
+            if (index >= (int) list->size()) return false;
+            const auto [at, share] = topSpan (list == &steps ? source.topShares() : std::vector<double>(), (size_t) index, list->size());
+            from += length * at;
+            length *= share;
+            list = &(*list)[(size_t) index].parts;
+        }
+        to = from + length;
+        return true;
     }
 
     void RhythmTreeView::split (const Path& path)
@@ -580,7 +604,11 @@ namespace gl
             PolyNode part;
             part.tag = lastLeaf (*node).tag;
             part.rest = keepRests && lastLeaf (*node).rest;
-            if (node->parts.empty()) node->parts.assign (2, part);
+            if (node->parts.empty())
+            {
+                node->parts.assign (2, part);
+                node->parts[0].accent = std::exchange (node->accent, false);   // an accent stays where it was: on the first part
+            }
             else if ((int) node->parts.size() < most) node->parts.push_back (part);
             else return false;
             node->rest = false;
@@ -672,6 +700,11 @@ namespace gl
         const bool right = e.mods.isPopupMenu();
         pressed = selecting = false;
         mouseAt = at;
+        if (source.barKeyDown())
+        {
+            if (i >= 0) source.barClicked (layoutBlocks()[(size_t) i].path, right);
+            return;
+        }
         if (source.canSelect() && source.hasTree() && at.y >= kTop - 4.0f && ! right && ! e.mods.isAnyModifierKeyDown())
         {
             // A click or a drag? The button going up tells.
@@ -683,8 +716,13 @@ namespace gl
         if (i < 0) return;
         const auto b = layoutBlocks()[(size_t) i];
         // Shift: the beats around it (its group) get one more / one fewer. Alt: the beat itself gets more / fewer parts.
-        if (e.mods.isShiftDown()) { if (right) remove (b.path); else addBeside (b.path); return; }
-        if (e.mods.isAltDown())   { if (right) fewerParts (b.path); else split (b.path); return; }
+        if (e.mods.isShiftDown())
+        {
+            if (right ? source.removeInTime (b.path) : source.addInTime (b.path)) return;
+            if (right) remove (b.path); else addBeside (b.path);
+            return;
+        }
+        if (e.mods.isAltDown())   { if (source.keepsParts (b.path)) return; if (right) fewerParts (b.path); else split (b.path); return; }
         if (right && e.mods.isCtrlDown()) { source.accentClicked (b.path); return; }
         if (right)
         {

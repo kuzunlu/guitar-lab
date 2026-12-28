@@ -35,9 +35,9 @@ namespace gl
     {
     public:
         explicit LanesView (PolyrhythmPanel& o) : owner (o) {}
-        static constexpr int kRuler = 24, kRow = 34;
+        static constexpr int kRuler = 24, kRow = 46, kBar = 12;   // kBar: room for the scroll bar (zoomed in)
         // A layer's row: where it is (from the top of the lanes) and where its dots are.
-        struct Row { int top = 0, height = kRow; float dotY = 18.0f; };
+        struct Row { int top = 0, height = kRow; float dotY = 25.0f; };
         static std::vector<Row> layoutRows (const Polyrhythm& p, int width);   // for a lanes width
         static int heightFor (const Polyrhythm& p, int width);
         static float xAt (double phase, int width) { return 12.0f + (float) phase * ((float) width - 24.0f); }
@@ -47,10 +47,17 @@ namespace gl
         void mouseUp (const juce::MouseEvent&) override;
         void mouseMove (const juce::MouseEvent&) override;
         void mouseExit (const juce::MouseEvent&) override { mouseAt = { -1.0f, -1.0f }; repaint(); }
+        void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
         juce::String getTooltip() override;
-        // Where a paste goes: the layer under the mouse and the nearest start of a hit or rest there (beats into the part
-        // shown); inside the box: the box's start. False = the mouse is not on a layer.
-        bool pastePlace (int& layer, double& at) const;
+        // Zoom: 1 = the whole part shown fits; from = where the view starts (0..1 of the part shown).
+        void setView (double newZoom, double from);
+        double viewZoom() const { return zoom; }
+        double viewStart() const { return viewAt; }
+        // Where a paste goes in: the layer under the mouse and the nearest start or end of a hit or rest there (beats into
+        // the part shown; after = it follows what ends there); inside the box, or when the mouse did not move since the last
+        // paste: after the box. False = the mouse is not on a layer.
+        bool pastePlace (int& layer, double& at, bool& after) const;
+        void rememberPaste() { pastedAt = mouseAt; }
     private:
         // The box: a drag sideways (from an empty place: any way) over layers and time. It snaps to the hits and rests of the
         // layers inside it.
@@ -58,11 +65,18 @@ namespace gl
         std::vector<double> unitsOf (int first, int last) const;   // where their hits and rests start (beats into the part shown), and its end
         double beatAt (float x) const;
         bool boxing = false;
-        juce::Point<float> pressAt, mouseAt { -1.0f, -1.0f };
+        juce::Point<float> pressAt, mouseAt { -1.0f, -1.0f }, pastedAt { -1.0f, -1.0f };   // pastedAt: where the mouse was at the last paste
         std::pair<int, int> hitAt (juce::Point<int> p) const;   // layer, hit; -1 = none
         std::vector<Row> shownRows() const;   // where the rows are now (they slide while a layer is dragged)
         float xOf (double phase) const;
         PolyrhythmPanel& owner;
+        double zoom = 1.0, viewAt = 0.0, viewLength = 0.0;   // viewLength: the beats of the part shown when the view was set
+        bool following = true;               // the playhead was in view: the view turns its pages with it
+        float barGrab = -1.0f;               // the scroll bar is dragged: where on it the mouse is, -1 = no
+        double pressBeat = 0.0;              // where the box started
+        void keepView();                     // the part shown got longer or shorter: what you see keeps its size and place
+        juce::Rectangle<float> scrollThumb() const;
+        void scrollAtEdge (const juce::MouseEvent&);   // a drag past the left or right side moves the view along
         // A press on a hit: a click (no drag) makes it silent; a drag up / down splits its step.
         // A drag in the ruler (the beat numbers) marks the part that Loop part repeats; a click there ends it.
         double loopAnchor = -1.0;            // where the drag started (beats), -1 = no such drag
@@ -104,22 +118,42 @@ namespace gl
         void paint (juce::Graphics&) override;
         void resized() override;
         void mouseDown (const juce::MouseEvent&) override;
-        void mouseMove (const juce::MouseEvent&) override { repaint(); }
-        void mouseExit (const juce::MouseEvent&) override { repaint(); }
+        void mouseMove (const juce::MouseEvent&) override;
+        void mouseExit (const juce::MouseEvent& e) override { mouseMove (e); }
+        int  barUnderMouse() const { return isMouseOver() ? barAt (getMouseXYRelative().toFloat()) : -1; }
         juce::String getTooltip() override;
         void setBar (int bar, double beats);
         void stepBar (int bar, int steps);        // Alt + click: this many steps longer (negative: shorter)
-        void addBar (int after);
+        void addBar (int after);                  // a copy of this bar, right after it
+        void appendBar();                         // + Bar: a new bar at the end, as long as the box says
+        juce::TextEditor& newBarSize() { return sizeBox; }   // the panel remembers it
         void addTime (int after, double beats);   // a silent piece after this bar; the hits keep their times
         void removeBar (int bar);
+        void splitBar (int bar, int step);        // a new bar starts at this step of the bar
+        void joinBar (int bar);                   // it becomes one with the bar before it
         void keepOnly (int bar);                  // the other bars go away
         juce::String effectText() const;          // "Only layer 1 changes..."
     private:
         juce::Rectangle<float> blockArea (int bar) const;
         int  barAt (juce::Point<float> p) const;
+        std::vector<int> barPath (int bar) const;   // the bar as a block of the step editor
         void showMenu (int bar);
         PolyrhythmPanel& owner;
+        juce::TextEditor sizeBox;                 // the new bar's time signature
         juce::TextButton addButton { "+ Bar" }, sameButton { "Same hits in every bar" };
+    };
+
+    // One line under the lanes: how long the selected layer is, and the part selected or the block under the mouse, as a time
+    // signature, in beats and in 16ths, 32nds and 64ths.
+    class LengthLine : public juce::Component, public juce::TooltipClient
+    {
+    public:
+        explicit LengthLine (PolyrhythmPanel& o) : owner (o) {}
+        void paint (juce::Graphics&) override;
+        juce::String getTooltip() override;
+        std::pair<juce::String, double> part() const;   // "Selected" / "Bar 3" / "Under the mouse" and its beats; 0 = nothing
+    private:
+        PolyrhythmPanel& owner;
     };
 
     // The controls of one layer: hits, offset, sound, note, volume, mute, solo, remove.
@@ -206,6 +240,7 @@ namespace gl
 
         std::function<void()> onHeightChanged;
         std::function<void (int cycles, bool asHeard, bool accents)> onWrite;   // "Write to Play & Write" (asHeard: Gaps and chance hits as they sound)
+        std::function<bool()> barKeyDown = [] { return juce::KeyPress::isKeyCurrentlyDown ('B'); };   // the window checks put their own here
         std::function<void (int cycles, bool accents)> onRetime;  // "Re-time selection": the notes selected in Play & Write onto the hits
         std::function<std::vector<int>()> selectedNotes;   // the notes selected in Play & Write (indices into proc.phrase)
 
@@ -273,24 +308,42 @@ namespace gl
         void removeLayer (int index);
         void duplicateLayer (int index);              // a copy right under it (Ctrl + D), selected
         void insertLayer (int index, const PolyLayer& layer);   // a new layer at this place, in a colour of its own, selected
-        // Ctrl + C / Ctrl + V, as text on the clipboard: the block of the step editor under the mouse ("(1 2 3 - -)"), else
-        // the selected layer with its sound ("POLY 1..."). A pattern of several steps pasted next to the blocks = a new layer.
-        // The box over the lanes goes first: "PART 1...", pasted where the mouse is in the lanes.
+        // Ctrl + C / Ctrl + V, as text on the clipboard: the selection, else the block of the step editor under the mouse
+        // ("PART 2..."), else the selected layer with its sound ("POLY 1..."). A part is put in where the mouse is and what comes
+        // after it moves on; a layer, or a pattern of several steps pasted next to the blocks = a new layer.
         struct Box { int first = -1, last = -1; double from = 0.0, to = 0.0; };   // layers; beats into the part the lanes show
         Box box;
-        PolyPart copiedPart;                          // the last box copied (the frame that shows where it would go)
+        PolyPart copiedPart;                          // the last part copied (a line shows where it would go in)
         bool hasBox() const { return box.first >= 0 && box.last < poly.numLayers && box.to > box.from && box.to <= windowLength() + 1.0e-6; }
-        void clearBox() { tree.clearSelection(); if (box.first >= 0) { box = {}; lanes.repaint(); } }
+        void clearBox() { tree.clearSelection(); if (box.first >= 0) { box = {}; lanes.repaint(); lengthLine.repaint(); } }
         bool hasSelection() const { return hasBox() || tree.hasSelection(); }   // in the lanes, or in the step editor (one of them)
+        void rememberLanes()   // their zoom, for the next time the window opens
+        {
+            memory.data().setProperty ("lanesZoom", lanes.viewZoom(), nullptr);
+            memory.data().setProperty ("lanesFrom", lanes.viewStart(), nullptr);
+        }
+        void showLength() { lengthLine.repaint(); }   // the selection changed
+        bool blockUnderMouse (double& from, double& to) const { return tree.blockSpan (from, to); }   // in the step editor (shares of the selected layer)
         double layerTime (double share) const;        // a place in the selected layer (share of it) as beats since Play
         void silenceSelection();                      // Delete
+        void removeSelection();                       // Backspace: out with its time
+        // Time came or went in a layer (call it after changed()): the part that repeats stays on the same notes.
+        // at, removed: beats in the layer as it was. Only when it is the longest layer you hear: the others follow it.
+        void keepLoop (const Polyrhythm& was, int layer, double at, double removed);
+        // A block of the step editor in the selected layer: where it starts and ends (beats from the layer's start).
+        std::pair<double, double> spanOf (const std::vector<int>& path) const;
+        double placeIn (int layer, double time, bool after) const;   // a time (beats since Play) as a place in the layer; after: its end, not its start
+        void rhythmReplaced (const Polyrhythm& next); // a paste or Backspace: an undo step, then the new rhythm in every control
         void pastePart (const PolyPart& part);
         juce::String copyText();
         void pasteText (const juce::String& text);
-        void accentStep (const std::vector<int>& path);   // an accent on this step of the selected layer = a bar starts there; again = no accent
+        bool changeInTime (const std::vector<int>& path, bool add);   // "Add in time" is on: a beat after this block, or the block away with its time
+        bool writesInTime() const { return inTimeToggle.getToggleState(); }
+        void barAtStep (const std::vector<int>& path, bool join);   // B + click a step: a bar starts there / its bar joins the one before
+        void accentStep (const std::vector<int>& path);   // the accent of this note of the selected layer (a group: its first note) on or off
         void showNote (const juce::String& text);     // a short message in the step editor's top line
         juce::String clipNote;
-        void showSelected() { showNote ("Selected. Ctrl + C = copy, Delete = silent, Esc = no selection."); }
+        void showSelected() { showNote ("Selected. Ctrl + C = copy, Backspace = take it out, Delete = silent, Esc = no selection."); }
         void moveLayer (int from, int to);            // to another place (the others move up or down to make room)
         void selectLayer (int index);                // its pattern shows in the Pattern box
         int  selectedLayer = 0;
@@ -302,6 +355,7 @@ namespace gl
         bool keyPressed (const juce::KeyPress&) override;   // Ctrl + Z, Ctrl + Y (Ctrl + Shift + Z)
 
     private:
+        friend class LengthLine;
         friend class BarsView;   // resets the step editor's zoom when the first bar is added or the last one goes
         void frame();
         void rebuildRows();
@@ -326,6 +380,9 @@ namespace gl
         juce::Slider tempo, cycle, volume, rampTo;
         juce::TextButton stepBeatButton { "1 step = ..." };   // counts the rhythm in other beats: the same sound, another BPM
         void showStepBeatMenu();
+        juce::TextButton tapButton { "Tap" };   // tap tempo, as in Play & Write
+        std::vector<double> taps;               // when they were tapped (ms)
+        void tapTempo();
         juce::Label tempoLabel, cycleLabel, volumeLabel, rampToLabel, gapLabel, patternLabel;
         juce::TextEditor patternBox;
         juce::ComboBox presetBox, rampStepBox, rampEveryBox, gapBox, writeCyclesBox, midiBox;
@@ -337,6 +394,7 @@ namespace gl
         PolygonView polygon { *this };
         LanesView lanes { *this };
         BarsView bars { *this };
+        LengthLine lengthLine { *this };
         LearnView learn { *this };
         // The step editor shows the selected layer's steps (it is shared with Play & Write's Rhythm...).
         struct LayerTree : RhythmTreeSource
@@ -360,16 +418,37 @@ namespace gl
             double playPhase() const override;
             juce::String hitTooltip (int hit, bool rest, double beats, int chance) const override;
             juce::String tooltipText() const override;
-            void treeClicked() override { owner.clearBox(); owner.grabKeyboardFocus(); }
+            void treeClicked() override { owner.clearBox(); owner.copiedPart = {}; owner.grabKeyboardFocus(); }
             void treeResized() override { owner.changed(); }
             bool canSelect() const override { return true; }
             void selectionMade() override { owner.showSelected(); }
+            void hoverChanged() override { owner.lanes.repaint(); owner.lengthLine.repaint(); }   // the same note is marked there, its length shows
             void accentClicked (const std::vector<int>& path) override { owner.accentStep (path); }
-            double copiedShare() const override { return owner.copiedPart.beats / std::max (1.0e-9, treeBeats()); }
+            bool barKeyDown() const override { return owner.barKeyDown(); }
+            void barClicked (const std::vector<int>& path, bool join) override { owner.barAtStep (path, join); }
+            bool addInTime (const std::vector<int>& path) override    { return owner.changeInTime (path, true); }
+            bool removeInTime (const std::vector<int>& path) override { return owner.changeInTime (path, false); }
+            bool keepsParts (const std::vector<int>& path) override
+            {
+                // In time: dividing a whole bar would change the speed of every beat in it.
+                const auto& l = owner.poly.layers[(size_t) owner.selectedLayer];
+                if (! owner.writesInTime() || l.loops < 2 || path.size() != 1 || polyStepsPerBar (l)[(size_t) path[0]] < 2
+                    || polyBarBeats (owner.poly, owner.selectedLayer, path[0]) < 1.0 + 1.0e-9) return false;
+                owner.showNote ("This is a whole bar. Alt + click a block under it to divide only that one: the speed stays.");
+                return true;
+            }
+            float headerRight() const override { return 130.0f; }   // the "Add in time" switch
+            bool accentOn (int hit) const override
+            {
+                const auto& l = owner.poly.layers[(size_t) owner.selectedLayer];
+                return hit >= 0 && hit < l.numHits && polyAccented (owner.poly, l, hit);
+            }
+            bool showsPastePlace() const override { return owner.copiedPart.beats > 0.0; }
             PolyrhythmPanel& owner;
         };
         LayerTree layerTree { *this };
         RhythmTreeView tree { layerTree };
+        juce::ToggleButton inTimeToggle { "Add in time" };   // at the right of the step editor's top line
         juce::OwnedArray<LayerRow> rows;
         juce::Rectangle<int> headerArea;
         // Sliding rows: each eases from `from` to `to` (slots) starting at `start` (ms).

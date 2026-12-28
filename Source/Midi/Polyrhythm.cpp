@@ -24,7 +24,7 @@ namespace gl
 
         // Every hit of a pattern in time order: where it starts and how long it is (shares of the cycle), its step,
         // how deep it sits in groups and the size of the group right around it.
-        struct Leaf { double at = 0.0, length = 0.0; int step = 0, depth = 0, group = 1; bool rest = false; int chance = 100; };
+        struct Leaf { double at = 0.0, length = 0.0; int step = 0, depth = 0, group = 1; bool rest = false; int chance = 100; bool accent = false; };
         void collect (const std::vector<PolyNode>& nodes, double from, double length, int step, int depth,
                       std::vector<Leaf>& out)
         {
@@ -33,7 +33,7 @@ namespace gl
             {
                 const int s = depth == 0 ? (int) i : step;
                 if (nodes[i].parts.empty())
-                    out.push_back ({ from + part * (double) i, part, s, depth, (int) nodes.size(), nodes[i].rest, nodes[i].chance });
+                    out.push_back ({ from + part * (double) i, part, s, depth, (int) nodes.size(), nodes[i].rest, nodes[i].chance, nodes[i].accent });
                 else
                     collect (nodes[i].parts, from + part * (double) i, part, s, depth + 1, out);
             }
@@ -67,10 +67,10 @@ namespace gl
             return d;
         }
 
-        bool groupsFit (const std::vector<PolyNode>& nodes)
+        bool groupsFit (const std::vector<PolyNode>& nodes, int most = kMaxPolyPulses)   // the top groups may be bars
         {
             for (const auto& n : nodes)
-                if (! n.parts.empty() && ((int) n.parts.size() > kMaxPolyGroup || ! groupsFit (n.parts))) return false;
+                if (! n.parts.empty() && ((int) n.parts.size() > most || ! groupsFit (n.parts, kMaxPolyGroup))) return false;
             return true;
         }
 
@@ -90,7 +90,7 @@ namespace gl
             const auto leaves = leavesOf (l, steps);
             l.numHits = std::min ((int) leaves.size(), kMaxPolyHits);
             const auto hits = (size_t) l.numHits;
-            l.hitAt.resize (hits); l.hitLength.resize (hits); l.hitStep.resize (hits); l.hitRest.resize (hits); l.hitChance.resize (hits);
+            l.hitAt.resize (hits); l.hitLength.resize (hits); l.hitStep.resize (hits); l.hitRest.resize (hits); l.hitChance.resize (hits); l.hitAccent.resize (hits);
             for (int k = 0; k < l.numHits; ++k)
             {
                 l.hitAt[(size_t) k] = leaves[(size_t) k].at;
@@ -98,6 +98,7 @@ namespace gl
                 l.hitStep[(size_t) k] = (uint16_t) leaves[(size_t) k].step;
                 l.hitRest[(size_t) k] = leaves[(size_t) k].rest;
                 l.hitChance[(size_t) k] = (uint8_t) std::clamp (leaves[(size_t) k].chance, 1, 100);
+                l.hitAccent[(size_t) k] = leaves[(size_t) k].accent;
             }
         }
 
@@ -199,11 +200,13 @@ namespace gl
         for (auto& l : p.layers)
         {
             l.pattern.reserve (kMaxPolyPattern);
+            l.barBeats.v.reserve (kMaxPolyLoops);
             l.hitAt.reserve (kMaxPolyHits);
             l.hitLength.reserve (kMaxPolyHits);
             l.hitStep.reserve (kMaxPolyHits);
             l.hitRest.reserve (kMaxPolyHits);
             l.hitChance.reserve (kMaxPolyHits);
+            l.hitAccent.reserve (kMaxPolyHits);
         }
     }
 
@@ -243,7 +246,7 @@ namespace gl
             if (b < loop) before += l.barBeats[(size_t) b];
             all += l.barBeats[(size_t) b];
         }
-        return before / std::max (kMinPolyBar, all);
+        return before / std::max (kMinPolyPiece, all);
     }
 
     double polyLoopShare (const PolyLayer& l, int loop) { return polyLoopStart (l, loop + 1) - polyLoopStart (l, loop); }
@@ -355,6 +358,37 @@ namespace gl
         return polyBeatsText (beats) + " beats";
     }
 
+    std::string polyLengthText (double beats)
+    {
+        // How many notes of `perBeat` to a beat fill it; 0 = no whole number.
+        auto whole = [beats] (int perBeat)
+        {
+            const double n = beats * perBeat;
+            return n > 0.5 && std::abs (n - std::round (n)) < 1.0e-6 ? (long long) std::llround (n) : 0LL;
+        };
+        std::string s;
+        for (int unit : { 4, 8, 16, 32, 64 })
+            if (const auto n = whole (unit / 4); n > 0) { s = std::to_string (n) + "/" + std::to_string (unit) + " = "; break; }
+        s += polyBeatsText (beats) + (beats > 1.0 + 1.0e-9 ? " beats" : " beat");
+        auto add = [&] (int perBeat, const std::string& one, const std::string& more)
+        {
+            const auto n = whole (perBeat);
+            if (n > 0) s += " = " + std::to_string (n) + " " + (n == 1 ? one : more);
+            return n > 0;
+        };
+        add (4, "16th", "16ths");
+        add (8, "32nd", "32nds");
+        if (add (16, "64th", "64ths")) return s;
+        for (const auto& [parts, name] : { std::pair<int, const char*> { 3, "triplet" }, { 5, "quintuplet" }, { 7, "septuplet" } })
+        {
+            bool any = false;
+            for (const auto& [times, size] : { std::pair<int, const char*> { 1, parts == 3 ? "8th " : "16th " }, { 2, parts == 3 ? "16th " : "32nd " }, { 4, parts == 3 ? "32nd " : "64th " } })
+                any = add (parts * times, std::string (size) + name, std::string (size) + name + "s") || any;
+            if (any) return s;
+        }
+        return s;
+    }
+
     std::string polyBarsText (const PolyLayer& l)
     {
         std::string s;
@@ -381,7 +415,7 @@ namespace gl
         if (! l.ownBars || l.loops < 2) return polyBaseBeats (p, layer) * std::max (1, l.loops);
         double all = 0.0;
         for (int b = 0; b < l.loops; ++b) all += l.barBeats[(size_t) b];
-        return std::max (kMinPolyBar, all);
+        return std::max (kMinPolyPiece, all);
     }
 
     double polyHitPhase (const Polyrhythm& p, int layer, int hit)
@@ -438,7 +472,7 @@ namespace gl
                 auto group = std::move (open.back());
                 open.pop_back();
                 if (group.empty()) return fail ("An empty group: put hits inside the brackets.");
-                if ((int) group.size() > kMaxPolyGroup) return fail ("A group may have " + std::to_string (kMaxPolyGroup) + " parts at most.");
+                if ((int) group.size() > (open.size() == 1 ? kMaxPolyPulses : kMaxPolyGroup)) return fail ("A group may have " + std::to_string (kMaxPolyGroup) + " parts at most.");
                 PolyNode node;
                 if (group.size() == 1) node = std::move (group.front());   // (5) is just a hit
                 else node.parts = std::move (group);
@@ -460,6 +494,11 @@ namespace gl
                     return fail ("After '?' put how often it plays, in %: 3?50.");
                 node.chance = std::clamp (std::stoi (digits), 1, 100);
                 word = word.substr (0, q);
+            }
+            if (const auto mark = word.find ('!'); mark != std::string::npos)
+            {
+                node.accent = true;   // "3!"
+                word.erase (mark, 1);
             }
             node.rest = word == "-" || word == "." || word == "_" || word == "r" || word == "R";
             open.back().push_back (node);
@@ -483,8 +522,8 @@ namespace gl
             {
                 if (! s.empty()) s += ' ';
                 if (! n.parts.empty()) s += "(" + write (n.parts) + ")";
-                else if (n.rest) { s += "-"; ++number; }
-                else s += std::to_string (++number) + (n.chance < 100 ? "?" + std::to_string (n.chance) : std::string());
+                else if (n.rest) { s += n.accent ? "-!" : "-"; ++number; }
+                else s += std::to_string (++number) + (n.accent ? "!" : "") + (n.chance < 100 ? "?" + std::to_string (n.chance) : std::string());
             }
             return s;
         };
@@ -550,14 +589,14 @@ namespace gl
         {
             PolyNode more;
             more.rest = std::any_of (bar.begin(), bar.end(), [] (const PolyNode& n) { return n.parts.empty() && n.rest; });
-            bar.resize ((size_t) std::clamp (steps, 1, kMaxPolyGroup), more);
+            bar.resize ((size_t) std::clamp (steps, 1, kMaxPolyPulses), more);
         }
 
         // Steps of `size` beats in `beats`; 0 = no whole number (or too many).
         int stepsIn (double beats, double size)
         {
             const double n = beats / std::max (1.0e-9, size);
-            return std::abs (n - std::round (n)) < 1.0e-6 && n >= 1.0 - 1.0e-6 && n <= kMaxPolyGroup + 1.0e-6 ? (int) std::lround (n) : 0;
+            return std::abs (n - std::round (n)) < 1.0e-6 && n >= 1.0 - 1.0e-6 && n <= kMaxPolyPulses + 1.0e-6 ? (int) std::lround (n) : 0;
         }
 
         // After a change of the bars: as long as the layer's length again (or only one left) = no lengths of their own.
@@ -571,9 +610,9 @@ namespace gl
                 if (std::abs (l.barBeats[0] - base) > 1.0e-9) { l.length = l.barBeats[0]; l.lengthUnit = 0; }
                 l.ownBars = false;
             }
-            else if (std::all_of (l.barBeats.begin(), l.barBeats.begin() + l.loops, [base] (double b) { return std::abs (b - base) < 1.0e-9; }))
+            else if (std::all_of (l.barBeats.v.begin(), l.barBeats.v.begin() + std::min ((int) l.barBeats.v.size(), l.loops), [base] (double b) { return std::abs (b - base) < 1.0e-9; }))
                 l.ownBars = false;
-            if (! l.ownBars) l.barBeats.fill (0.0);   // nothing left over: two equal layers compare as equal
+            if (! l.ownBars) l.barBeats.clear();   // nothing left over: two equal layers compare as equal
             store (l, stepsOf (l));
         }
 
@@ -584,12 +623,27 @@ namespace gl
             auto next = p.layers[(size_t) layer];
             next.loops = (int) bars.size();
             next.ownBars = true;
-            next.barBeats.fill (0.0);
+            next.barBeats.clear();
             for (size_t b = 0; b < bars.size(); ++b) next.barBeats[b] = beats[b];
             if (! polyStoreSteps (next, wrapLoops (bars))) return false;
             p.layers[(size_t) layer] = next;
             tidyBars (p, layer);
             return true;
+        }
+
+        // The accents of a layer's bars after one was put in at `at` / taken out (bit = no accent).
+        using BarBits = std::bitset<kMaxPolyLoops>;
+        BarBits bitIn (BarBits bits, int at, bool on)
+        {
+            for (int k = kMaxPolyLoops - 1; k > at; --k) bits[(size_t) k] = bits[(size_t) k - 1];
+            bits[(size_t) at] = on;
+            return bits;
+        }
+        BarBits bitOut (BarBits bits, int at)
+        {
+            for (int k = at; k + 1 < kMaxPolyLoops; ++k) bits[(size_t) k] = bits[(size_t) k + 1];
+            bits[kMaxPolyLoops - 1] = false;
+            return bits;
         }
 
         std::vector<double> barLengths (const Polyrhythm& p, int layer)
@@ -603,7 +657,7 @@ namespace gl
     void polySetSteps (PolyLayer& l, int count)
     {
         auto loops = loopsOf (l);
-        const int most = l.loops > 1 ? kMaxPolyGroup : kMaxPolyPulses;
+        const int most = kMaxPolyPulses;
         const auto old = polyStepsPerBar (l);
         for (size_t b = 0; b < loops.size(); ++b)
         {
@@ -631,6 +685,7 @@ namespace gl
         auto next = l;
         next.loops = count;
         if (count < 2) next.ownBars = false;
+        for (int b = count; b < kMaxPolyLoops; ++b) next.plainBars[(size_t) b] = false;
         for (int b = had; b < count; ++b) next.barBeats[(size_t) b] = next.barBeats[0];
         if (! polyStoreSteps (next, wrapLoops (loops))) return false;
         l = next;
@@ -646,7 +701,10 @@ namespace gl
         const double length = beats[(size_t) after];
         bars.insert (bars.begin() + after + 1, copy);
         beats.insert (beats.begin() + after + 1, length);
-        return setBars (p, layer, bars, beats);
+        if (! setBars (p, layer, bars, beats)) return false;
+        auto& plain = p.layers[(size_t) layer].plainBars;
+        plain = bitIn (plain, after + 1, plain[(size_t) after]);
+        return true;
     }
 
     bool polyAddRest (Polyrhythm& p, int layer, int after, double beats)
@@ -654,13 +712,46 @@ namespace gl
         if (layer < 0 || layer >= p.numLayers || beats < kMinPolyBar - 1.0e-9 || beats > kMaxPolyBar + 1.0e-9) return false;
         auto bars = loopsOf (p.layers[(size_t) layer]);
         auto lengths = barLengths (p, layer);
-        if ((int) bars[0].size() > kMaxPolyGroup) return false;   // more steps than one bar of several can hold
         after = std::clamp (after, 0, (int) bars.size() - 1);
         PolyNode silent;
         silent.rest = true;
         bars.insert (bars.begin() + after + 1, { silent });
         lengths.insert (lengths.begin() + after + 1, beats);
-        return setBars (p, layer, bars, lengths);
+        if (! setBars (p, layer, bars, lengths)) return false;
+        p.layers[(size_t) layer].plainBars = bitIn (p.layers[(size_t) layer].plainBars, after + 1, false);
+        return true;
+    }
+
+    bool polyAppendBar (Polyrhythm& p, int layer, int count, int unit)
+    {
+        if (layer < 0 || layer >= p.numLayers || count < 1 || count > kMaxPolyPulses || unit < 1) return false;
+        const double beats = 4.0 * count / unit;
+        if (beats < kMinPolyBar - 1.0e-9 || beats > kMaxPolyBar + 1.0e-9) return false;
+        auto bars = loopsOf (p.layers[(size_t) layer]);
+        auto lengths = barLengths (p, layer);
+        const int at = (int) bars.size();
+        bars.push_back (std::vector<PolyNode> ((size_t) count));
+        lengths.push_back (beats);
+        if (! setBars (p, layer, bars, lengths)) return false;
+        p.layers[(size_t) layer].plainBars[(size_t) at] = false;
+        return true;
+    }
+
+    bool polyReadMeter (const std::string& text, int& count, int& unit)
+    {
+        int numbers[2] { 0, 0 }, digits[2] { 0, 0 }, part = 0;
+        for (char c : text)
+        {
+            if (c == ' ') continue;
+            if (c == '/' && part == 0) { part = 1; continue; }
+            if (c < '0' || c > '9' || ++digits[part] > 4) return false;
+            numbers[part] = numbers[part] * 10 + (c - '0');
+        }
+        // Units that the timing grid holds exactly: 1, 2, 4 ... 64, and triplets (6, 12, 24), quintuplets (20)...
+        if (numbers[0] < 1 || numbers[1] < 1 || numbers[1] > 64 || 4 * kPolyGrid % numbers[1] != 0) return false;
+        count = numbers[0];
+        unit = numbers[1];
+        return true;
     }
 
     bool polySplitBar (Polyrhythm& p, int layer, int bar, int step)
@@ -672,14 +763,15 @@ namespace gl
         const auto all = bars[(size_t) bar];
         const double size = beats[(size_t) bar] / (double) all.size();
         const std::vector<PolyNode> head (all.begin(), all.begin() + step), tail (all.begin() + step, all.end());
-        if ((int) std::max (head.size(), tail.size()) > kMaxPolyGroup) return false;
         for (const auto* part : { &head, &tail })
             if (size * (double) part->size() < kMinPolyBar - 1.0e-9) return false;
         bars[(size_t) bar] = head;
         beats[(size_t) bar] = size * (double) head.size();
         bars.insert (bars.begin() + bar + 1, tail);
         beats.insert (beats.begin() + bar + 1, size * (double) tail.size());
-        return setBars (p, layer, bars, beats);
+        if (! setBars (p, layer, bars, beats)) return false;
+        p.layers[(size_t) layer].plainBars = bitIn (p.layers[(size_t) layer].plainBars, bar + 1, false);
+        return true;
     }
 
     bool polyJoinBar (Polyrhythm& p, int layer, int bar)
@@ -702,12 +794,314 @@ namespace gl
             else return false;
         }
         a.insert (a.end(), b.begin(), b.end());
-        if ((int) a.size() > (bars.size() == 2 ? kMaxPolyPulses : kMaxPolyGroup)) return false;
+        if ((int) a.size() > kMaxPolyPulses) return false;
         bars[(size_t) bar - 1] = a;
         beats[(size_t) bar - 1] = la + lb;
         bars.erase (bars.begin() + bar);
         beats.erase (beats.begin() + bar);
-        return setBars (p, layer, bars, beats);
+        if (! setBars (p, layer, bars, beats)) return false;
+        p.layers[(size_t) layer].plainBars = bitOut (p.layers[(size_t) layer].plainBars, bar);
+        return true;
+    }
+
+    bool polyToggleAccent (Polyrhythm& p, int layer, int hit)
+    {
+        if (layer < 0 || layer >= p.numLayers || hit < 0 || hit >= p.layers[(size_t) layer].numHits) return false;
+        auto barsOf = [] (const PolyLayer& l) { BarBits b; for (int k = 0; k < std::max (1, l.loops); ++k) b[(size_t) k] = true; return b; };
+        auto next = p;
+        auto& l = next.layers[(size_t) layer];
+        const bool on = ! polyAccented (p, l, hit), start = p.accentFirst && polyStartsBar (l, hit);
+        if (start) l.plainBars[l.loops > 1 ? (size_t) l.hitStep[(size_t) hit] : 0] = ! on;
+        const bool own = on && ! start;
+        if ((l.hitAccent[(size_t) hit] != 0) != own)
+            changeLeaf (l, hit, [own] (LeafRef& r) { (*r.list)[r.index].accent = own; });
+        if (polyAccented (next, l, hit) != on) return false;
+        // No bar start is loud any more: the switch is off.
+        bool any = false;
+        for (int i = 0; i < next.numLayers; ++i) any = any || next.layers[(size_t) i].plainBars != barsOf (next.layers[(size_t) i]);
+        if (start && ! any)
+        {
+            next.accentFirst = false;
+            for (auto& one : next.layers) one.plainBars.reset();
+        }
+        p = next;
+        return true;
+    }
+
+    int polyHitOfPath (const std::vector<PolyNode>& steps, const std::vector<int>& path)
+    {
+        const auto* list = &steps;
+        int before = 0;
+        for (size_t d = 0; d < path.size(); ++d)
+        {
+            if (path[d] < 0 || path[d] >= (int) list->size()) return -1;
+            before += (int) leavesOf (std::vector<PolyNode> (list->begin(), list->begin() + path[d])).size();
+            list = &(*list)[(size_t) path[d]].parts;
+        }
+        return path.empty() ? -1 : before;
+    }
+
+    bool polyHasAccents (const Polyrhythm& p)
+    {
+        for (int i = 0; i < p.numLayers; ++i)
+            for (int k = 0; k < p.layers[(size_t) i].numHits; ++k)
+                if (polyAccented (p, p.layers[(size_t) i], k)) return true;
+        return false;
+    }
+
+    void polyClearAccents (Polyrhythm& p)
+    {
+        p.accentFirst = false;
+        std::function<void (std::vector<PolyNode>&)> clear = [&] (std::vector<PolyNode>& nodes)
+        {
+            for (auto& n : nodes) { n.accent = false; clear (n.parts); }
+        };
+        for (auto& l : p.layers)
+        {
+            if (std::find (l.hitAccent.begin(), l.hitAccent.end(), (uint8_t) 1) == l.hitAccent.end()) continue;
+            auto steps = stepsOf (l);
+            clear (steps);
+            store (l, steps);
+        }
+    }
+
+    namespace
+    {
+        // A layer's bars while they are changed in time (polyAddInTime / polyRemoveInTime).
+        struct BarList
+        {
+            std::vector<std::vector<PolyNode>> steps;
+            std::vector<double> beats;
+            std::vector<bool> plain;   // no accent on its start
+
+            BarList (const Polyrhythm& p, int layer) : steps (loopsOf (p.layers[(size_t) layer])), beats (barLengths (p, layer))
+            {
+                for (size_t b = 0; b < steps.size(); ++b) plain.push_back (p.layers[(size_t) layer].plainBars[b]);
+            }
+            double stepBeats (int b) const { return beats[(size_t) b] / (double) steps[(size_t) b].size(); }
+            void insert (int b, std::vector<PolyNode> s, double length)
+            {
+                steps.insert (steps.begin() + b, std::move (s));
+                beats.insert (beats.begin() + b, length);
+                plain.insert (plain.begin() + b, true);
+            }
+            void erase (int b)
+            {
+                steps.erase (steps.begin() + b);
+                beats.erase (beats.begin() + b);
+                plain.erase (plain.begin() + b);
+            }
+            // A new bar starts before this step (not the first): no hit moves.
+            void cut (int b, int step)
+            {
+                auto& s = steps[(size_t) b];
+                const double each = stepBeats (b);
+                std::vector<PolyNode> tail (s.begin() + step, s.end());
+                s.resize ((size_t) step);
+                beats[(size_t) b] = each * step;
+                const double rest = each * (double) tail.size();
+                insert (b + 1, std::move (tail), rest);
+            }
+            // The bar and the step that start at `t` (beats from the layer's start; step = the bar's count: after its last
+            // one). Inside a group: the group becomes a bar of its own, with the parts as its steps. Inside a hit: the hit
+            // ends there and a rest starts. True = a bar was cut for it.
+            bool startAt (double t, int& bar, int& step)
+            {
+                constexpr double near = 1.0e-7;
+                auto count = [&] (int b) { return (int) steps[(size_t) b].size(); };
+                bool wasCut = false;
+                bar = step = 0;
+                t = std::max (0.0, t);
+                while (bar + 1 < (int) steps.size() && t >= beats[(size_t) bar] - near) t -= beats[(size_t) bar++];
+                t = std::min (std::max (0.0, t), beats[(size_t) bar]);
+                for (;;)
+                {
+                    const double each = stepBeats (bar);
+                    if (const double k = std::round (t / each); std::abs (t - k * each) < near) { step = std::min ((int) k, count (bar)); return wasCut; }
+                    wasCut = true;
+                    const int k = std::min ((int) (t / each), count (bar) - 1);
+                    if (k + 1 < count (bar)) cut (bar, k + 1);
+                    if (k > 0) cut (bar++, k);
+                    t -= k * each;
+                    const PolyNode node = steps[(size_t) bar][0];
+                    if (! node.parts.empty()) { steps[(size_t) bar] = node.parts; continue; }
+                    PolyNode silent;
+                    silent.rest = true;
+                    beats[(size_t) bar] = t;
+                    insert (bar + 1, { silent }, each - t);
+                    step = 1;
+                    return wasCut;
+                }
+            }
+            // Can steps of `size` beats go into this bar? One divided step of that size becomes a step again.
+            bool takes (int b, double size)
+            {
+                auto& s = steps[(size_t) b];
+                auto same = [size] (double v) { return std::abs (v - size) < 1.0e-7; };
+                if (s.size() > 1 && same (beats[(size_t) b])) { PolyNode one; one.parts = s; if ((int) s.size() <= kMaxPolyGroup) s = { one }; }
+                return same (stepBeats (b)) && (int) s.size() < kMaxPolyPulses && beats[(size_t) b] + size <= kMaxPolyBar + 1.0e-9;
+            }
+            bool storeIn (Polyrhythm& p, int layer) const
+            {
+                if (steps.empty() || (int) steps.size() > kMaxPolyLoops) return false;
+                for (double b : beats) if (b < kMinPolyPiece - 1.0e-9 || b > kMaxPolyBar + 1.0e-9) return false;
+                auto next = p;
+                auto& l = next.layers[(size_t) layer];
+                if (steps.size() > 1) { if (! setBars (next, layer, steps, beats)) return false; }
+                else
+                {
+                    if (beats[0] < 0.125 - 1.0e-9) return false;   // the shortest layer
+                    l.loops = 1;
+                    l.ownBars = false;
+                    l.barBeats.clear();
+                    if (! polyStoreSteps (l, steps[0])) return false;
+                    if (l.length <= 0.0 && next.numLayers == 1 && beats[0] >= 0.5) next.cycleBeats = beats[0];
+                    else if (std::abs (polyBaseBeats (next, layer) - beats[0]) > 1.0e-9) { l.length = beats[0]; l.lengthUnit = 0; }
+                }
+                l.plainBars.reset();
+                for (size_t b = 0; b < plain.size(); ++b) l.plainBars[b] = plain[b];
+                p = next;
+                return true;
+            }
+        };
+    }
+
+    bool polyAddInTime (Polyrhythm& p, int layer, int bar, int step, double beats)
+    {
+        if (layer < 0 || layer >= p.numLayers || beats < kMinPolyPiece || beats > kMaxPolyBar) return false;
+        BarList list (p, layer);
+        bar = std::clamp (bar, 0, (int) list.steps.size() - 1);
+        const std::vector<PolyNode> one { PolyNode {} };
+        const bool fits = list.takes (bar, beats);   // may turn a divided beat into one step
+        auto& s = list.steps[(size_t) bar];
+        step = std::clamp (step, 0, (int) s.size() - 1);
+        if (fits)
+        {
+            s.insert (s.begin() + step + 1, PolyNode {});
+            list.beats[(size_t) bar] += beats;
+        }
+        else
+        {
+            if (step + 1 < (int) s.size()) list.cut (bar, step + 1);
+            else if (bar + 1 < (int) list.steps.size() && list.plain[(size_t) bar + 1] && list.takes (bar + 1, beats))
+            {
+                auto& after = list.steps[(size_t) bar + 1];
+                after.insert (after.begin(), PolyNode {});
+                list.beats[(size_t) bar + 1] += beats;
+                return list.storeIn (p, layer);
+            }
+            list.insert (bar + 1, one, beats);
+        }
+        return list.storeIn (p, layer);
+    }
+
+    bool polyRemoveInTime (Polyrhythm& p, int layer, int bar, std::vector<int> path)
+    {
+        if (layer < 0 || layer >= p.numLayers) return false;
+        BarList list (p, layer);
+        if (bar < 0 || bar >= (int) list.steps.size()) return false;
+        // Down to the group the block is in: each level becomes a bar of its own, with the parts as its steps.
+        while (path.size() > 1)
+        {
+            const int step = path[0];
+            if (step < 0 || step >= (int) list.steps[(size_t) bar].size()) return false;
+            const auto parts = list.steps[(size_t) bar][(size_t) step].parts;
+            if (parts.empty()) return false;
+            if (step + 1 < (int) list.steps[(size_t) bar].size()) list.cut (bar, step + 1);
+            if (step > 0) list.cut (bar++, step);
+            list.steps[(size_t) bar] = parts;
+            path.erase (path.begin());
+        }
+        auto& s = list.steps[(size_t) bar];
+        if (path.empty() || s.size() == 1) list.erase (bar);
+        else
+        {
+            if (path[0] < 0 || path[0] >= (int) s.size()) return false;
+            const double each = list.stepBeats (bar);
+            s.erase (s.begin() + path[0]);
+            list.beats[(size_t) bar] = each * (double) s.size();
+        }
+        return list.storeIn (p, layer);
+    }
+
+    bool polyInsertPiece (const Polyrhythm& was, Polyrhythm& p, int layer, double at, const std::function<std::vector<PolyPieceBar> (double)>& pieceIn)
+    {
+        if (layer < 0 || layer >= was.numLayers || layer >= p.numLayers) return false;
+        constexpr double near = 1.0e-7;
+        BarList list (was, layer);
+        auto count = [&] (int b) { return (int) list.steps[(size_t) b].size(); };
+
+        int bar = 0, step = 0;   // the piece comes before this step
+        const bool cut = list.startAt (at, bar, step);
+        const int last = (int) list.steps.size() - 1;
+        const bool edge = step == 0 || step == count (bar);
+        const int after = step == 0 ? bar : bar + 1;   // the bar that comes after an edge
+        // Whole bars between bars: they stay bars.
+        if (edge && ! cut)
+            if (const auto piece = pieceIn (0.0); ! piece.empty() && std::all_of (piece.begin(), piece.end(), [] (const PolyPieceBar& b) { return b.real; }))
+            {
+                int place = after;
+                for (const auto& one : piece) { list.insert (place, one.steps, one.beats); list.plain[(size_t) place++] = false; }
+                return list.storeIn (p, layer);
+            }
+        // More steps in the bar there, when its steps are the right size.
+        auto into = [&] (int b, int place)
+        {
+            if (b < 0 || b > last) return false;
+            const auto piece = pieceIn (list.stepBeats (b));
+            if (piece.size() != 1 || count (b) + (int) piece[0].steps.size() > kMaxPolyPulses || list.beats[(size_t) b] + piece[0].beats > kMaxPolyBar) return false;
+            auto& s = list.steps[(size_t) b];
+            s.insert (s.begin() + place, piece[0].steps.begin(), piece[0].steps.end());
+            list.beats[(size_t) b] += piece[0].beats;
+            return true;
+        };
+        if (step == 0 && bar > 0 && into (bar - 1, count (bar - 1))) return list.storeIn (p, layer);
+        if (into (bar, step)) return list.storeIn (p, layer);
+        // Else bars of its own.
+        const auto piece = pieceIn (0.0);
+        if (piece.empty()) return false;
+        if (! edge) list.cut (bar, step);
+        int place = edge ? after : bar + 1;
+        for (const auto& one : piece) { list.insert (place, one.steps, one.beats); list.plain[(size_t) place++] = ! one.real; }
+        return list.storeIn (p, layer);
+    }
+
+    bool polyRemovePiece (const Polyrhythm& was, Polyrhythm& p, int layer, double from, double to)
+    {
+        if (layer < 0 || layer >= was.numLayers || layer >= p.numLayers) return false;
+        constexpr double near = 1.0e-7;
+        BarList list (was, layer);
+        int bar = 0, step = 0;
+        list.startAt (to, bar, step);
+        list.startAt (from, bar, step);
+        // Now steps start at both ends: the ones between them go.
+        double at = 0.0;
+        for (size_t b = 0; b < list.steps.size(); ++b) at += list.beats[b];
+        for (int b = (int) list.steps.size() - 1; b >= 0; --b)
+        {
+            const double each = list.stepBeats (b);
+            at -= list.beats[(size_t) b];
+            auto& s = list.steps[(size_t) b];
+            for (int k = (int) s.size() - 1; k >= 0; --k)
+                if (at + each * k >= from - near && at + each * (k + 1) <= to + near) s.erase (s.begin() + k);
+            if (s.empty()) list.erase (b);
+            else list.beats[(size_t) b] = each * (double) s.size();
+        }
+        return list.storeIn (p, layer);
+    }
+
+    std::pair<double, double> polyLoopAfter (double from, double to, double offset, double length, double at, double removed, double added)
+    {
+        constexpr double near = 1.0e-7;
+        auto moved = [&] (double t, bool end)
+        {
+            const double x = t - offset;
+            const double round = end ? std::ceil (x / length - near) - 1.0 : std::floor (x / length + near);   // an end belongs to the time round before it
+            double pos = x - round * length;
+            if (end ? pos > at + near : pos >= at - near) pos = pos >= at + removed - near ? pos - removed + added : at;
+            return offset + round * (length + added - removed) + pos;
+        };
+        return { moved (from, false), moved (to, true) };
     }
 
     bool polyRemoveBar (Polyrhythm& p, int layer, int bar)
@@ -717,7 +1111,9 @@ namespace gl
         if (bar < 0 || bar >= (int) bars.size() || bars.size() < 2) return false;
         bars.erase (bars.begin() + bar);
         beats.erase (beats.begin() + bar);
-        return setBars (p, layer, bars, beats);
+        if (! setBars (p, layer, bars, beats)) return false;
+        p.layers[(size_t) layer].plainBars = bitOut (p.layers[(size_t) layer].plainBars, bar);
+        return true;
     }
 
     bool polySetBarBeats (Polyrhythm& p, int layer, int bar, double length)
@@ -762,7 +1158,7 @@ namespace gl
                 for (int b = 0; b < l.loops; ++b)
                 {
                     l.barBeats[(size_t) b] = scaled (l.barBeats[(size_t) b]);
-                    if (! within (l.barBeats[(size_t) b], kMinPolyBar, kMaxPolyBar)) return false;
+                    if (! within (l.barBeats[(size_t) b], kMinPolyPiece, kMaxPolyBar)) return false;
                 }
         }
         p = next;
@@ -819,10 +1215,19 @@ namespace gl
         {
             if (own || r.parent == nullptr)
             {
-                if (parts > 1) (*r.list)[r.index] = PolyNode { false, 100, std::vector<PolyNode> ((size_t) parts) };
+                if (parts > 1)
+                {
+                    PolyNode group { false, 100, std::vector<PolyNode> ((size_t) parts) };
+                    group.parts[0].accent = (*r.list)[r.index].accent;   // an accent stays where it was: on the first part
+                    (*r.list)[r.index] = group;
+                }
             }
             else if (parts == 1)
-                *r.parent = PolyNode {};
+            {
+                PolyNode one;
+                one.accent = r.parent->parts[0].accent;
+                *r.parent = one;
+            }
             else
                 r.parent->parts.resize ((size_t) parts);
         });
@@ -1204,6 +1609,12 @@ namespace gl
               << l.lengthUnit / (double) (kPolyGrid / kPolyGridSaved)
               << ' ' << l.loops << ' ' << l.target << '\n';
             s << "P " << l.patternText() << '\n';
+            if (l.plainBars.any())
+            {
+                s << "Q";
+                for (int b = 0; b < l.loops; ++b) if (l.plainBars[(size_t) b]) s << ' ' << b;
+                s << '\n';
+            }
             if (l.ownBars && l.loops > 1)
             {
                 s << "N";
@@ -1278,11 +1689,18 @@ namespace gl
                 polySetPattern (l, line.size() > 2 ? line.substr (2) : std::string());
                 if (l.pulses != l.loops) l.loops = 1;   // loops = one top-level group each
             }
+            else if ((tag == "Q" || tag == "A") && count > 0)   // bars without an accent: their numbers from 0 (A = a few days of tests: as bits)
+            {
+                auto& l = p.layers[(size_t) count - 1];
+                unsigned v = 0;
+                if (tag == "Q") { while (ls >> v) if ((int) v < l.loops) l.plainBars[v] = true; }
+                else if (ls >> v) for (int b = 0; b < std::min (16, l.loops); ++b) l.plainBars[(size_t) b] = ((v >> b) & 1u) != 0;
+            }
             else if (tag == "N" && count > 0)
             {
                 auto& l = p.layers[(size_t) count - 1];
                 int n = 0;
-                for (double v = 0.0; n < l.loops && ls >> v; ++n) l.barBeats[(size_t) n] = std::clamp (v, kMinPolyBar, kMaxPolyBar);
+                for (double v = 0.0; n < l.loops && ls >> v; ++n) l.barBeats[(size_t) n] = std::clamp (v, kMinPolyPiece, kMaxPolyBar);
                 l.ownBars = l.loops > 1 && n == l.loops;
                 store (l, stepsOf (l));
             }
@@ -1315,7 +1733,7 @@ namespace gl
     int polyRetimeNotes (Phrase& phrase, const std::vector<int>& selection, const Polyrhythm& p, int cycles,
                          std::vector<NoteEvent>* written, bool accents)
     {
-        accents = accents && p.accentFirst;
+        accents = accents && polyHasAccents (p);
         std::vector<int> chosen;
         for (int i : selection)
             if (i >= 0 && i < (int) phrase.notes.size()) chosen.push_back (i);
@@ -1534,7 +1952,7 @@ namespace gl
     int writePolyrhythm (Phrase& phrase, const Instrument& inst, const Polyrhythm& p, double startBeat, int cycles,
                          std::vector<int>* skipped, bool asHeard, bool accents)
     {
-        accents = accents && p.accentFirst;
+        accents = accents && polyHasAccents (p);
         auto setLoudness = [&] (NoteEvent& n, const PolyLayer& l, int k)
         {
             n.velocity = accents ? 80 : 100;

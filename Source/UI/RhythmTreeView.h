@@ -46,8 +46,18 @@ namespace gl
         // A drag over the blocks selects a stretch of them (then a plain click acts when the button goes up).
         virtual bool canSelect() const { return false; }
         virtual void selectionMade() {}
+        virtual void hoverChanged() {}                                  // the mouse went to another block or left, or the selection changed
         virtual void accentClicked (const std::vector<int>& path) { juce::ignoreUnused (path); }   // Ctrl + right click on a block
-        virtual double copiedShare() const { return 0.0; }              // how long the last copied part is (share of the whole): a frame shows where it would go
+        // B held down: a click starts a bar at this step, a right click joins its bar with the one before.
+        virtual bool barKeyDown() const { return false; }
+        virtual void barClicked (const std::vector<int>& path, bool join) { juce::ignoreUnused (path, join); }
+        // "Add in time" is on: Shift + click adds a beat after this block / takes it away with its time. false = not on.
+        virtual bool addInTime (const std::vector<int>&)    { return false; }
+        virtual bool removeInTime (const std::vector<int>&) { return false; }
+        virtual bool keepsParts (const std::vector<int>&)   { return false; }   // Alt + click must not divide this block (it said why)
+        virtual float headerRight() const { return 0.0f; }   // px kept free at the right of the top line
+        virtual bool accentOn (int hit) const { juce::ignoreUnused (hit); return false; }   // this hit is louder: a white line on top, and a > when there is room
+        virtual bool showsPastePlace() const { return false; }          // something is copied: a line shows where a paste would go
         virtual void treeResized() {}                                   // zoomed: its height may change
     };
 
@@ -66,7 +76,7 @@ namespace gl
         void mouseDrag (const juce::MouseEvent&) override;
         void mouseUp (const juce::MouseEvent&) override;
         void mouseMove (const juce::MouseEvent&) override;
-        void mouseExit (const juce::MouseEvent&) override { hoverBlock = -1; mouseAt = { -1.0f, -1.0f }; repaint(); }
+        void mouseExit (const juce::MouseEvent&) override { hoverBlock = -1; mouseAt = { -1.0f, -1.0f }; repaint(); source.hoverChanged(); }
         juce::String getTooltip() override;
 
         // A block is found by its path: the step, then the part in each group below it.
@@ -77,19 +87,20 @@ namespace gl
         void fewerParts (const Path& path); // a group loses its last part
         void zoomTo (const Path& path);    // a group fills the width (empty = the whole)
         const Path& zoomed() const { return zoom; }
-        // Copy and paste (Ctrl + C / Ctrl + V in the Polyrhythm tab): the block under the mouse, as pattern text ("" = the
-        // mouse is on no block), and another one in its place (it lasts as long as the block it replaces).
-        juce::String copyBlock() const;
-        bool overBlock() const { return blockAt (mouseAt) >= 0; }
-        bool pasteBlock (const PolyNode& node);
+        // The block under the mouse, for Ctrl + C: where it starts and ends (shares of the whole). False = the mouse is on none.
+        bool blockSpan (double& from, double& to) const;
         // The selection (shares of the whole): from the start of one hit or rest to the end of another.
         bool   hasSelection() const { return selTo > selFrom; }
         double selectionFrom() const { return selFrom; }
         double selectionTo() const { return selTo; }
-        void   select (double from, double to) { selFrom = from; selTo = to; repaint(); }
+        void   select (double from, double to) { selFrom = from; selTo = to; selPasted = false; repaint(); source.hoverChanged(); }
         void   clearSelection() { if (hasSelection()) select (0.0, 0.0); }
-        // Where a paste goes: the start of the hit or rest under the mouse (inside the selection: its start). False = not here.
+        // Where a paste goes in: before or after the hit or rest under the mouse (the nearer end); inside the selection, or
+        // when the mouse did not move since the last paste: after the selection. False = not here.
         bool   pasteSpot (double& share) const;
+        void   selectPasted (double from, double to) { select (from, to); pastedAt = mouseAt; selPasted = true; }
+        // Does Ctrl + C take the selection? One left by a paste only with the mouse on it (else what the mouse is on).
+        bool   copiesSelection() const;
 
     private:
         struct Block
@@ -116,7 +127,9 @@ namespace gl
         Path zoom;
         int hoverBlock = -1;
         juce::Point<float> mouseAt { -1.0f, -1.0f };   // outside = on no block
+        juce::Point<float> pastedAt { -1.0f, -1.0f };  // where the mouse was at the last paste
         double selFrom = 0.0, selTo = 0.0;
+        bool selPasted = false;                        // the selection is what a paste put in
         bool pressed = false, selecting = false;       // a plain press on the blocks; it became a drag
         float pressX = 0.0f;
         Path pressedPath;                              // the block pressed on (empty = none)
@@ -127,6 +140,7 @@ namespace gl
         // The blocks and the picture of them, kept while shownKey stays the same.
         void paintStill (juce::Graphics&, int hovered);
         void paintBlock (juce::Graphics&, int index, bool hovered, float flash);
+        void paintAccent (juce::Graphics& g, int block);   // the mark of a block that starts with an accent
         std::vector<double> stillKey (int hovered) const;
         std::vector<double> shownKey;
         std::vector<Block> blocks;

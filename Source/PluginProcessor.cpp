@@ -823,7 +823,11 @@ void GuitarLabProcessor::renderPolyrhythm (juce::AudioBuffer<float>& audio, juce
         const bool looping = ! linked && ! (p.followTempo && transport) && loopTo >= loopFrom + kMinPolyLoop;
         if (looping)
         {
-            if (loopFrom != polyLoopFrom || loopTo != polyLoopTo) polyRound = 0;
+            if (loopFrom != polyLoopFrom || loopTo != polyLoopTo)
+            {
+                if (polyLoopMoved.exchange (false) && polyClock >= polyLoopFrom && polyClock < polyLoopTo) polyClock += loopFrom - polyLoopFrom;
+                else polyRound = 0;
+            }
             if (polyClock < loopFrom - 1.0e-9 || polyClock >= loopTo - 1.0e-9) polyClock = loopFrom;
         }
         polyLoopFrom = looping ? loopFrom : 0.0;

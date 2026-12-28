@@ -4287,7 +4287,7 @@ namespace gl
         commit();
         juce::String status (juce::String (r.added) + " notes written (" + juce::String (polyName (poly)) + ", "
                              + juce::String (cycles) + (cycles == 1 ? " cycle" : " cycles")
-                             + (asHeard ? ", as heard" : ", every hit") + (accents && poly.accentFirst ? ", with accents" : ", no accents") + ", from bar " + juce::String (proc.phrase.barNumber (proc.phrase.barAt (r.start))) + ")");
+                             + (asHeard ? ", as heard" : ", every hit") + (accents && polyHasAccents (poly) ? ", with accents" : ", no accents") + ", from bar " + juce::String (proc.phrase.barNumber (proc.phrase.barAt (r.start))) + ")");
         if (r.meters) status << ". The bars got the rhythm's time signatures";
         if (r.metersImpossible) status << ". A cycle is no time signature, so the bars stayed as they were";
         if (r.tempos) status << ". The rhythm's tempo was written as tempo changes";
@@ -5048,7 +5048,7 @@ namespace gl
         if (! accents)
         {
             for (auto& n : phrase.notes) n.accent = false;
-            for (auto& part : parts) part.rhythm.accentFirst = false;
+            for (auto& part : parts) polyClearAccents (part.rhythm);
         }
 
         juce::MidiMessageSequence seq;
@@ -5119,7 +5119,7 @@ namespace gl
         m.addItem (1, "MIDI file (.mid) - for your DAW");
         const auto& parts = proc.rhythmParts();
         if (std::any_of (proc.phrase.notes.begin(), proc.phrase.notes.end(), [] (const NoteEvent& n) { return n.accent; })
-            || std::any_of (parts.begin(), parts.end(), [] (const RhythmPart& part) { return part.rhythm.accentFirst; }))
+            || std::any_of (parts.begin(), parts.end(), [] (const RhythmPart& part) { return polyHasAccents (part.rhythm); }))
             m.addItem (9, "MIDI file without accents (.mid) - accented notes and rhythm hits as loud as the others");
         m.addItem (2, "Text tab (.txt) - e|--3--5--|");
         m.addItem (3, "PDF tab (.pdf) - to print or share");

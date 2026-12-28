@@ -210,7 +210,9 @@ public:
         // The whole app's Undo / Redo (Ctrl + Z / Ctrl + Y, and the Undo buttons). A step is how the work was before a
         // change: the phrase, the polyrhythm and the Reharm Lab together, and the tab it was made on, so a change that
         // crosses tabs (Re-time selection, Write to Play & Write, To Reharm Lab...) comes back in one step.
-        struct AppStep { std::string phrase, poly, song; juce::String songPath, songName; ReharmState reharm; int tab = 0; };
+        struct AppStep { std::string phrase, poly, song; juce::String songPath, songName; ReharmState reharm; int tab = 0;
+                         // The change moved the part that repeats (Polyrhythm tab): where it was, and where it went.
+                         bool loopMoved = false; std::pair<double, double> loopWas, loopNow; };
         std::vector<AppStep> undoSteps, redoSteps;
     } work;
     int  reharmKeyTonic = 0;
@@ -282,7 +284,9 @@ public:
     // moving polyBeatsPerMs; polyBpmNow = the tempo now (Speed up changes it).
     // Loop part: only [polyLoopStart, polyLoopEnd) repeats (beats since Play), while the tab runs on its own clock (not with
     // Play & Write or the DAW). Speed up and Gaps then count the rounds. End <= start = off.
-    void setPolyLoop (double start, double end) { polyLoopStart = start; polyLoopEnd = end; }
+    // moved = the same notes at other times (something before them came or went): the sound goes on where it is in them.
+    void setPolyLoop (double start, double end, bool moved = false) { polyLoopMoved = moved; polyLoopStart = start; polyLoopEnd = end; }
+    std::atomic<bool> polyLoopMoved { false };
     std::atomic<double> polyLoopStart { 0.0 }, polyLoopEnd { 0.0 };
     std::atomic<bool>   polyLooping { false };   // it repeats a part now
     std::atomic<int>    polyRound { 0 };         // how many times round it has been

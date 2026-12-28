@@ -41,6 +41,19 @@ namespace gl::theme
         b.setColour (juce::TextButton::textColourOnId, onAccent);
     }
 
+    // A place between two notes where a paste goes in: a line with a small marker at both ends.
+    inline void insertMark (juce::Graphics& g, float x, float top, float bottom)
+    {
+        g.setColour (juce::Colours::black.withAlpha (0.5f));
+        g.fillRect (juce::Rectangle<float> (x - 2.5f, top, 5.0f, bottom - top));
+        g.setColour (juce::Colours::white);
+        g.fillRect (juce::Rectangle<float> (x - 1.0f, top, 2.0f, bottom - top));
+        juce::Path tips;
+        tips.addTriangle (x - 5.0f, top, x + 5.0f, top, x, top + 6.0f);
+        tips.addTriangle (x - 5.0f, bottom, x + 5.0f, bottom, x, bottom - 6.0f);
+        g.fillPath (tips);
+    }
+
     // Applies the dark colours to standard JUCE widgets.
     class LookAndFeel : public juce::LookAndFeel_V4
     {

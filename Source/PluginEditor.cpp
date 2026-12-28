@@ -385,6 +385,19 @@ void GuitarLabEditor::offerCrashedCopy()
     });
 }
 
+namespace
+{
+    // The change of this step moved the part that repeats in the Polyrhythm tab, and it is still there: back with it.
+    void moveLoopBack (GuitarLabProcessor& proc, const GuitarLabProcessor::PanelWork::AppStep& step, GuitarLabProcessor::PanelWork::AppStep& other)
+    {
+        if (! step.loopMoved || proc.polyLoopStart.load() != step.loopNow.first || proc.polyLoopEnd.load() != step.loopNow.second) return;
+        other.loopMoved = true;
+        other.loopWas = step.loopNow;
+        other.loopNow = step.loopWas;
+        proc.setPolyLoop (step.loopWas.first, step.loopWas.second, true);
+    }
+}
+
 void GuitarLabEditor::undoStep()
 {
     auto& w = proc.work;
@@ -392,6 +405,7 @@ void GuitarLabEditor::undoStep()
     const auto step = w.undoSteps.back();
     w.undoSteps.pop_back();
     w.redoSteps.push_back (proc.currentStep (step.tab));
+    moveLoopBack (proc, step, w.redoSteps.back());
     applyStep (step);
 }
 
@@ -402,6 +416,7 @@ void GuitarLabEditor::redoStep()
     const auto step = w.redoSteps.back();
     w.redoSteps.pop_back();
     w.undoSteps.push_back (proc.currentStep (step.tab));
+    moveLoopBack (proc, step, w.undoSteps.back());
     applyStep (step);
 }
 
@@ -448,8 +463,9 @@ bool GuitarLabEditor::keyPressed (const juce::KeyPress& k)
         if (currentTab() == SongTab) { songPanel.togglePlay(); return true; }
         return false;
     }
-    if (! mods.isCommandDown()) return false;
     const int key = juce::CharacterFunctions::toLowerCase ((juce::juce_wchar) k.getKeyCode());
+    if ((key == 't' || key == 'b') && ! mods.isAnyModifierKeyDown() && currentTab() == PolyTab) return polyPanel.keyPressed (k);   // tap tempo, B + click
+    if (! mods.isCommandDown()) return false;
     if ((key == 'c' || key == 'v') && currentTab() == PolyTab) return polyPanel.keyPressed (k);   // what the mouse points at: no click needed before
     if (key == 'z' && ! mods.isShiftDown()) { undoStep(); return true; }
     if (key == 'y' || (key == 'z' && mods.isShiftDown())) { redoStep(); return true; }

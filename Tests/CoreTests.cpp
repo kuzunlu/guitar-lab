@@ -3530,7 +3530,7 @@ static void testLayerBars()
 }
 
 // The biggest rhythm: 256 beats, 256 steps, 1024 hits in a layer; and the audio thread's copies never need new memory.
-// Copy and paste a stretch of time: the hits land at their times, everything else stays.
+// Copy and paste a stretch of time: it goes in between, what comes after it plays later, nothing is lost.
 static void testPolyPart()
 {
     using namespace gl;
@@ -3554,31 +3554,106 @@ static void testPolyPart()
         Polyrhythm p;
         p.numLayers = 2;
         p.cycleBeats = 6.0;
+        p.accentFirst = false;
         for (auto& l : p.layers) { l.offset = 0.0; l.length = 0.0; l.loops = 1; }
         check (polySetPattern (p.layers[0], a) && polySetPattern (p.layers[1], b), "poly part: patterns");
         return p;
     };
 
-    // Whole steps go over as they are.
-    auto p = rhythm ("(1 2 3 - - - - - -) (1 2) 3 4 (1 2 3 4 5 6) 6", "1 2 3 4 5 6");
-    check (polyPutPart (p, 0, 4.0, 1.0, polyPartOf (p, 0, 0.0, 1.0)) && p.layers[0].patternText() == "(1 2 3 - - - - - -) (10 11) 12 13 (14 15 16 - - - - - -) 23",
-           ("poly part: a step onto a step: " + p.layers[0].patternText()).c_str());
-    check (polyPutPart (p, 1, 1.0, 2.0, polyPartOf (p, 0, 0.0, 2.0)) && p.layers[1].patternText() == "1 (2 3 4 - - - - - -) (11 12) 13 14 15",
-           ("poly part: onto another layer: " + p.layers[1].patternText()).c_str());
-    // A part of a group: the first 3 ninths in place of the first 2 of 6.
+    auto put = [] (Polyrhythm& q, int layer, double at, const PolyPart& part) { return polyInsertPart (q, { { layer, at } }, part); };
+    auto piece = [] (const Polyrhythm& q, int layer, double from, double to) { return PolyPart { to - from, { polyPartOf (q, layer, from, to) } }; };
+    // Whole steps go in as they are: one step more, only this layer gets longer.
+    auto p = rhythm ("(1 2 3 - - - - - -) (1 2) 3 4 5 6", "1 2 3 4 5 6");
+    check (put (p, 0, 4.0, piece (p, 0, 0.0, 1.0)) && p.layers[0].patternText() == "(1 2 3 - - - - - -) (10 11) 12 13 (14 15 16 - - - - - -) 23 24"
+           && polyLayerBeats (p, 0) == 7.0 && p.layers[0].loops == 1 && p.cycleBeats == 6.0 && polyLayerBeats (p, 1) == 6.0, ("poly part: a step between steps: " + p.layers[0].patternText()).c_str());
+    check (put (p, 1, 0.0, piece (p, 0, 0.0, 2.0)) && p.layers[1].patternText() == "(1 2 3 - - - - - -) (10 11) 12 13 14 15 16 17", ("poly part: at the start: " + p.layers[1].patternText()).c_str());
+    check (put (p, 1, 8.0, piece (p, 0, 1.0, 2.0)) && p.layers[1].patternText() == "(1 2 3 - - - - - -) (10 11) 12 13 14 15 16 17 (18 19)", ("poly part: at the end: " + p.layers[1].patternText()).c_str());
+    // On every layer that follows the cycle: the cycle gets longer and they still follow it.
+    p = rhythm ("1 2 3 4 5 6", "(1 2) 2 3 4 5 6");
+    check (polyInsertPart (p, { { 0, 2.0 }, { 1, 2.0 } }, { 2.0, { polyPartOf (p, 0, 0.0, 2.0), polyPartOf (p, 1, 0.0, 2.0) } }) && p.cycleBeats == 8.0 && p.layers[0].length == 0.0 && p.layers[1].length == 0.0
+           && p.layers[1].patternText() == "(1 2) 3 (4 5) 6 7 8 9 10", "poly part: on all layers, the cycle goes along");
+    // Half a beat between beats: a bar of its own, the beats stay beats.
+    p = rhythm ("(1 2 3 4) 2 3 4 5 6", "1 2 3 4 5 6");
+    check (put (p, 0, 1.0, piece (p, 0, 0.0, 0.5)) && p.layers[0].patternText() == "(1 2 3 4) (5 6) (7 8 9 10 11)" && polyBarBeats (p, 0, 1) == 0.5 && polyLayerBeats (p, 0) == 6.5,
+           ("poly part: half a beat: " + p.layers[0].patternText()).c_str());
+    // Next to a bar as long: a new bar like it, with its accent.
+    p = rhythm ("(1 2 3 4 5 6 7) (1 2 3 4 5 6 7 8 9)", "1 2 3 4 5 6");
+    p.accentFirst = true;
+    p.layers[0].loops = 2;
+    p.layers[0].ownBars = true;
+    p.layers[0].barBeats[0] = 3.5;
+    p.layers[0].barBeats[1] = 4.5;
+    check (polySetPattern (p.layers[0], p.layers[0].patternText()) && put (p, 0, 3.5, piece (p, 0, 0.0, 3.5)) && p.layers[0].loops == 3 && polyBarBeats (p, 0, 1) == 3.5 && polyBarBeats (p, 0, 2) == 4.5
+           && polyAccented (p, p.layers[0], 7) && polyAccented (p, p.layers[0], 14), "poly part: a whole bar is a new bar");
+    // The first beat is loud (Accent bar starts): so is its copy. A silent one gets no accent.
+    p = rhythm ("(1 2) 3 4 5 6 7", "- 2 3 4 5 6");
+    p.accentFirst = true;
+    check (put (p, 0, 2.0, piece (p, 0, 0.0, 1.0)) && put (p, 1, 2.0, piece (p, 1, 0.0, 1.0)) && p.layers[0].patternText() == "(1 2) 3 (4! 5) 6 7 8 9" && p.layers[1].patternText() == "- 2 - 4 5 6 7",
+           ("poly part: a loud start stays loud: " + p.layers[0].patternText() + " | " + p.layers[1].patternText()).c_str());
+    // Taken out with its time: a step, a part of a step, on every layer, over the end, everything.
+    p = rhythm ("1 (2 3 4 5) 6 7 8 9", "1 2 3 4 5 6");
+    check (polyRemovePart (p, { { 0, 2.0 } }, 2.0) && p.layers[0].patternText() == "1 (2 3 4 5) 6 7" && polyLayerBeats (p, 0) == 4.0 && p.cycleBeats == 6.0 && polyLayerBeats (p, 1) == 6.0,
+           ("poly part: two steps out: " + p.layers[0].patternText()).c_str());
+    check (polyRemovePart (p, { { 0, 1.5 } }, 0.5) && p.layers[0].patternText() == "1 (2 3) (4 5)" && polyLayerBeats (p, 0) == 3.5, ("poly part: half a step out: " + p.layers[0].patternText()).c_str());
+    p = rhythm ("1 2 3 4 5 6", "1 2 (3 4) 5 6 7");
+    check (polyRemovePart (p, { { 0, 0.0 }, { 1, 0.0 } }, 2.0) && p.cycleBeats == 4.0 && p.layers[0].length == 0.0 && p.layers[1].length == 0.0 && p.layers[1].patternText() == "(1 2) 3 4 5",
+           "poly part: out of all layers, the cycle goes along");
+    check (polyRemovePart (p, { { 1, 3.0 } }, 2.0) && p.layers[1].patternText() == "1 2" && polyLayerBeats (p, 1) == 2.0, ("poly part: out over the end: " + p.layers[1].patternText()).c_str());
+    {
+        const auto old = p;
+        check (! polyRemovePart (p, { { 0, 0.0 } }, 4.0) && ! polyRemovePart (p, { { 1, 0.0 } }, 3.0) && p == old, "poly part: a layer is never emptied");
+    }
+    // The part that repeats stays on its notes: a layer of 8 beats, beats 4 to 6 repeat.
+    auto loop = [] (double from, double to, double at, double removed, double added, double offset = 0.0)
+    {
+        const auto [a, b] = polyLoopAfter (from, to, offset, 8.0, at, removed, added);
+        return polyBeatsText (a) + " to " + polyBeatsText (b);
+    };
+    checkEq (loop (4, 6, 1, 0, 1), std::string ("5 to 7"), "loop: a beat before it");
+    checkEq (loop (4, 6, 4, 0, 1), std::string ("5 to 7"), "loop: a beat right before it stays outside");
+    checkEq (loop (4, 6, 6, 0, 1), std::string ("4 to 6"), "loop: a beat right after it");
+    checkEq (loop (4, 6, 7, 0, 1), std::string ("4 to 6"), "loop: a beat later on");
+    checkEq (loop (4, 6, 5, 0, 1), std::string ("4 to 7"), "loop: a beat inside it");
+    checkEq (loop (4, 6, 1, 0.5, 0), std::string ("3 1/2 to 5 1/2"), "loop: half a beat out before it");
+    checkEq (loop (4, 6, 6, 2, 0), std::string ("4 to 6"), "loop: what comes after it goes");
+    checkEq (loop (4, 6, 3, 2, 0), std::string ("3 to 4"), "loop: its first beat goes too");
+    checkEq (loop (4, 6, 4, 2, 0), std::string ("4 to 4"), "loop: all of it goes");
+    checkEq (loop (4, 8, 8, 0, 1), std::string ("4 to 8"), "loop: up to the end, a beat more there");
+    checkEq (loop (0, 8, 0, 0, 1), std::string ("1 to 9"), "loop: from the start, a beat more before it");
+    checkEq (loop (12, 14, 1, 0, 1), std::string ("14 to 16"), "loop: in the second time round");
+    checkEq (loop (4.5, 6.5, 1, 0, 1, 0.5), std::string ("5 1/2 to 7 1/2"), "loop: a layer with an offset");
+    // Too much: nothing changes.
+    p = rhythm ("1 2 3 4 5 6", "1 2 3 4 5 6");
+    {
+        PolyPart big { 100.0, { {} } };
+        for (int k = 0; k < 5000; ++k) big.rows[0].push_back ({ PolyNode {}, 0.02 });
+        const auto old = p;
+        check (! put (p, 0, 2.0, big) && p == old, "poly part: too much, nothing changes");
+    }
     p = rhythm ("(1 2 3 - - - - - -) 2 3 4 5 6", "(1 2 3 4 5 6) 2 3 4 5 6");
-    check (polyPutPart (p, 1, 0.0, 1.0 / 3.0, polyPartOf (p, 0, 0.0, 1.0 / 3.0)) && p.layers[1].patternText() == "((1 2 3) (4 5) (6 7)) 8 9 10 11 12",
-           ("poly part: 9ths into 6ths: " + p.layers[1].patternText()).c_str());
     // Silent, and the text.
     const auto before = p;
     check (polySilencePart (p, 1, 1.0, 3.0) && hitsOf (p, 1, 1.0, 3.0).empty() && same (hitsOf (p, 1, 3.0, 6.0), hitsOf (before, 1, 3.0, 6.0))
            && ! polySilencePart (p, 1, 1.0, 3.0), "poly part: silent");
     PolyPart part { 2.0, { polyPartOf (before, 0, 0.0, 2.0), polyPartOf (before, 1, 0.0, 2.0) } }, read;
+    // A copy is exact: silent blocks stay silent, with the same parts.
+    for (const char* block : { "-", "(- -)", "(- - (- -))", "((- - -) - 1!)", "(1 (- -) -)", "((1 -) (- - -) 4?50 -!)", "(- (- (- 1)))" })
+    {
+        auto q = rhythm ((std::string (block) + " 2 3 4 5 6").c_str(), "1 2 3 4 5 6");
+        auto blockAt = [&] (int layer, size_t k) { return polyPatternText ({ polyStepsOf (q.layers[(size_t) layer])[k] }); };
+        std::vector<PolyNode> one;
+        parsePolyPattern (block, one);
+        const auto want = polyPatternText (one);
+        PolyPart back;
+        check (polyPartFromText (polyPartToText (piece (q, 0, 0.0, 1.0)), back) && put (q, 1, 2.0, back) && put (q, 0, 6.0, back)
+               && blockAt (1, 2) == want && blockAt (0, 6) == want && blockAt (0, 0) == want, (std::string ("poly part: an exact copy of ") + block + ": " + q.layers[1].patternText()).c_str());
+    }
     check (polyPartFromText (polyPartToText (part), read) && polyPartToText (read) == polyPartToText (part) && read.rows.size() == 2, "poly part: text and back");
-    for (const char* bad : { "", "hello", "PART 1", "PART 1\nB 2\n", "PART 1\nB nan\nR\n", "PART 1\nB 1\nR\nH 5 1 0 100\n", "PART 1\nB 1\nR\nH x\n", "POLY 1\nL 3" })
+    for (const char* bad : { "", "hello", "PART 2", "PART 2\nB 2\n", "PART 2\nB nan\nR\n", "PART 2\nB 1\nR\nS 5 0 1\n", "PART 2\nB 1\nR\nS x\n", "PART 2\nB 1\nR\nS 1 0 1 2\n", "PART 2\nB 1\nR\n", "POLY 1\nL 3" })
         check (! polyPartFromText (bad, read), "poly part: other text is not taken");
 
-    // Any piece of one random layer onto another: the times inside are the copy's, those outside stay (or nothing changes).
+    // Any piece of one random layer into another, at any start or end of a hit, or inside one: its hits come at the copy's times,
+    // those before it stay, those after it play later. Every hit keeps its length and chance.
     std::mt19937 dice (7);
     auto roll = [&] (int n) { return (int) (dice() % (unsigned) n); };
     int done = 0, refused = 0;
@@ -3591,7 +3666,7 @@ static void testPolyPart()
             {
                 const int parts = 1 + roll (9);
                 t += parts == 1 ? "" : "(";
-                for (int k = 0; k < parts; ++k) t += roll (4) == 0 ? "- " : roll (6) == 0 && parts > 1 ? "(1 2 3) " : roll (8) == 0 ? "1?50 " : "1 ";
+                for (int k = 0; k < parts; ++k) t += roll (4) == 0 ? "- " : roll (6) == 0 && parts > 1 ? "(1 2 3) " : roll (8) == 0 ? "1?50 " : roll (9) == 0 && parts > 1 ? "(- - (- 1!)) " : "1 ";
                 t += parts == 1 ? "" : ") ";
             }
             return t;
@@ -3599,25 +3674,61 @@ static void testPolyPart()
         auto q = rhythm (randomPattern().c_str(), randomPattern().c_str());
         if (roll (3) == 0) q.layers[1].offset = 0.25 * roll (5) - 0.5;
         if (roll (4) == 0) polySetLoops (q.layers[1], 2);
-        const double length = polyLayerBeats (q, 1);
-        std::vector<double> from, to;
+        const double length = polyLayerBeats (q, 1), offset = q.layers[1].offset;
+        std::vector<double> from, to { 0.0, length };
         polyForEachHit (q, 0, 0.0, 6.0, [&] (double t, int, long long, double) { from.push_back (t); });
-        polyForEachHit (q, 1, 0.0, length, [&] (double t, int, long long, double) { to.push_back (t); });
-        const double a = from[(size_t) roll ((int) from.size())], at = to[(size_t) roll ((int) to.size())];
+        for (double t : q.layers[1].hitAt) to.push_back (t * length);
+        const double a = from[(size_t) roll ((int) from.size())];
+        double at = to[(size_t) roll ((int) to.size())];
+        if (roll (5) == 0) at = std::min (length, at + 0.125);
         double b = roll (2) == 0 ? 6.0 : from[(size_t) roll ((int) from.size())];
         if (b <= a) b = 6.0;
         const double beats = b - a;
         const auto old = q;
-        if (! polyPutPart (q, 1, at, beats, polyPartOf (q, 0, a, b))) { ++refused; check (q.layers[1] == old.layers[1], "poly part: refused = nothing changes"); continue; }
+        // One time through a layer, from its own start, every hit and rest: when, how long, silent, chance, accent.
+        auto once = [] (const Polyrhythm& r, int layer)
+        {
+            std::vector<std::array<double, 5>> out;
+            const auto& l = r.layers[(size_t) layer];
+            const double all = polyLayerBeats (r, layer);
+            for (size_t k = 0; k < l.hitAt.size(); ++k) out.push_back ({ l.hitAt[k] * all, l.hitLength[k] * all, (double) l.hitRest[k], (double) l.hitChance[k], (double) l.hitAccent[k] });
+            return out;
+        };
+        const auto part = piece (q, 0, a, b);
+        if (! put (q, 1, at, part)) { ++refused; check (q == old, "poly part: refused = nothing changes"); continue; }
         ++done;
-        std::vector<std::pair<double, int>> want = hitsOf (old, 0, a, b);
-        for (auto& w : want) w.first += at - a;
-        check (same (hitsOf (q, 1, at, at + beats), want), ("poly part: the copy's times (" + std::to_string (round) + ")").c_str());
-        if (beats < length - 1.0e-6) check (same (hitsOf (q, 1, at + beats, at + length), hitsOf (old, 1, at + beats, at + length)), ("poly part: outside it stays (" + std::to_string (round) + ")").c_str());
-        check (q.layers[0] == old.layers[0] && q.layers[1].pulses == old.layers[1].pulses && q.layers[1].loops == old.layers[1].loops, "poly part: the other layer, the steps and the bars stay");
+        std::vector<std::array<double, 5>> want, rest;
+        for (const auto& h : once (old, 1))
+        {
+            if (h[0] > at - 1.0e-7) continue;
+            want.push_back ({ h[0], std::min (h[1], at - h[0]), h[2], h[3], h[4] });   // a hit it goes into ends there
+            if (h[0] + h[1] > at + 1.0e-7) rest.push_back ({ at + beats, h[0] + h[1] - at, 1.0, 100.0, 0.0 });   // and is silent after it
+        }
+        for (const auto& h : once (old, 0)) if (h[0] > a - 1.0e-7 && h[0] < b - 1.0e-7) want.push_back ({ h[0] + at - a, h[1], h[2], h[3], h[4] });
+        want.insert (want.end(), rest.begin(), rest.end());
+        for (const auto& h : once (old, 1)) if (h[0] > at - 1.0e-7) want.push_back ({ h[0] + beats, h[1], h[2], h[3], h[4] });
+        const auto got = once (q, 1);
+        bool good = got.size() == want.size() && std::abs (polyLayerBeats (q, 1) - length - beats) < 1.0e-6;
+        for (size_t k = 0; good && k < got.size(); ++k) for (size_t v = 0; v < 5; ++v) good = good && std::abs (got[k][v] - want[k][v]) < 1.0e-6;
+        check (good, ("poly part: every hit in its place (" + std::to_string (round) + "): " + old.layers[1].patternText() + " -> " + q.layers[1].patternText()).c_str());
+        check (q.layers[0] == old.layers[0] && q.layers[1].offset == offset && q.cycleBeats == old.cycleBeats, "poly part: the other layer stays");
+        // Taken out again (Backspace): what was there before, at its times.
+        auto listSame = [] (const std::vector<std::array<double, 5>>& x, const std::vector<std::array<double, 5>>& y)
+        {
+            bool all = x.size() == y.size();
+            for (size_t k = 0; all && k < x.size(); ++k) for (size_t v = 0; v < 5; ++v) all = all && std::abs (x[k][v] - y[k][v]) < 1.0e-6;
+            return all;
+        };
+        if (rest.empty())
+        {
+            auto back = q;
+            check (polyRemovePart (back, { { 1, at } }, beats) && listSame (once (back, 1), once (old, 1)) && std::abs (polyLayerBeats (back, 1) - length) < 1.0e-6 && back.layers[0] == old.layers[0],
+                   ("poly part: taken out again (" + std::to_string (round) + "): " + back.layers[1].patternText()).c_str());
+        }
+        if (round % 10 == 0) check (polyFromText (polyToText (q)).layers[1].patternText() == q.layers[1].patternText(), "poly part: saved and read");
     }
-    std::printf ("  poly part: %d pasted, %d refused (no even split holds them)\n", done, refused);
-    check (done > 1500, "poly part: most pieces fit");
+    std::printf ("  poly part: %d put in, %d refused (a block shorter than 1/64 beat)\n", done, refused);
+    check (done > 2850, "poly part: nearly every piece goes in");   // refused: a block would get shorter than 1/64 beat
 }
 
 // Beats are shown as fractions; time added at the end moves no hit.
@@ -3626,6 +3737,10 @@ static void testPolyFractions()
     using namespace gl;
     const std::pair<double, const char*> shown[] = { { 14.5, "14 1/2" }, { 4.0, "4" }, { 0.0, "0" }, { 0.5, "1/2" }, { -0.125, "-1/8" }, { -1.5, "-1 1/2" }, { 1.0 / 3.0, "1/3" },
                                                      { 0.725, "29/40" }, { 14.5 / 20.0 / 9.0, "29/360" }, { 256.0, "256" }, { 4.25, "4 1/4" }, { 255.0 + 2.0 / 7.0, "255 2/7" } };
+    const std::pair<double, const char*> lengths[] = { { 26.0, "26/4 = 26 beats = 104 16ths = 208 32nds = 416 64ths" }, { 0.75, "3/16 = 3/4 beat = 3 16ths = 6 32nds = 12 64ths" },
+        { 0.25, "1/16 = 1/4 beat = 1 16th = 2 32nds = 4 64ths" }, { 0.125, "1/32 = 1/8 beat = 1 32nd = 2 64ths" }, { 1.0 / 3.0, "1/3 beat = 1 8th triplet = 2 16th triplets = 4 32nd triplets" },
+        { 4.0 + 1.0 / 3.0, "4 1/3 beats = 13 8th triplets = 26 16th triplets = 52 32nd triplets" }, { 0.2, "1/5 beat = 1 16th quintuplet = 2 32nd quintuplets = 4 64th quintuplets" }, { 1.0 / 9.0, "1/9 beat" } };
+    for (const auto& [v, text] : lengths) checkEq (polyLengthText (v), std::string (text), "a length in every size of note");
     for (const auto& [v, text] : shown)
     {
         checkEq (polyBeatsText (v), std::string (text), "beats as a fraction");
@@ -3654,9 +3769,24 @@ static void testPolyFractions()
     check (same, "add time: every hit keeps its time, the next round starts later");
     check (polyBeatsAsMeter (polyBarBeats (p, 0, 0)) == "29/8" && polyBeatsAsMeter (polyBarBeats (p, 0, 1)) == "1/8", "add time: a 29/8 bar and a 1/8 bar");
     check (polyRemoveBar (p, 0, 1) && times (p, 0.0, 14.5) == a, "add time: taken away again");
+    {
+        auto q = p;
+        const int bars = q.layers[0].loops;
+        const double before = polyLayerBeats (q, 0);
+        int n = 0, unit = 0;
+        check (polyReadMeter (" 7 / 8", n, unit) && n == 7 && unit == 8, "new bar: 7/8 is read");
+        for (const char* bad : { "", "7", "/8", "7/", "0/4", "7/0", "7/8/2", "x/4", "3/17", "99999/4" }) check (! polyReadMeter (bad, n, unit), bad);
+        check (polyAppendBar (q, 0, 7, 8) && q.layers[0].loops == bars + 1 && std::abs (polyBarBeats (q, 0, bars) - 3.5) < 1.0e-9
+               && polyStepsPerBar (q.layers[0])[(size_t) bars] == 7 && std::abs (polyLayerBeats (q, 0) - before - 3.5) < 1.0e-9 && q.layers[1] == p.layers[1],
+               "new bar: 7/8 at the end = 7 steps, 3 1/2 beats, the other layer stays");
+        for (int b = 0; b < bars; ++b) check (std::abs (polyBarBeats (q, 0, b) - polyBarBeats (p, 0, b)) < 1.0e-9, "new bar: the bars before it keep their length");
+        check (polyAppendBar (q, 0, 3, 16) && polyBarBeats (q, 0, bars + 1) == 0.75 && polyFromText (polyToText (q)) == q, "new bar: 3/16, and it is saved");
+        const auto full = q;
+        check (! polyAppendBar (q, 0, 1, 32) && ! polyAppendBar (q, 9, 4, 4) && ! polyAppendBar (q, 0, 300, 4) && q == full, "new bar: a wrong one changes nothing");
+    }
     check (! polyAddRest (p, 0, 0, 0.1) && ! polyAddRest (p, 5, 0, 1.0), "add time: not too short, no wrong layer");
 
-    // Accents: each starts a bar; no hit moves; taken away again = as before.
+    // New bars inside a layer: no hit moves; joined again = as before.
     p = old;
     check (polySplitBar (p, 0, 0, 7) && polySplitBar (p, 0, 1, 7), "accents: on steps 8 and 15");
     check (p.layers[0].loops == 3 && std::abs (polyBarBeats (p, 0, 0) - 0.725 * 7) < 1.0e-9 && std::abs (polyBarBeats (p, 0, 2) - 0.725 * 6) < 1.0e-9
@@ -3679,6 +3809,141 @@ static void testPolyFractions()
            "accents: both taken away = as before");
     check (polySplitBar (p, 0, 0, 1) && polyJoinBar (p, 0, 1) && p.layers[0].patternText() == old.layers[0].patternText(), "accents: a bar of one step joins as one step again");
     check (! polySplitBar (p, 0, 0, 0) && ! polySplitBar (p, 0, 0, 20) && ! polySplitBar (p, 0, 1, 1) && ! polyJoinBar (p, 0, 0), "accents: not on the first step or outside");
+    // One accent at a time: the owner's layers, a bar of 14 1/2 beats and one of 1/2 with other steps.
+    auto two = polyFromText ("POLY 1\nC 12.5 82 1 0.8 0 0 160 5 4\nL 30 0 2 79 0.8 0 0 0 7.5 1 420 1 0\nP 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30\n"
+                             "L 2 0 5 76 0.8 0 0 0 0 2 0 2 0\nP (1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20) (21 22 23)\nN 14.5 0.5\n");
+    auto marks = [] (const Polyrhythm& q)
+    {
+        std::string out;
+        for (int i = 0; i < q.numLayers; ++i)
+            for (int k = 0; k < q.layers[(size_t) i].numHits; ++k)
+                if (polyAccented (q, q.layers[(size_t) i], k)) out += std::to_string (i + 1) + ":" + std::to_string (k + 1) + " ";
+        return out;
+    };
+    const auto before = two;
+    check (marks (two) == "1:1 2:1 2:21 ", "one accent: all bar starts at first");
+    check (polyToggleAccent (two, 1, 0) && marks (two) == "1:1 2:21 ", "one accent: bar 1 off, the others stay");
+    check (polyToggleAccent (two, 1, 20) && marks (two) == "1:1 " && two.layers[1].loops == 2, "one accent: bar 2 off; it stays a bar");
+    check (polyFromText (polyToText (two)) == two, "one accent: saved and read again");
+    check (polyToggleAccent (two, 1, 0) && marks (two) == "1:1 2:1 " && two.layers[1] != before.layers[1] && polyToggleAccent (two, 1, 0), "one accent: a bar start on again");
+    check (polyToggleAccent (two, 0, 0) && ! two.accentFirst && marks (two).empty() && ! polyHasAccents (two), "one accent: the last one off = the switch off");
+    check (polyToggleAccent (two, 1, 7) && marks (two) == "2:8 " && two.layers[1].loops == 2 && ! two.accentFirst, "one accent: on step 8, and no new bar");
+    check (two.layers[1].patternText() == "(1 2 3 4 5 6 7 8! 9 10 11 12 13 14 15 16 17 18 19 20) (21 22 23)", "one accent: a ! in the text");
+    check (polyToggleAccent (two, 1, 21) && marks (two) == "2:8 2:22 " && polyFromText (polyToText (two)) == two, "one accent: inside a short bar, saved and read again");
+    check (polyAddBar (two, 1, 0) && marks (two) == "2:8 2:28 2:42 ", "one accent: a copied bar copies its accents");
+    check (polyRemoveBar (two, 1, 0) && marks (two) == "2:8 2:22 ", "one accent: a removed bar leaves the others alone");
+    two.accentFirst = true;   // the switch: the bar starts too
+    check (marks (two) == "1:1 2:1 2:8 2:21 2:22 ", "one accent: the switch adds the bar starts");
+    check (polySplitBar (two, 1, 0, 7) && polyToggleAccent (two, 1, 7) && marks (two) == "1:1 2:1 2:21 2:22 ", "one accent: a bar start with its own accent goes off at once");
+    check (polyJoinBar (two, 1, 1) && marks (two) == "1:1 2:1 2:21 2:22 " && two.layers[1].loops == 2, "one accent: joined, the others stay");
+    polyClearAccents (two);
+    check (marks (two).empty() && two.layers[1].patternText() == before.layers[1].patternText(), "one accent: all cleared");
+    check (! polyToggleAccent (two, 1, 23) && ! polyToggleAccent (two, 1, -1) && ! polyToggleAccent (two, 7, 0), "one accent: nothing outside");
+    {
+        // On a part inside a step; it stays on its note when the note is divided, silenced or copied.
+        Polyrhythm q;
+        q.numLayers = 1; q.cycleBeats = 4.0; q.accentFirst = false;
+        polySetPattern (q.layers[0], "1 (2 3 (4 5)) 6 7");
+        const auto tree = polyStepsOf (q.layers[0]);
+        check (polyHitOfPath (tree, { 1 }) == 1 && polyHitOfPath (tree, { 1, 2 }) == 3 && polyHitOfPath (tree, { 1, 2, 1 }) == 4 && polyHitOfPath (tree, { 3 }) == 6
+               && polyHitOfPath (tree, { 4 }) == -1 && polyHitOfPath (tree, { 0, 0 }) == -1 && polyHitOfPath (tree, {}) == -1, "own accent: which hit a block is");
+        check (polyToggleAccent (q, 0, 4) && marks (q) == "1:5 " && q.layers[0].patternText() == "1 (2 3 (4 5!)) 6 7", "own accent: on a part inside a part");
+        polySetChance (q.layers[0], 4, 50);
+        check (q.layers[0].patternText() == "1 (2 3 (4 5!?50)) 6 7" && polyFromText (polyToText (q)) == q, "own accent: with a chance");
+        polyToggleRest (q.layers[0], 4);
+        check (q.layers[0].patternText() == "1 (2 3 (4 -!)) 6 7", "own accent: a silent note keeps it");
+        polyToggleRest (q.layers[0], 4);
+        polySetParts (q.layers[0], 4, 3, true);
+        check (q.layers[0].patternText() == "1 (2 3 (4 (5! 6 7))) 8 9" && marks (q) == "1:5 ", "own accent: divided, the first part has it");
+        polySetParts (q.layers[0], 4, 1, false);
+        check (q.layers[0].patternText() == "1 (2 3 (4 5!)) 6 7", "own accent: one note again, still there");
+        check (polyBarBeats (q, 0, 0) == 4.0 && q.layers[0].loops == 1, "own accent: no bar was made");
+        // A stretch copied to another place, also as text.
+        PolyPart part, back;
+        part.beats = 1.0;
+        part.rows = { polyPartOf (q, 0, 1.0, 2.0) };
+        check (polyPartFromText (polyPartToText (part), back) && polyInsertPart (q, { { 0, 2.0 } }, back) && marks (q) == "1:5 1:9 ", "own accent: a copied stretch has it too");
+        check (! polyPartFromText ("PART 1\nB 1\nR\nH 0 1 0 100\n", back), "own accent: text of another version is not taken");
+        // Written into the tab: only those notes are accented.
+        Phrase phrase;
+        Instrument inst;
+        phrase.lengthBeats = 16.0;
+        writePolyrhythm (phrase, inst, q, 0.0, 1);
+        std::string loud;
+        for (const auto& n : phrase.notes) loud += n.accent ? '!' : '.';
+        check (std::count (loud.begin(), loud.end(), '!') == 2, "own accent: written into the tab");
+        polyClearAccents (q);
+        phrase.notes.clear();
+        writePolyrhythm (phrase, inst, q, 0.0, 1);
+        check (! phrase.notes.empty() && phrase.notes[0].velocity == 100, "own accent: none = every note as loud");
+    }
+    // Writing in time: beats added and parts taken away; every other hit keeps its time.
+    {
+        Polyrhythm w;
+        w.numLayers = 1;
+        w.cycleBeats = 1.0;
+        w.bpm = 113.0;
+        polySetSteps (w.layers[0], 1);
+        auto text = [&w] { std::string s = w.layers[0].patternText() + " |"; for (int b = 0; b < w.layers[0].loops; ++b) s += " " + polyBeatsText (polyBarBeats (w, 0, b)); return s; };
+        auto is = [&] (const char* want, const char* what) { check (text() == want, (std::string ("in time: ") + what + ": " + text()).c_str()); };
+        auto divide = [&w] (std::vector<int> path, int parts)
+        {
+            auto tree = polyStepsOf (w.layers[0]);
+            auto* n = &tree[(size_t) path[0]];
+            for (size_t k = 1; k < path.size(); ++k) n = &n->parts[(size_t) path[k]];
+            n->parts.assign ((size_t) parts, PolyNode {});
+            check (polyStoreSteps (w.layers[0], tree), "in time: divided");
+        };
+        check (polyAddInTime (w, 0, 0, 0, 1.0) && polyAddInTime (w, 0, 0, 1, 1.0), "in time: two beats more");
+        is ("1 2 3 | 3", "three beats, the cycle goes along");
+        check (w.cycleBeats == 3.0 && w.layers[0].length == 0.0 && w.bpm == 113.0, "in time: the tempo stays");
+        divide ({ 2 }, 8);
+        const auto was = times (w, 0.0, 3.0);
+        for (int k = 0; k < 5; ++k) check (polyRemoveInTime (w, 0, k == 0 ? 0 : 1, k == 0 ? std::vector<int> { 2, 7 } : std::vector<int> { 7 - k }), "in time: a part away");
+        is ("(1 2) (3 4 5) | 2 3/8", "8 parts minus 5 = 3 fast hits");
+        auto now = times (w, 0.0, 2.375);
+        check (now.size() == 5 && std::equal (now.begin(), now.end(), was.begin(), [] (double a, double b) { return std::abs (a - b) < 1.0e-9; }), "in time: the other hits keep their times");
+        check (std::abs (times (w, 2.375, 2.4).at (0) - 2.375) < 1.0e-9, "in time: then it starts again at once");
+        check (polyFromText (polyToText (w)) == w, "in time: saved and read again");
+        w.accentFirst = true;
+        check (marks (w) == "1:1 ", "in time: the new bar has no accent");
+        check (polyAddInTime (w, 0, 1, 2, 1.0) && polyAddInTime (w, 0, 2, 0, 1.0), "in time: beats after the fast hits");
+        is ("(1 2) (3 4 5) (6 7) | 2 3/8 2", "beats after the fast hits share a bar");
+        check (polyAddInTime (w, 0, 1, 2, 1.0), "in time: before beats");
+        is ("(1 2) (3 4 5) (6 7 8) | 2 3/8 3", "a beat before beats goes into their bar");
+        divide ({ 2, 0 }, 4);
+        check (polyAddInTime (w, 0, 2, 0, 1.0), "in time: after a divided beat");
+        is ("(1 2) (3 4 5) ((6 7 8 9) 10 11 12) | 2 3/8 4", "after a divided beat");
+        check (polyRemoveInTime (w, 0, 1, {}) && polyRemoveInTime (w, 0, 1, { 3 }), "in time: a bar and a beat away");
+        is ("(1 2) ((3 4 5 6) 7 8) | 2 3", "a bar and a beat away");
+        // One divided beat alone, then a beat more: the divided one is one step again.
+        polySetPattern (w.layers[0], "(1 2 3 4)");
+        w.layers[0].loops = 1; w.layers[0].ownBars = false; w.layers[0].barBeats.clear(); w.layers[0].plainBars.reset(); w.cycleBeats = 1.0;
+        check (polyAddInTime (w, 0, 0, 0, 1.0), "in time: after one divided beat");
+        is ("(1 2 3 4) 5 | 2", "one divided beat and a beat");
+        check (polyRemoveInTime (w, 0, 0, { 1 }) && polyRemoveInTime (w, 0, 0, { 0 }) == false, "in time: the last step stays");
+        // The owner's layer: steps of 29/40 beat, and other layers. A beat more has its own bar; only this layer gets longer.
+        auto o = old;
+        const auto before2 = times (o, 0.0, 14.5);
+        check (polyAddInTime (o, 0, 0, 19, 1.0) && o.layers[0].loops == 2 && std::abs (polyLayerBeats (o, 0) - 15.5) < 1.0e-9 && o.layers[1] == old.layers[1] && o.cycleBeats == old.cycleBeats
+               && close (times (o, 0.0, 14.5), before2), "in time: a beat after steps of another length");
+        check (polyAddInTime (o, 0, 0, 4, 1.0) && o.layers[0].loops == 4 && std::abs (polyLayerBeats (o, 0) - 16.5) < 1.0e-9, "in time: a beat in the middle of them");
+        // Long: more than the 16 bars and 1024 hits of before.
+        Polyrhythm big;
+        big.numLayers = 1;
+        big.cycleBeats = 1.0;
+        polySetSteps (big.layers[0], 1);
+        bool room = true;
+        for (int k = 0; k < 100 && room; ++k)
+        {
+            const int last = big.layers[0].loops - 1;
+            room = polyAddInTime (big, 0, last, kMaxPolyPulses, 1.0) && polyAddInTime (big, 0, big.layers[0].loops - 1, kMaxPolyPulses, 0.75);
+        }
+        check (room && big.layers[0].loops == 200 && std::abs (polyLayerBeats (big, 0) - 176.0) < 1.0e-6 && polyFromText (polyToText (big)) == big, "in time: 200 bars");
+        std::string many;
+        for (int k = 0; k < 250; ++k) many += "(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16) ";
+        check (polySetPattern (big.layers[0], many) && big.layers[0].numHits == 4000, "poly limits: 4000 hits");
+    }
     Polyrhythm tiny;
     tiny.numLayers = 1;
     tiny.cycleBeats = 1.0;
@@ -3692,13 +3957,13 @@ static void testPolyLimits()
     polySetPulses (*p, { 256, 3 });
     p->cycleBeats = 256.0;
     std::vector<PolyNode> steps (256);
-    for (auto& n : steps) n.parts.resize (4);
+    for (auto& n : steps) n.parts.resize (16);
     steps[200].parts[2].rest = true;
-    check (polyStoreSteps (p->layers[0], steps) && p->layers[0].pulses == 256 && p->layers[0].numHits == 1024 && p->layers[0].hitStep[1023] == 255,
-           "poly limits: 256 steps, 1024 hits");
+    check (polyStoreSteps (p->layers[0], steps) && p->layers[0].pulses == 256 && p->layers[0].numHits == 4096 && p->layers[0].hitStep[4095] == 255,
+           "poly limits: 256 steps, 4096 hits");
     auto more = steps;
-    more[0].parts.resize (5);
-    check (! polyStoreSteps (p->layers[0], more) && p->layers[0].numHits == 1024, "poly limits: 1025 hits are not taken");
+    more[0].parts.resize (17);
+    check (! polyStoreSteps (p->layers[0], more) && p->layers[0].numHits == 4096, "poly limits: 4097 hits are not taken");
     auto drift = std::make_unique<Polyrhythm> (*p);
     drift->layers[1].length = 1.25;
     check (polyLesson (*drift).what.find ("e+") == std::string::npos, "poly limits: big numbers are written out in Learn");
@@ -3752,10 +4017,10 @@ static void testPolyLimits()
     check (room->layers[0].hitAt.data() == at && room->layers[0].pattern.data() == pattern, "poly limits: copying needs no new memory");
 
     p->layers[0].length = p->layers[0].offset = 0.0;
-    check (polyLineUps (*p).size() == 1, "poly limits: 1024 against 3 meet once");
+    check (polyLineUps (*p).size() == 1, "poly limits: 4096 against 3 meet once");
     Phrase phrase;
     const auto w = writePolyrhythmAt (phrase, Instrument(), *p, 0.0, 1, 120.0, false);
-    check (w.added == 1026, "poly limits: 1023 + 3 notes written (got " + std::to_string (w.added) + ")");
+    check (w.added == 4098, "poly limits: 4095 + 3 notes written (got " + std::to_string (w.added) + ")");
 }
 
 // Accents from the rhythm into the tab, and from the tab into the MIDI and the files.
