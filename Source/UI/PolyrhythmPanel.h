@@ -35,11 +35,11 @@ namespace gl
     {
     public:
         explicit LanesView (PolyrhythmPanel& o) : owner (o) {}
-        static constexpr int kRuler = 24, kRow = 46, kBar = 12;   // kBar: room for the scroll bar (zoomed in)
+        static constexpr int kRuler = 24, kRow = 46, kTableRow = 34, kBar = 12;   // kTableRow: next to the layer table; kBar: room for the scroll bar (zoomed in)
         // A layer's row: where it is (from the top of the lanes) and where its dots are.
         struct Row { int top = 0, height = kRow; float dotY = 25.0f; };
-        static std::vector<Row> layoutRows (const Polyrhythm& p, int width);   // for a lanes width
-        static int heightFor (const Polyrhythm& p, int width);
+        static std::vector<Row> layoutRows (const Polyrhythm& p, int rowHeight);
+        static int heightFor (const Polyrhythm& p, int rowHeight);
         static float xAt (double phase, int width) { return 12.0f + (float) phase * ((float) width - 24.0f); }
         void paint (juce::Graphics&) override;
         void mouseDown (const juce::MouseEvent&) override;
@@ -67,6 +67,7 @@ namespace gl
         bool boxing = false;
         juce::Point<float> pressAt, mouseAt { -1.0f, -1.0f }, pastedAt { -1.0f, -1.0f };   // pastedAt: where the mouse was at the last paste
         std::pair<int, int> hitAt (juce::Point<int> p) const;   // layer, hit; -1 = none
+        int rowHeight() const;                // under the layer table: higher rows; next to it: as high as the table's
         std::vector<Row> shownRows() const;   // where the rows are now (they slide while a layer is dragged)
         float xOf (double phase) const;
         PolyrhythmPanel& owner;
@@ -138,7 +139,13 @@ namespace gl
         int  barAt (juce::Point<float> p) const;
         std::vector<int> barPath (int bar) const;   // the bar as a block of the step editor
         void showMenu (int bar);
+        void typeSize (int bar);                  // a click: a box on the bar for its new size (Enter = use it, Esc = no change)
+        void useTypedSize();
+        bool readSize (juce::TextEditor& box, int& count, int& unit);   // false = not right: the box is red and a note says why
         PolyrhythmPanel& owner;
+        juce::TextEditor barBox;
+        juce::String sizeWas;                     // what barBox said when it opened: Enter on that changes nothing
+        int barTyped = -1, layerTyped = -1;       // the bar and the layer barBox is open for
         juce::TextEditor sizeBox;                 // the new bar's time signature
         juce::TextButton addButton { "+ Bar" }, sameButton { "Same hits in every bar" };
     };
@@ -267,6 +274,7 @@ namespace gl
 
         // Moving a layer by its chip: it follows the mouse, the others slide out of its way, and on release it eases
         // into its place. A row's place is a "slot" (0 = the top row; between two numbers while sliding).
+        bool lanesUnderTable() const { return fullToggle.getToggleState(); }   // Full period
         float rowSlot (int layer) const;
         void  dragLayer (int layer, int screenY);   // the mouse moved while a chip is held
         void  dropLayer();                          // the chip was let go
@@ -323,7 +331,7 @@ namespace gl
             memory.data().setProperty ("lanesFrom", lanes.viewStart(), nullptr);
         }
         void showLength() { lengthLine.repaint(); }   // the selection changed
-        bool blockUnderMouse (double& from, double& to) const { return tree.blockSpan (from, to); }   // in the step editor (shares of the selected layer)
+        bool blockUnderMouse (double& from, double& to) const;   // in the step editor, or the bar in the Bar view (shares of the selected layer)
         double layerTime (double share) const;        // a place in the selected layer (share of it) as beats since Play
         void silenceSelection();                      // Delete
         void removeSelection();                       // Backspace: out with its time
@@ -345,6 +353,7 @@ namespace gl
         juce::String clipNote;
         void showSelected() { showNote ("Selected. Ctrl + C = copy, Backspace = take it out, Delete = silent, Esc = no selection."); }
         void moveLayer (int from, int to);            // to another place (the others move up or down to make room)
+        void setStepBeats (int layer, double beats);   // "1 step = ...": the same music counted in other beats; the loop goes along
         void selectLayer (int index);                // its pattern shows in the Pattern box
         int  selectedLayer = 0;
         void checkpoint();   // the next change starts a new Undo step (a click, a preset...)
@@ -422,7 +431,7 @@ namespace gl
             void treeResized() override { owner.changed(); }
             bool canSelect() const override { return true; }
             void selectionMade() override { owner.showSelected(); }
-            void hoverChanged() override { owner.lanes.repaint(); owner.lengthLine.repaint(); }   // the same note is marked there, its length shows
+            void hoverChanged() override { owner.lanes.repaint(); owner.bars.repaint(); owner.lengthLine.repaint(); }   // the same note is marked there, its length shows
             void accentClicked (const std::vector<int>& path) override { owner.accentStep (path); }
             bool barKeyDown() const override { return owner.barKeyDown(); }
             void barClicked (const std::vector<int>& path, bool join) override { owner.barAtStep (path, join); }

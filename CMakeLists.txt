@@ -96,6 +96,10 @@ juce_add_plugin(GuitarLab
     VST3_CATEGORIES            Fx
 )
 
+# The recorded cymbals (Source/Audio/Samples/LICENSE.txt), packed inside the plugin.
+juce_add_binary_data(GuitarLabSounds HEADER_NAME SoundData.h NAMESPACE SoundData
+    SOURCES Source/Audio/Samples/china.wav Source/Audio/Samples/crash.wav)
+
 target_sources(GuitarLab PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
@@ -129,6 +133,7 @@ target_compile_definitions(GuitarLab PUBLIC
 target_link_libraries(GuitarLab
     PRIVATE
         GuitarLabCore
+        GuitarLabSounds
         juce::juce_audio_utils
         juce::juce_audio_processors
         juce::juce_gui_extra
@@ -165,6 +170,7 @@ if(GUITAR_LAB_SCREENSHOTS)
     )
     target_link_libraries(GuitarLabScreenshots PRIVATE
         GuitarLabCore
+        GuitarLabSounds
         juce::juce_audio_utils
         juce::juce_audio_processors
         juce::juce_gui_extra

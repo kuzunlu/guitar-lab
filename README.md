@@ -52,3 +52,4 @@ The outputs are in `build/GuitarLab_artefacts/Release/`.
 
 The plugin and app are free to download and use. The source code is published to read, all rights reserved:
 see [LICENSE](LICENSE). Guitar Lab is built with [JUCE](https://juce.com), used under the JUCE 9 Starter licence.
+The crash and china cymbals are recordings by Lars Muldjord ([MuldjordKit](https://www.drumgizmo.org/wiki/doku.php?id=kits:muldjordkit), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), changed).

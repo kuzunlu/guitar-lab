@@ -3568,10 +3568,86 @@ static void testPolyPart()
            && polyLayerBeats (p, 0) == 7.0 && p.layers[0].loops == 1 && p.cycleBeats == 6.0 && polyLayerBeats (p, 1) == 6.0, ("poly part: a step between steps: " + p.layers[0].patternText()).c_str());
     check (put (p, 1, 0.0, piece (p, 0, 0.0, 2.0)) && p.layers[1].patternText() == "(1 2 3 - - - - - -) (10 11) 12 13 14 15 16 17", ("poly part: at the start: " + p.layers[1].patternText()).c_str());
     check (put (p, 1, 8.0, piece (p, 0, 1.0, 2.0)) && p.layers[1].patternText() == "(1 2 3 - - - - - -) (10 11) 12 13 14 15 16 17 (18 19)", ("poly part: at the end: " + p.layers[1].patternText()).c_str());
-    // On every layer that follows the cycle: the cycle gets longer and they still follow it.
-    p = rhythm ("1 2 3 4 5 6", "(1 2) 2 3 4 5 6");
-    check (polyInsertPart (p, { { 0, 2.0 }, { 1, 2.0 } }, { 2.0, { polyPartOf (p, 0, 0.0, 2.0), polyPartOf (p, 1, 0.0, 2.0) } }) && p.cycleBeats == 8.0 && p.layers[0].length == 0.0 && p.layers[1].length == 0.0
-           && p.layers[1].patternText() == "(1 2) 3 (4 5) 6 7 8 9 10", "poly part: on all layers, the cycle goes along");
+    // On Cycle a paste works with ratios: the notes share the same time again, the cycle and the layer never get longer.
+    {
+        std::pair<double, double> at;
+        auto row = [&] (int layer, double from, double to) { return polyPartOf (p, layer, from, to); };
+        auto is = [&] (const char* pattern, double from, double to, const char* what)
+        {
+            const auto& l = p.layers[0];
+            check (l.patternText() == pattern && std::abs (at.first - from) < 1.0e-9 && std::abs (at.second - to) < 1.0e-9 && l.length == 0.0 && p.cycleBeats == 6.0,
+                   (std::string ("poly ratio: ") + what + ": " + l.patternText() + " at " + std::to_string (at.first) + " to " + std::to_string (at.second)).c_str());
+        };
+        p = rhythm ("1 2 - 4", "1 2 3 4 5 6");
+        const auto other = p.layers[1];
+        check (polyShareIn (p, 0, 0.0, 6.0, true, row (0, 0.0, 6.0), at), "poly ratio: all of it");
+        is ("1 2 - 4 5 6 - 8", 3.0, 6.0, "the whole layer twice = twice as fast");
+        check (polyShareOut (p, 0, 3.0, 6.0), "poly ratio: out again");
+        is ("1 2 - 4", 3.0, 6.0, "taken out = as before");
+        check (polyShareIn (p, 0, 0.0, 1.5, true, row (0, 3.0, 4.5), at), "poly ratio: a rest");
+        is ("1 - 3 - 5", 1.2, 2.4, "4 notes and 1 = 5 even ones");
+        p = rhythm ("1 (2 3 4) 5", "1 2 3 4 5 6");
+        check (polyShareIn (p, 0, 2.0, 2.0 + 2.0 / 3.0, false, row (0, 0.0, 2.0), at), "poly ratio: in a group");
+        is ("1 (2 3 4 5) 6", 2.0, 2.5, "before a part: the group shares its time");
+        check (polyShareIn (p, 0, 2.0, 4.0, false, row (0, 0.0, 2.0), at), "poly ratio: beside a group");
+        is ("1 2 (3 4 5 6) 7", 1.5, 3.0, "before the group");
+        p = rhythm ("1 (2! 3 4 5) 6", "1 2 3 4 5 6");
+        check (polyShareIn (p, 0, 4.0, 6.0, true, row (0, 2.0, 3.5), at), "poly ratio: short ones");
+        is ("1 (2! 3 4 5) 6 (7! 8 9)", 4.5, 6.0, "3 short notes stay together, with the accent");
+        p = rhythm ("(1 2) 3 4", "1 2 3 4 5 6");
+        check (polyShareIn (p, 0, 4.0, 6.0, true, row (0, 1.0, 4.0), at), "poly ratio: short and long");
+        is ("(1 2) 3 4 5 6 -", 3.0, 6.0, "a short and a long note keep their ratio");
+        // Bars: the paste goes into the bar there, no bar more; a whole bar taken out goes.
+        p = rhythm ("(1 2) (3 4)", "1 2 3 4 5 6");
+        p.layers[0].loops = 2;
+        check (polyShareIn (p, 0, 0.0, 6.0, true, row (0, 0.0, 3.0), at) && p.layers[0].loops == 2 && polyLayerBeats (p, 0) == 12.0, "poly ratio: into a bar");
+        is ("(1 2 3) (4 5)", 4.0, 6.0, "a bar shares its time");
+        check (polyShareOut (p, 0, 6.0, 12.0) && p.layers[0].length == 0.0 && p.layers[0].loops == 1 && polyLayerBeats (p, 0) == 6.0 && p.layers[0].numHits == 3, ("poly ratio: a bar out: " + p.layers[0].patternText()).c_str());
+        check (! polyShareOut (p, 0, 0.0, 6.0), "poly ratio: something stays");
+        check (p.layers[1] == other, "poly ratio: the other layer stays");
+        // Anything goes anywhere: never longer, never broken.
+        std::mt19937 dice (7);
+        auto pick = [&] (double most) { return std::floor (std::uniform_real_distribution<double> (0.0, most) (dice) * 12.0) / 12.0; };
+        p = rhythm ("1 (2 3 (4 -)) - 5!", "(1 2 3) 4 (5 6)");
+        int in = 0, out = 0;
+        for (int k = 0; k < 3000; ++k)
+        {
+            const int to = k % 2;
+            const double a = pick (5.5), b = a + 0.25 + pick (5.75 - a), c = pick (5.5), d = c + 0.25 + pick (5.75 - c);
+            const auto was = p;
+            const auto piece = polyPartOf (p, 1 - to, a, b);
+            if (p.layers[(size_t) to].numHits < 60 && polyShareIn (p, to, c, d, k % 3 != 0, piece, at))
+            {
+                ++in;
+                check (at.first > -1.0e-9 && at.second > at.first && at.second < 6.0 + 1.0e-9, "poly ratio: where it went");
+            }
+            else if (polyShareOut (p, to, c, d)) ++out;
+            else check (p == was, "poly ratio: not done = nothing changed");
+            const auto& l = p.layers[(size_t) to];
+            if (! (l.length == 0.0 && l.loops == 1 && p.cycleBeats == 6.0 && l.numHits > 0 && p.layers[(size_t) (1 - to)] == was.layers[(size_t) (1 - to)] && polyFromText (polyToText (p)) == p))
+            { check (false, ("poly ratio: anything anywhere: " + l.patternText()).c_str()); break; }
+        }
+        check (in > 300 && out > 300, "poly ratio: both ways were tried");
+    }
+    // One layer only, but it lasts whole cycles: it stays in the cycle, a bar per cycle, and nothing sounds different.
+    {
+        p = rhythm ("1", "(- 2 3 4 5) -");
+        p.cycleBeats = 1.0;
+        p.accentFirst = true;
+        const auto whole = piece (p, 1, 0.0, 1.0), half = piece (p, 1, 0.0, 0.5);
+        const auto one = p;
+        for (int times = 2; times <= 4; ++times)
+            check (put (p, 1, times - 1.0, whole) && p.layers[1].length == 0.0 && ! p.layers[1].ownBars && p.layers[1].loops == times && polyLayerBeats (p, 1) == times && p.cycleBeats == 1.0
+                   && p.layers[0] == one.layers[0] && same (hitsOf (p, 1, 0.0, 12.0), hitsOf (one, 1, 0.0, 12.0)), ("poly part: a whole cycle pasted stays in the cycle: " + p.layers[1].patternText()).c_str());
+        check (polyFromText (polyToText (p)) == p, "poly part: in the cycle, saved and read again");
+        check (polyRemovePart (p, { { 1, 0.0 } }, 1.0) && p.layers[1].length == 0.0 && p.layers[1].loops == 3 && ! p.layers[1].ownBars, "poly part: a cycle taken out, still in the cycle");
+        p = one;
+        check (put (p, 1, 1.0, half) && p.layers[1].length == 1.5 && put (p, 1, 1.5, half) && p.layers[1].length == 0.0 && p.layers[1].loops == 2, "poly part: half a cycle has its own length, two halves are in the cycle again");
+        p = one;
+        p.layers[1].length = 1.0;
+        p.layers[1].lengthUnit = kPolyGrid;   // picked by hand: beats
+        check (put (p, 1, 1.0, whole) && p.layers[1].length == 2.0, "poly part: a length picked by hand stays one");
+    }
     // Half a beat between beats: a bar of its own, the beats stay beats.
     p = rhythm ("(1 2 3 4) 2 3 4 5 6", "1 2 3 4 5 6");
     check (put (p, 0, 1.0, piece (p, 0, 0.0, 0.5)) && p.layers[0].patternText() == "(1 2 3 4) (5 6) (7 8 9 10 11)" && polyBarBeats (p, 0, 1) == 0.5 && polyLayerBeats (p, 0) == 6.5,
@@ -3596,8 +3672,8 @@ static void testPolyPart()
            ("poly part: two steps out: " + p.layers[0].patternText()).c_str());
     check (polyRemovePart (p, { { 0, 1.5 } }, 0.5) && p.layers[0].patternText() == "1 (2 3) (4 5)" && polyLayerBeats (p, 0) == 3.5, ("poly part: half a step out: " + p.layers[0].patternText()).c_str());
     p = rhythm ("1 2 3 4 5 6", "1 2 (3 4) 5 6 7");
-    check (polyRemovePart (p, { { 0, 0.0 }, { 1, 0.0 } }, 2.0) && p.cycleBeats == 4.0 && p.layers[0].length == 0.0 && p.layers[1].length == 0.0 && p.layers[1].patternText() == "(1 2) 3 4 5",
-           "poly part: out of all layers, the cycle goes along");
+    check (polyRemovePart (p, { { 0, 0.0 }, { 1, 0.0 } }, 2.0) && p.cycleBeats == 6.0 && p.layers[0].length == 4.0 && p.layers[1].length == 4.0 && p.layers[1].patternText() == "(1 2) 3 4 5",
+           "poly part: out of two layers, the cycle stays");
     check (polyRemovePart (p, { { 1, 3.0 } }, 2.0) && p.layers[1].patternText() == "1 2" && polyLayerBeats (p, 1) == 2.0, ("poly part: out over the end: " + p.layers[1].patternText()).c_str());
     {
         const auto old = p;
@@ -3781,6 +3857,19 @@ static void testPolyFractions()
                "new bar: 7/8 at the end = 7 steps, 3 1/2 beats, the other layer stays");
         for (int b = 0; b < bars; ++b) check (std::abs (polyBarBeats (q, 0, b) - polyBarBeats (p, 0, b)) < 1.0e-9, "new bar: the bars before it keep their length");
         check (polyAppendBar (q, 0, 3, 16) && polyBarBeats (q, 0, bars + 1) == 0.75 && polyFromText (polyToText (q)) == q, "new bar: 3/16, and it is saved");
+        {
+            auto r = q;
+            const int last = bars + 1;   // the 3/16 bar
+            check (polySetBarMeter (r, 0, last, 7, 8) && polyBarBeats (r, 0, last) == 3.5 && polyStepsPerBar (r.layers[0])[(size_t) last] == 7
+                   && polyBarBeats (r, 0, bars) == 3.5 && r.layers[0].loops == q.layers[0].loops, "typed bar: 3/16 becomes 7/8 with 7 steps, the others stay");
+            polyToggleRest (r.layers[0], r.layers[0].numHits - 7);   // its first step is silent
+            check (polySetBarMeter (r, 0, last, 5, 8) && polyBarBeats (r, 0, last) == 2.5 && r.layers[0].hitRest[(size_t) (r.layers[0].numHits - 5)], "typed bar: steps as long as before keep what they were");
+            polyAddRest (r, 0, last, 1.0);
+            const int hits = r.layers[0].numHits;
+            check (polySetBarMeter (r, 0, last + 1, 3, 8) && r.layers[0].numHits == hits + 2 && r.layers[0].hitRest[(size_t) (hits + 1)] && r.layers[0].hitRest[(size_t) hits - 1], "typed bar: a silent bar stays silent");
+            const auto same = r;
+            check (! polySetBarMeter (r, 0, 999, 7, 8) && ! polySetBarMeter (r, 0, 0, 1, 32) && r == same, "typed bar: a wrong one changes nothing");
+        }
         const auto full = q;
         check (! polyAppendBar (q, 0, 1, 32) && ! polyAppendBar (q, 9, 4, 4) && ! polyAppendBar (q, 0, 300, 4) && q == full, "new bar: a wrong one changes nothing");
     }
@@ -3876,6 +3965,15 @@ static void testPolyFractions()
         phrase.notes.clear();
         writePolyrhythm (phrase, inst, q, 0.0, 1);
         check (! phrase.notes.empty() && phrase.notes[0].velocity == 100, "own accent: none = every note as loud");
+    }
+    {
+        // A layer that is as long as the cycle again after a change goes back to the cycle.
+        auto c = polyFromText ("POLY 1\nC 4 120 0 0.8 0 0 160 5 1\nM 0 10 0 1\nL 4 0 5 36 0.8 0 0 0 0 0 0 1 0\nP 1 2 3 4\nL 3 0 5 36 0.8 0 0 0 0 1 0 1 0\nP 1 2 3\n");
+        const auto start = c;
+        check (polyAddInTime (c, 0, 0, 3, 1.0) && c.layers[0].length == 5.0 && c.cycleBeats == 4.0, "back to the cycle: one beat more = its own length");
+        check (polyRemoveInTime (c, 0, 0, { 4 }) && c == start, "back to the cycle: the beat away = in the cycle, as before");
+        check (polySetBarBeats (c, 0, 0, 3.5) && c.layers[0].length == 3.5 && polySetBarBeats (c, 0, 0, 4.0) && c.layers[0].length == 0.0, "back to the cycle: a bar as long as the cycle");
+        check (polyAppendBar (c, 0, 4, 4) && polyRemoveBar (c, 0, 1) && c.layers[0].length == 0.0, "back to the cycle: a bar added and removed");
     }
     // Writing in time: beats added and parts taken away; every other hit keeps its time.
     {
@@ -4182,14 +4280,31 @@ static void testPolyrhythm()
     p.layers[0].offset = 1.0 / 3.0;
     polyToggleRest (p.layers[0], 1);
     p.layers[0].sound = PolySound::Bell;
+    p.layers[2].sound = PolySound::China;   // the last sound of the list
     p.followTempo = true;
     p.midiChannel = 11;
     const auto back = polyFromText (polyToText (p));
     check (back.numLayers == 3 && std::abs (back.layers[0].offset - 1.0 / 3.0) < 1.0e-9 && back.layers[0].hitRest[1] && ! back.layers[0].hitRest[0]
-           && back.layers[0].sound == PolySound::Bell && back.layers[2].muted && back.layers[1].solo && back.gap == 2
+           && back.layers[0].sound == PolySound::Bell && back.layers[2].sound == PolySound::China && back.layers[2].muted && back.layers[1].solo && back.gap == 2
            && back.rampOn && back.rampTo == 40.0 && back.bpm == 60.0 && back.followTempo && back.midiChannel == 11,
            "poly: text round trip");
     check (polyFromText ("").numLayers == 2, "poly: empty text = the default");
+    {
+        // Typing a pattern keeps the bars.
+        Polyrhythm q = polyFromText ("");
+        q.cycleBeats = 4.0;
+        auto& l = q.layers[0];
+        polySetPattern (l, "x x x x x x x x");
+        check (polySplitBar (q, 0, 0, 3) && l.loops == 2 && polyBarBeats (q, 0, 0) == 1.5, "poly typed: two bars");
+        check (polyTypePattern (l, "x - x x (x x) - x x") && l.loops == 2 && l.ownBars && polyBarBeats (q, 0, 0) == 1.5 && polyBarBeats (q, 0, 1) == 2.5
+               && l.patternText() == "(1 - 3) (4 (5 6) - 8 9)", "poly typed: all steps in a row go into the bars: " + l.patternText());
+        check (polyTypePattern (l, "(x x x x) (x x)") && l.loops == 2 && polyBarBeats (q, 0, 0) == 1.5 && polyStepsPerBar (l) == std::vector<int> ({ 4, 2 }), "poly typed: one ( ) per bar");
+        const auto was = q;
+        std::string error;
+        check (! polyTypePattern (l, "x x x x", &error) && q == was && error.find ("2 bars") != std::string::npos && error.find ("6 steps") != std::string::npos,
+               "poly typed: another number of steps never joins the bars");
+        check (! polyTypePattern (l, "(x x) (x x) (x x)") && q == was, "poly typed: three groups for two bars change nothing");
+    }
     {
         Polyrhythm aimed = p;
         aimed.layers[1].target = 3;

@@ -1,5 +1,7 @@
 #include "Audio/PercussionVoices.h"
+#include "SoundData.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace gl
@@ -17,9 +19,45 @@ namespace gl
                 case PolySound::Beep:  return 0.5;
                 case PolySound::Kick:  return 0.5;
                 case PolySound::Snare: return 0.3;
+                case PolySound::HighTom: return 0.6;
+                case PolySound::MidTom:  return 0.75;
+                case PolySound::LowTom:  return 0.9;
                 default:               return 0.15;
             }
         }
+
+        // A recording inside the app (16 bit, one channel, 44.1 kHz) at the sample rate it plays at.
+        std::vector<float> recording (const char* wav, int bytes, double sr)
+        {
+            constexpr int header = 44;
+            const int count = (bytes - header) / 2;
+            auto sample = [&] (int i)
+            {
+                if (i < 0 || i >= count) return 0.0;
+                const auto* b = reinterpret_cast<const unsigned char*> (wav) + header + 2 * i;
+                return (double) (int16_t) (b[0] | (b[1] << 8)) / 32768.0;
+            };
+            std::vector<float> out ((size_t) (count * sr / 44100.0));
+            for (size_t i = 0; i < out.size(); ++i)
+            {
+                // A smooth curve through the 4 samples around it.
+                const double at = (double) i * 44100.0 / sr;
+                const int k = (int) at;
+                const double x = at - k, a = sample (k - 1), b = sample (k), c = sample (k + 1), d = sample (k + 2);
+                out[i] = (float) (b + 0.5 * x * (c - a + x * (2.0 * a - 5.0 * b + 4.0 * c - d + x * (3.0 * (b - c) + d - a))));
+            }
+            return out;
+        }
+    }
+
+    void PercussionVoices::prepare (double sampleRate)
+    {
+        sr = sampleRate;
+        for (auto& v : voices) v.length = 0;
+        if (cymbalRate == sr) return;
+        crash = recording (SoundData::crash_wav, SoundData::crash_wavSize, sr);
+        china = recording (SoundData::china_wav, SoundData::china_wavSize, sr);
+        cymbalRate = sr;
     }
 
     void PercussionVoices::trigger (PolySound sound, int note, float gain)
@@ -44,9 +82,14 @@ namespace gl
         v.freq = freq;
         v.phase = 0.0;
         v.pos = 0;
-        v.length = (int) (lengthOf (sound) * sr);
+        v.length = sound == PolySound::Crash ? (int) crash.size() : sound == PolySound::China ? (int) china.size() : (int) (lengthOf (sound) * sr);
         v.gain = gain;
         v.last = 0.0f;
+    }
+
+    void PercussionVoices::stop()
+    {
+        for (auto& v : voices) v.length = std::min (v.length, v.pos + (int) (fadeSeconds * sr));   // called again = no longer
     }
 
     float PercussionVoices::next (Voice& v)
@@ -102,6 +145,22 @@ namespace gl
                 v.last = n;
                 break;
             }
+            case PolySound::HighTom:
+            case PolySound::MidTom:
+            case PolySound::LowTom:
+            {
+                // Like the kick, but higher and longer: the pitch falls a little, plus the tap of the stick.
+                const double base = v.sound == PolySound::HighTom ? 175.0 : v.sound == PolySound::MidTom ? 125.0 : 85.0;
+                v.phase += twoPi * base * (1.0 + 0.6 * std::exp (-t / 0.035)) / sr;
+                s = std::sin (v.phase) * 1.1 * std::exp (-t * base / 24.0) + noise() * 0.25 * std::exp (-t / 0.008);
+                break;
+            }
+            case PolySound::Crash:
+                s = 0.844 * crash[(size_t) v.pos];
+                break;
+            case PolySound::China:
+                s = 0.921 * china[(size_t) v.pos];
+                break;
             default: break;
         }
         if (++v.pos >= v.length) v.length = 0;

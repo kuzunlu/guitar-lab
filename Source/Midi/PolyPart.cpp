@@ -33,18 +33,13 @@ namespace gl
 
         bool fitsGroup (const PolyNode& n) { return (int) n.parts.size() <= kMaxPolyGroup; }
 
-        // Do all layers that follow the cycle change here? Then the cycle changes with them, and they still follow it.
-        bool allFollow (const Polyrhythm& p, const std::vector<PolyPlace>& places)
+        // Layers that were in the cycle, or got another length only by a paste or the like (nobody picked it in the Length box),
+        // stay in the cycle when they last whole cycles.
+        void keepInCycle (const Polyrhythm& was, Polyrhythm& p, const std::vector<PolyPlace>& places)
         {
-            int follow = 0;
-            for (int i = 0; i < p.numLayers; ++i)
-            {
-                const auto& l = p.layers[(size_t) i];
-                if (l.length > 0.0 || (l.ownBars && l.loops > 1)) continue;
-                ++follow;
-                if (l.loops > 1 || std::none_of (places.begin(), places.end(), [i] (const PolyPlace& a) { return a.layer == i; })) return false;
-            }
-            return follow > 0;
+            for (const auto& place : places)
+                if (const auto& l = was.layers[(size_t) place.layer]; l.length > 0.0 ? l.lengthUnit == 0 && l.loops == 1 : ! (l.ownBars && l.loops > 1))
+                    polyIntoCycle (p, place.layer);
         }
 
         // The row as one bar in steps of `size` beats; empty = its blocks do not fit them as they are.
@@ -95,6 +90,142 @@ namespace gl
                 if (bar.steps.size() == 1 && ! bar.steps[0].parts.empty()) { const auto parts = bar.steps[0].parts; bar.steps = parts; }
             return out;
         }
+    }
+
+    namespace
+    {
+        // A block as `cells` equal cells: its parts where they fit, else the hit and silent cells after it. False = its parts do not fit them.
+        bool inCells (const PolyNode& node, int cells, std::vector<PolyNode>& out)
+        {
+            const int parts = (int) node.parts.size();
+            if (cells == 1) { out.push_back (node); return true; }
+            if (parts == 0)
+            {
+                PolyNode silent;
+                silent.rest = true;
+                out.push_back (node);
+                out.insert (out.end(), (size_t) cells - 1, silent);
+                return true;
+            }
+            if (cells % parts != 0) return false;
+            for (const auto& part : node.parts) if (! inCells (part, cells / parts, out)) return false;
+            return true;
+        }
+
+        // A row as blocks to put between blocks of `size` beats, all as long as each other.
+        std::vector<PolyNode> asBlocks (const std::vector<PolyPartItem>& row, double size)
+        {
+            if (const auto fits = inSteps (row, size); ! fits.empty()) return fits[0].steps;
+            if (row.size() == 1) return { stepOf (row[0]) };
+            double most = 0.0, least = 1.0e9, all = 0.0;
+            for (const auto& item : row) { most = std::max (most, item.beats); least = std::min (least, item.beats); all += item.beats; }
+            std::vector<PolyNode> out;
+            if (const auto fits = inSteps (row, most); ! fits.empty()) out = fits[0].steps;
+            else
+                for (const auto& item : row)
+                {
+                    const double cells = std::round (item.beats / least);
+                    if (cells > kMaxPolyPulses || ! same (cells * least, item.beats) || ! inCells (stepOf (item), (int) cells, out))
+                    {
+                        out.clear();   // no common size: one block each
+                        for (const auto& one : row) out.push_back (stepOf (one));
+                        break;
+                    }
+                }
+            // A few short ones together: one block, so they stay short next to the others.
+            if (out.size() > 1 && (int) out.size() <= kMaxPolyGroup && most < size - kNear && all <= size * 1.5 + kNear)
+            {
+                PolyNode group;
+                group.parts = std::move (out);
+                return { group };
+            }
+            return out;
+        }
+    }
+
+    bool polyInCycle (const PolyLayer& l) { return l.length <= 0.0 && ! (l.ownBars && l.loops > 1); }
+
+    bool polyShareIn (Polyrhythm& p, int layer, double from, double to, bool after, const std::vector<PolyPartItem>& row, std::pair<double, double>& where)
+    {
+        if (layer < 0 || layer >= p.numLayers || row.empty() || ! polyInCycle (p.layers[(size_t) layer])) return false;
+        auto next = p.layers[(size_t) layer];
+        auto steps = polyStepsOf (next);
+        if (steps.empty()) return false;
+        const bool bars = next.loops > 1 && (int) steps.size() == next.loops;
+        const double at = after ? to : from;
+
+        auto* list = &steps;
+        double start = 0.0, length = polyLayerBeats (p, layer);
+        size_t index = 0;
+        for (int depth = 0;; ++depth)
+        {
+            const double each = length / (double) list->size();
+            // The block that ends / starts there, or the one it is in.
+            const double k = (at - start) / each;
+            const int block = std::clamp ((int) (after ? std::ceil (k - kNear) - 1.0 : std::floor (k + kNear)), 0, (int) list->size() - 1);
+            const double blockAt = start + each * block;
+            const bool edge = std::abs ((after ? blockAt + each : blockAt) - at) < kNear;
+            auto& node = (*list)[(size_t) block];
+            const bool isBar = bars && depth == 0;   // a paste never makes a bar more: it goes into this one
+            if (isBar && node.parts.empty()) { const auto only = node; node = {}; node.parts = { only }; }
+            if (! isBar && ((edge && blockAt >= from - kNear && blockAt + each <= to + kNear) || node.parts.empty()))
+            {
+                index = (size_t) block + ((edge ? after : at > blockAt + each / 2.0) ? 1 : 0);
+                const auto blocks = asBlocks (row, each);
+                const bool top = depth == (bars ? 1 : 0);
+                if (blocks.empty() || (int) (list->size() + blocks.size()) > (top ? kMaxPolyPulses : kMaxPolyGroup)) return false;
+                list->insert (list->begin() + (long) index, blocks.begin(), blocks.end());
+                const double now = length / (double) list->size();
+                where = { start + now * (double) index, start + now * (double) (index + blocks.size()) };
+                break;
+            }
+            start = blockAt;
+            length = each;
+            list = &node.parts;
+        }
+        if (! polyStoreSteps (next, steps)) return false;
+        p.layers[(size_t) layer] = next;
+        return true;
+    }
+
+    bool polyShareOut (Polyrhythm& p, int layer, double from, double to)
+    {
+        if (layer < 0 || layer >= p.numLayers || ! polyInCycle (p.layers[(size_t) layer])) return false;
+        auto next = p;
+        auto& l = next.layers[(size_t) layer];
+        auto steps = polyStepsOf (l);
+        const bool bars = l.loops > 1 && (int) steps.size() == l.loops;
+        const double whole = polyLayerBeats (p, layer);
+        bool found = false;
+        auto inside = [&] (double t) { return (t >= from - kNear && t < to - kNear) || (t + whole >= from - kNear && t + whole < to - kNear); };   // it may go on at the start
+        std::vector<int> gone;   // whole bars
+        std::function<void (std::vector<PolyNode>&, double, double, bool)> take = [&] (std::vector<PolyNode>& list, double start, double length, bool isBars)
+        {
+            const double each = length / (double) list.size();
+            for (int k = (int) list.size() - 1; k >= 0; --k)
+            {
+                auto& node = list[(size_t) k];
+                const double at = start + each * k;
+                bool away = false;
+                if (node.parts.empty()) away = inside (at);
+                else
+                {
+                    auto parts = node.parts;
+                    take (parts, at, each, false);
+                    away = parts.empty();
+                    if (! away && parts.size() == 1) { const auto only = parts[0]; node = only; }
+                    else if (! away) node.parts = std::move (parts);
+                }
+                if (! away) continue;
+                found = true;
+                if (isBars) gone.push_back (k); else list.erase (list.begin() + k);
+            }
+        };
+        take (steps, 0.0, whole, bars);
+        if (! found || steps.empty() || (bars && gone.size() == steps.size()) || ! polyStoreSteps (l, steps)) return false;
+        for (int bar : gone) if (! polyRemoveBar (next, layer, bar)) return false;   // the last one first
+        p = next;
+        return true;
     }
 
     std::vector<PolyPartItem> polyPartOf (const Polyrhythm& p, int layer, double from, double to)
@@ -157,13 +288,12 @@ namespace gl
     {
         if (places.empty() || places.size() > part.rows.size() || part.beats <= kNear) return false;
         auto next = p;
-        if (allFollow (p, places) && p.cycleBeats + part.beats <= kMaxPolyBeats) next.cycleBeats = p.cycleBeats + part.beats;
-
         for (size_t i = 0; i < places.size(); ++i)
         {
             const auto& row = part.rows[i];
             if (! polyInsertPiece (p, next, places[i].layer, places[i].at, [&row] (double size) { return size > 0.0 ? inSteps (row, size) : asBars (row); })) return false;
         }
+        keepInCycle (p, next, places);
         p = next;
         return true;
     }
@@ -172,7 +302,6 @@ namespace gl
     {
         if (places.empty() || beats <= kNear) return false;
         auto next = p;
-        if (allFollow (p, places) && p.cycleBeats - beats >= 0.5 - 1.0e-9) next.cycleBeats = p.cycleBeats - beats;
         for (const auto& place : places)
         {
             if (place.layer < 0 || place.layer >= p.numLayers) return false;
@@ -183,6 +312,7 @@ namespace gl
             auto some = p;
             if (! polyRemovePiece (p, some, place.layer, place.at, length) || ! polyRemovePiece (some, next, place.layer, 0.0, end - length)) return false;
         }
+        keepInCycle (p, next, places);
         p = next;
         return true;
     }

@@ -254,6 +254,15 @@ namespace gl
         return true;
     }
 
+    std::pair<double, double> RhythmTreeView::pasteBeside (double share) const
+    {
+        const double at = shareAt (mouseAt.x);
+        if (hasSelection() && ((at >= selFrom && at < selTo) || mouseAt == pastedAt)) return { selFrom, selTo };
+        double from = 0.0, to = 0.0;
+        if (blockSpan (from, to) && (std::abs (from - share) < 1.0e-9 || std::abs (to - share) < 1.0e-9)) return { from, to };
+        return cellAt (at);
+    }
+
     int RhythmTreeView::blockAt (juce::Point<float> p) const
     {
         const auto blocks = layoutBlocks();
@@ -466,7 +475,10 @@ namespace gl
         else if (b.group)
         {
             // A header bar with a bracket down to its parts, so the levels read as one tree.
-            // Bright, so it never looks like a rest; all its hits silent: dashed and dim like a rest.
+            // Bright, so it never looks like a rest; all its hits silent: dashed and dim like a rest. A bar is light grey: it is
+            // a stretch of time, not a step that is split.
+            const auto own = b.isLoop ? theme::text : col;
+            const float strength = b.isLoop ? 0.45f : 1.0f;
             if (b.rest)
             {
                 juce::Path outline, dashed;
@@ -478,10 +490,10 @@ namespace gl
             }
             else
             {
-                g.setGradientFill (juce::ColourGradient (col.withAlpha (hovered ? 0.72f : 0.6f), 0.0f, r.getY(),
-                                                         col.withAlpha (hovered ? 0.5f : 0.4f), 0.0f, r.getBottom(), false));
+                g.setGradientFill (juce::ColourGradient (own.withAlpha ((hovered ? 0.72f : 0.6f) * strength), 0.0f, r.getY(),
+                                                         own.withAlpha ((hovered ? 0.5f : 0.4f) * strength), 0.0f, r.getBottom(), false));
                 g.fillRoundedRectangle (r, corner);
-                g.setColour (col.brighter (0.3f));
+                g.setColour (b.isLoop ? own.withAlpha (0.7f) : col.brighter (0.3f));
                 g.drawRoundedRectangle (r.reduced (0.5f), corner, 1.2f);
             }
             // Hits under it too thin to show their own labels: the bar says how many there are.
@@ -539,7 +551,7 @@ namespace gl
         const auto hits = juce::String (b.leaves) + " hits";
         juce::StringArray names;
         if (b.isLoop) names.addArray ({ "Bar " + juce::String (b.path.back() + 1) + "  (" + juce::String (std::max (1, b.parts)) + (b.parts > 1 ? " steps)" : " step)"),
-                                        "Bar " + juce::String (b.path.back() + 1), juce::String (b.path.back() + 1) });
+                                        "Bar " + juce::String (b.path.back() + 1), "B" + juce::String (b.path.back() + 1) });
         else if (b.group && b.thinnest < 6.0f) names.addArray ({ juce::String (b.parts) + " parts, " + hits, hits, juce::String (b.leaves) });
         else if (b.group)                 names.addArray ({ juce::String (b.parts) + " parts", juce::String (b.parts) });
         else if (rings)                   names.addArray ({ "rings on", "~" });

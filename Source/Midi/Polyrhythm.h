@@ -52,7 +52,8 @@ namespace gl
     std::string polyPatternText (const std::vector<PolyNode>& steps);
 
     // The sound of a layer (built-in, audio output only). The first five follow the layer's note.
-    enum class PolySound { Wood, Clave, Click, Bell, Beep, Kick, Snare, HiHat, NumSounds };
+    enum class PolySound { Wood, Clave, Click, Bell, Beep, Kick, Snare, HiHat, HighTom, MidTom, LowTom, Crash, China,
+                           NumSounds };   // saved as numbers: new ones go at the end
     std::string polySoundName (PolySound s);
     bool polySoundHasPitch (PolySound s);
 
@@ -122,6 +123,9 @@ namespace gl
 
     // A new pattern for a layer; false (nothing changes, `error` says why) when it cannot be read or is too big.
     bool polySetPattern (PolyLayer& l, const std::string& text, std::string* error = nullptr);
+    // As polySetPattern, for text a person typed: a layer with several bars keeps them. The text has one ( ) per bar, or as
+    // many steps as all bars together (they go into the bars as they are). Else false, nothing changes.
+    bool polyTypePattern (PolyLayer& l, const std::string& text, std::string* error = nullptr);
     // Another number of steps: the steps that stay keep their splits and rests; new steps are plain hits.
     void polySetSteps (PolyLayer& l, int steps);   // steps in each loop (splits are kept)
     // Bars the layer plays in turn: more = copies of bar 1 at the end, fewer = the last ones go. false = too many hits.
@@ -195,6 +199,12 @@ namespace gl
     // A new bar at the end: `count` hits, each 1/unit of a whole note (7, 8 = a 7/8 bar of 7 eighths). Nothing is copied.
     // false = no room, or shorter than kMinPolyBar.
     bool polyAppendBar (Polyrhythm& p, int layer, int count, int unit);
+    // This bar becomes count/unit long, with `count` steps (as polyAppendBar). Steps as long as before keep their hits, a silent
+    // bar stays silent; else they are new hits.
+    bool polySetBarMeter (Polyrhythm& p, int layer, int bar, int count, int unit);
+    // A layer that lasts a whole number of cycles goes (back) into the cycle, with a bar per cycle; it sounds the same. False,
+    // nothing changes: it does not, a step goes over a cycle's end, or a bar of its own starts somewhere else.
+    bool polyIntoCycle (Polyrhythm& p, int layer);
     bool polyReadMeter (const std::string& text, int& count, int& unit);   // "7/8" -> 7, 8; false = not a time signature
     // A new bar starts at this step (not the first of its bar) / this bar joins the one before it. No hit moves. False,
     // nothing changes: a bar would be too short, have over kMaxPolyPulses steps, be one too many, or (joining) the two have

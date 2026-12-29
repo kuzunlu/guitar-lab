@@ -163,7 +163,7 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    one of the ticked ways, `QuizFocus::chordTogether` ..., `Question::strum`; unticking the open question's way changes it, `fitStrumToTicks`), Back / Next through the last 50 questions of the quiz (`PanelWork::trainerHistory`, `trainerAt`; answered ones keep their answer); questions play through `proc.playTimed` (the audio thread starts and stops the notes, so the 40 ms strum is exact; the built-in sound uses the same noise per note and string, so a chord sounds the same each time), and
    "play it back" (answered with the real guitar through tracking, or a click).
 6. **Polyrhythm & Polymeter** (tab name) – layers of even steps over one shared cycle, or (**own length**,
-   `PolyLayer::length` beats, 0 = the cycle; Offset = a knob, `OffsetSlider`: drag, Shift = 8x finer; + Layer under the rows adds a 1-step layer; Ctrl + D = `duplicateLayer` (copy under the selected one, new colour); X removes any layer, 0 layers is allowed; Length box: Cycle / 3..15 sixteenths or eighths / 1..16 beats) looping on
+   `PolyLayer::length` beats, 0 = the cycle; Offset = a knob, `OffsetSlider`: drag, Shift = 8x finer; + Layer under the rows adds a 1-step layer and selects it, always in the cycle (owner's rule: layers stay in Cycle whenever they can; `tidyBars` / `storeIn` put one that is as long as the cycle again back); Ctrl + D = `duplicateLayer` (copy under the selected one, new colour); X removes any layer, 0 layers is allowed; Length box: Cycle / 3..15 sixteenths or eighths / 1..16 beats) looping on
    their own (a polymeter: 5 vs 7 on 16ths). Time is in beats everywhere (`polyLayerBeats`, the audio clock, `polyPosition`);
    `polyPeriod` = when all heard layers start together again (lcm in 1/`kPolyGrid` = 1/240240 beat = 1680 x 11 x 13, so 5s, 7s, 11s and 13s in a
    beat fit; muted layers and, when no heard layer uses it, the cycle do not count; a muted layer stands still in every picture: `windowStart (layer)`); **Full period** switch: the lanes go
@@ -179,13 +179,13 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    its bars, `hitAt` = shares of that, so audio / lanes / period need nothing special. Hidden until wanted (the owner finds
    bars complicated): the **Bar view** switch (`barToggle`, only a view: it never changes the rhythm; its text says "(2 bars)" when the
    layer has several) shows `BarsView` right above the step editor. Clicks as in the step editor: Alt + click / right click = one step
-   more / fewer (the steps keep their size), Shift + click / right click = one bar more / fewer, click = a menu (length, copy, remove,
+   more / fewer (the steps keep their size), Shift + click / right click = one bar more / fewer, click = `barBox` on the bar (`typeSize`, `polySetBarMeter`: the + Bar rule), right click = a menu (length, copy, remove,
    keep only this bar). `effectText` says what changes; over a bar the line shows the clicks. With one bar a new length becomes the layer's own Length. The rhythm's own bars (cycle numbers, Gaps, Speed up, time
    signatures: `polyBarAt` / `polyBarStart` / `polyBarLength` / `polySequenceBeats`) follow `polyBarLayer` = the first heard layer with
    `ownBars`, else every cycle is `cycleBeats`. An older text's `B` line (one bar list for all) becomes these bars on every
    "Cycle" layer in `polyFromText` (sounds the same; `testOldBarList`, `testLayerBars`).
    **Tap** / key T (`tapTempo`): the average of the last 8 taps, as in Play & Write.
-   **1 step = ...** (`stepBeatButton`, `polySetStepBeats`): the same sound counted in other beats (lengths, offsets and BPM scaled together). ALL hit timing goes through `polyForEachHit` (template, no allocation: audio, lanes,
+   **1 step = ...** (`stepBeatButton`, `polySetStepBeats`): the same sound counted in other beats (lengths, offsets, BPM and the loop scaled together; Undo brings the loop back too). ALL hit timing goes through `polyForEachHit` (template, no allocation: audio, lanes,
    line-ups, flashes, writing) - use it for anything new; `PolyrhythmPanel::layerPhase` = where a layer is (ring,
    step editor); cycle numbers for Gaps / Speed up = `polyBarAt`; `polyLineUps (p, fromBeat)` = line-ups in that cycle;
    the lanes show the cycle that is playing (`windowStart`), so own-length layers move from cycle to cycle (the first hit of
@@ -202,13 +202,14 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    width, the selected layer): blocks over time, groups above their parts (one row per level); click a group = zoom in
    (it fills the width, the path on top zooms out), hover + = split / one more part, - = remove the block (the others
    share its time), click a hit = rest. It edits the tree (`polyStepsOf` / `polyStoreSteps`). The Pattern box shows the
-   selected layer's text. Drag a layer's number chip up / down: it follows the mouse,
+   selected layer's text; typing never joins bars (`polyTypePattern`: one ( ) per bar, or all steps in a row, else refused with a message).
+   Bars are light grey (`isLoop`), groups of parts in the layer's colour. Drag a layer's number chip up / down: it follows the mouse,
    the others slide out of its way and it eases into place on release (`dragLayer` / `dropLayer`, `rowSlot`, ease in-out
    200 ms), then `moveLayer`. Colours belong to the layer (`PolyLayer::colour`, saved; a new layer gets an unused one). **Undo / Redo** (buttons, Ctrl + Z / Y = the app's Undo): `changed()`
    remembers `proc.work.polyCurrent` (the state before) with `proc.rememberStep (5, &polyCurrent)`; it starts a new step after a 0.5 s pause or a `checkpoint()` (a click, preset,
    pattern, layer added / removed), so a slider or split drag is one step. Drawing: only what moves is drawn every frame; the rest is a `StillPicture` (redrawn when its key changes), and `worked()` keeps what is worked out from the rhythm until it changes. Measure with `GuitarLabScreenshots <folder> --speed`. The audio thread's rhythms get their room once (`polyReserve`), so copying never allocates. `PolygonView` = one ring per
    layer (outside = layer 1), steps as polygon corners, split hits along the edges, a hand and a running dot per layer;
-   `LanesView` = one row per layer next to its `LayerRow` controls (`kRow` high), a cell per step; Ctrl + wheel = zoom (`zoom`, `viewAt` = share of the part shown; `keepView` keeps what you see when the
+   `LanesView` = one row per layer next to its `LayerRow` controls (`kRow` high under the table with Full period, else `kTableRow` as the table), a cell per step; Ctrl + wheel = zoom (`zoom`, `viewAt` = share of the part shown; `keepView` keeps what you see when the
    rhythm gets longer; Shift + wheel / own thin bar = sideways; pages turn with the playhead; remembered as `lanesZoom`, `lanesFrom`); every x goes through `xOf`; gold = where layers meet
    (`polyLineUps`). Learn box (`polyLesson`: what it is, where they meet, how to count on the `polyCountingGrid` (the
    smallest grid holding every hit, up to 48) with a grid table, exercises slow to fast). Practice: Speed up
@@ -236,7 +237,7 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
 - **Polyrhythm playback** runs on the audio thread with its own clock in cycles (`renderPolyrhythm`, every hit on its exact
   sample): each hit is a MIDI note (the layer's note) on `Polyrhythm::midiChannel` (default 10, 0 = off; note-off half a
   step later, `polyOffs`; the strings' channels are never used by default), and with the Built-in sound (`synthOn`) on, a
-  `PercussionVoices` hit in the audio. Follow tempo (`followTempo`): Play & Write's / the DAW's tempo, and while either
+  `PercussionVoices` hit in the audio (`PolySound`: 5 that follow the note, kick, snare, hi-hat, 3 toms, crash and china = recordings in `Audio/Samples` (CC BY 4.0, name in LICENSE.txt, README and the manual), packed in with `juce_add_binary_data`; when playback stops every hit ends (`stop()`); saved as numbers, so new ones go at the end). Follow tempo (`followTempo`): Play & Write's / the DAW's tempo, and while either
   transport plays, cycles = its beat position / cycle length. The UI edits `proc.polyrhythm` (plain fixed-size data, saved as `polyrhythm` text
   in the project) and calls `proc.polyChanged()`; the audio thread copies it with a try-lock. The panel reads
   `polyPosition` / `polyPositionMs` / `polyCyclesPerMs` and moves on smoothly between blocks (`VBlankAttachment`).
@@ -244,13 +245,16 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
   **Copy and paste** (`copyText` / `pasteText`, Ctrl + C / Ctrl + V, text on the clipboard): the selection, else the step editor's block under the mouse
   (`RhythmTreeView::blockSpan`), as `PART 2` text (`Midi/PolyPart`: the blocks as they are, so rests, parts, chances and accents stay the same); else the selected layer as a one-layer `POLY 1` text (pasted as a new layer under the
   selected one). A typed pattern goes in as long as the block under the mouse; beside the blocks = a new layer.
-  A paste **inserts** (`pastePart`, `polyInsertPart`, `polyInsertPiece`): nothing is overwritten, what comes after moves on, the layer gets longer. Place = the nearer end
+  A paste **inserts** (`pastePart`): nothing is overwritten. **A layer on Cycle (`polyInCycle`) works with ratios** (`polyShareIn`; Backspace = `polyShareOut`): the blocks become siblings of the one beside them and
+  share its group's (or the layer's) time; the layer and the cycle never change their length, also with Add in time on. The block beside = the hovered one or the selection (`RhythmTreeView::pasteBeside`), in the lanes the biggest that ends there.
+  A layer with its own length works with lengths (`polyInsertPart`, `polyInsertPiece`): what comes after moves on, the layer gets longer. Place = the nearer end
   of the hit under the mouse, or after the selection (`pasteSpot`, `LanesView::pastePlace`; line = `theme::insertMark`). The mouse did not move since the last paste = after it.
-  All layers that follow the cycle get a row = the cycle gets longer; else those layers get their own length. Steps of another size come in as bars without an accent (as with Add in time); a copy of a whole bar next to a bar as long = a new bar.
+  Such a layer that then lasts whole cycles goes back into the cycle with a bar per cycle (`polyIntoCycle`, only when nobody picked its length). Steps of another size come in as bars without an accent (as with Add in time); a copy of a whole bar next to a bar as long = a new bar.
   **The box** (`PolyrhythmPanel::box`, layers + beats into the part shown): a sideways drag in the lanes, snapped to the hits and rests of
-  its layers (`LanesView::unitsOf`). It goes first for Ctrl + C. Delete = `silenceSelection`; Backspace = `removeSelection` (`polyRemovePart`, `polyRemovePiece`): out with its time, the opposite of a paste.
+  its layers (`LanesView::unitsOf`). It goes first for Ctrl + C. Delete = `silenceSelection`; Backspace = `removeSelection` (`polyShareOut` on Cycle, else `polyRemovePart`): the opposite of a paste.
   The same in the step editor for the selected layer (`RhythmTreeView::select`, shares of the layer; `canSelect` = only in this tab: a plain click acts on mouse up there). One of the two at a time.
   **The loop stays on its notes**: whatever adds or removes time calls `keepLoop` after `changed()` (`polyLoopAfter`; only for the longest layer you hear). The undo step keeps where the loop was and went (`AppStep::loopMoved`), and `setPolyLoop (.., moved)` lets the sound go on at the same note.
+  **Under the mouse** (`PolyrhythmPanel::blockUnderMouse`: a block of the step editor, or a bar of the Bar view): marked in white in the lanes and in the Bar view.
   **The length line** (`LengthLine` under the lanes, `polyLengthText`): the whole selected layer, and the selection / the bar or block under the mouse, as a time signature, beats, 16ths, 32nds, 64ths (else triplets, quintuplets, septuplets).
   **Beats are shown as fractions** (`polyBeatsText` / `polyBeatsFromText`: 14 1/2, -1/8), never decimals; BPM and seconds stay decimals.
   **Add time after it** (menu of a bar in `BarsView`, `polyAddRest`): a silent bar of its own length, so no hit moves (a longer Cycle stretches every step).

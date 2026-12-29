@@ -98,6 +98,8 @@ namespace gl
         // Where a paste goes in: before or after the hit or rest under the mouse (the nearer end); inside the selection, or
         // when the mouse did not move since the last paste: after the selection. False = not here.
         bool   pasteSpot (double& share) const;
+        // The block it goes next to (shares): the selection, else the block under the mouse, or its smallest part there.
+        std::pair<double, double> pasteBeside (double share) const;
         void   selectPasted (double from, double to) { select (from, to); pastedAt = mouseAt; selPasted = true; }
         // Does Ctrl + C take the selection? One left by a paste only with the mouse on it (else what the mouse is on).
         bool   copiesSelection() const;

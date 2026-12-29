@@ -1,0 +1,8 @@
+china.wav and crash.wav come from the MuldjordKit (version 1.0) by Lars Muldjord, made for DrumGizmo:
+https://www.drumgizmo.org/wiki/doku.php?id=kits:muldjordkit
+
+Licence: Creative Commons Attribution 4.0 International (CC BY 4.0)
+https://creativecommons.org/licenses/by/4.0/
+
+Changed for Guitar Lab: the left and right overhead microphones were mixed to one channel, the silence at the start was cut
+and the end was faded out.

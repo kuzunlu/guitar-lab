@@ -939,7 +939,8 @@ void GuitarLabProcessor::renderPolyrhythm (juce::AudioBuffer<float>& audio, juce
     }
     else
     {
-        percussion.render (polyMix.data(), numSamples);   // the last hits ring out
+        percussion.stop();   // a crash would ring on for seconds
+        percussion.render (polyMix.data(), numSamples);
         for (int i = 0; i < numPolyOffs; ++i) polyOffs[(size_t) i].due = 0;   // stopped: every note ends now
         sendOffsUntil (1, -1, -1, 0);
     }

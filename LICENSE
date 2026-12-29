@@ -12,4 +12,7 @@ JUCE 9 Starter licence (https://juce.com/legal/juce-9-licence/). JUCE itself is
 not part of this repository: CMake downloads it during the build. Anyone who
 builds Guitar Lab needs their own JUCE licence, or must use JUCE under the AGPLv3.
 
+The crash and china cymbal recordings are by Lars Muldjord (MuldjordKit), used
+under CC BY 4.0: see Source/Audio/Samples/LICENSE.txt.
+
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.

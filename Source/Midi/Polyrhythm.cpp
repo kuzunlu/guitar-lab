@@ -222,6 +222,11 @@ namespace gl
             case PolySound::Kick:  return "Kick drum";
             case PolySound::Snare: return "Snare";
             case PolySound::HiHat: return "Hi-hat";
+            case PolySound::HighTom: return "High tom";
+            case PolySound::MidTom:  return "Mid tom";
+            case PolySound::LowTom:  return "Low tom";
+            case PolySound::Crash:   return "Crash";
+            case PolySound::China:   return "China";
             default:               return "?";
         }
     }
@@ -582,6 +587,28 @@ namespace gl
         }
     }
 
+    bool polyTypePattern (PolyLayer& l, const std::string& text, std::string* error)
+    {
+        std::vector<PolyNode> steps;
+        if (! parsePolyPattern (text, steps, error)) return false;
+        if (l.loops < 2 || (int) steps.size() == l.loops) return polySetPattern (l, text, error);
+        auto bars = loopsOf (l);
+        size_t all = 0;
+        for (const auto& bar : bars) all += bar.size();
+        if (steps.size() != all)
+        {
+            if (error != nullptr)
+                *error = "This layer has " + std::to_string (l.loops) + " bars: type one ( ) for each bar, or " + std::to_string (all)
+                       + " steps for all bars together. To have one bar: B + right click a bar in the step editor joins it to the one before.";
+            return false;
+        }
+        size_t k = 0;
+        for (auto& bar : bars) for (auto& step : bar) step = steps[k++];
+        if (polyStoreSteps (l, wrapLoops (bars))) return true;
+        if (error != nullptr) *error = "The pattern is too long.";
+        return false;
+    }
+
     namespace
     {
         // More or fewer steps in one bar: new ones are rests when the bar has rests, else hits.
@@ -607,7 +634,8 @@ namespace gl
             const double base = polyBaseBeats (p, layer);
             if (l.loops < 2)
             {
-                if (std::abs (l.barBeats[0] - base) > 1.0e-9) { l.length = l.barBeats[0]; l.lengthUnit = 0; }
+                if (std::abs (l.barBeats[0] - p.cycleBeats) < 1.0e-9) { l.length = 0.0; l.lengthUnit = 0; }   // as long as the cycle: in the cycle again
+                else if (std::abs (l.barBeats[0] - base) > 1.0e-9) { l.length = l.barBeats[0]; l.lengthUnit = 0; }
                 l.ownBars = false;
             }
             else if (std::all_of (l.barBeats.v.begin(), l.barBeats.v.begin() + std::min ((int) l.barBeats.v.size(), l.loops), [base] (double b) { return std::abs (b - base) < 1.0e-9; }))
@@ -735,6 +763,27 @@ namespace gl
         if (! setBars (p, layer, bars, lengths)) return false;
         p.layers[(size_t) layer].plainBars[(size_t) at] = false;
         return true;
+    }
+
+    bool polySetBarMeter (Polyrhythm& p, int layer, int bar, int count, int unit)
+    {
+        if (layer < 0 || layer >= p.numLayers || count < 1 || count > kMaxPolyPulses || unit < 1) return false;
+        const double beats = 4.0 * count / unit;
+        auto bars = loopsOf (p.layers[(size_t) layer]);
+        auto lengths = barLengths (p, layer);
+        if (bar < 0 || bar >= (int) bars.size() || beats < kMinPolyBar - 1.0e-9 || beats > kMaxPolyBar + 1.0e-9) return false;
+        auto& steps = bars[(size_t) bar];
+        const bool sameSteps = std::abs (lengths[(size_t) bar] / (double) steps.size() - 4.0 / unit) < 1.0e-9;
+        const bool silent = std::all_of (steps.begin(), steps.end(), [] (const PolyNode& n) { return n.parts.empty() && n.rest; });
+        if (sameSteps) resizeBar (steps, count);
+        else
+        {
+            PolyNode step;
+            step.rest = silent;
+            steps.assign ((size_t) count, step);
+        }
+        lengths[(size_t) bar] = beats;
+        return setBars (p, layer, bars, lengths);
     }
 
     bool polyReadMeter (const std::string& text, int& count, int& unit)
@@ -956,6 +1005,7 @@ namespace gl
                     l.barBeats.clear();
                     if (! polyStoreSteps (l, steps[0])) return false;
                     if (l.length <= 0.0 && next.numLayers == 1 && beats[0] >= 0.5) next.cycleBeats = beats[0];
+                    else if (std::abs (next.cycleBeats - beats[0]) < 1.0e-9) { l.length = 0.0; l.lengthUnit = 0; }   // as long as the cycle: in the cycle again
                     else if (std::abs (polyBaseBeats (next, layer) - beats[0]) > 1.0e-9) { l.length = beats[0]; l.lengthUnit = 0; }
                 }
                 l.plainBars.reset();
@@ -1022,6 +1072,44 @@ namespace gl
             list.beats[(size_t) bar] = each * (double) s.size();
         }
         return list.storeIn (p, layer);
+    }
+
+    bool polyIntoCycle (Polyrhythm& p, int layer)
+    {
+        if (layer < 0 || layer >= p.numLayers) return false;
+        constexpr double near = 1.0e-7;
+        const BarList list (p, layer);
+        const double cycle = p.cycleBeats, total = polyLayerBeats (p, layer);
+        const int cycles = (int) std::lround (std::min (total / cycle, 2.0 * kMaxPolyLoops));
+        if (cycles < 1 || cycles > kMaxPolyLoops || std::abs (total - cycles * cycle) > near) return false;
+        std::vector<std::vector<PolyNode>> bars (1);
+        std::vector<bool> plain;
+        double start = 0.0, size = 0.0;
+        for (size_t b = 0; b < list.steps.size(); ++b)
+        {
+            const double each = list.stepBeats ((int) b);
+            if (b > 0 && ! list.plain[b] && ! bars.back().empty()) return false;   // a bar of its own inside a cycle
+            for (size_t k = 0; k < list.steps[b].size(); ++k)
+            {
+                if (bars.back().empty()) { size = each; plain.push_back (k > 0 || list.plain[b]); }   // no accent where there was none
+                else if (std::abs (each - size) > near) return false;
+                bars.back().push_back (list.steps[b][k]);
+                const double end = start + each * (double) (k + 1), edge = cycle * (double) bars.size();
+                if (end > edge + near) return false;
+                if (end > edge - near && (int) bars.size() < cycles) bars.push_back ({});
+            }
+            start += list.beats[b];
+        }
+        if ((int) bars.size() != cycles || bars.back().empty()) return false;
+        auto next = p;
+        auto& l = next.layers[(size_t) layer];
+        l.length = 0.0;
+        l.lengthUnit = 0;
+        if (! setBars (next, layer, bars, std::vector<double> (bars.size(), cycle))) return false;
+        l.plainBars.reset();
+        for (size_t b = 0; b < plain.size(); ++b) l.plainBars[b] = plain[b];
+        p = next;
+        return true;
     }
 
     bool polyInsertPiece (const Polyrhythm& was, Polyrhythm& p, int layer, double at, const std::function<std::vector<PolyPieceBar> (double)>& pieceIn)
