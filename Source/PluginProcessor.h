@@ -295,7 +295,7 @@ public:
 
     // The rhythms under the tab (Play & Write's Rhythm switch; the flags are in Phrase::rhythms): while Play or the DAW
     // plays the phrase, each rhythm plays with it from its flag to the next one's, and Play uses its tempo (not with its
-    // Follow tempo). `polyrhythm` is the open flag's rhythm. Message thread.
+    // Follow DAW tempo). `polyrhythm` is the open flag's rhythm. Message thread.
     void setRhythmLink (bool on, double at);    // with one flag (or none yet) it goes to `at`; more flags stay
     bool isRhythmLinked() const { return phrase.rhythmOn && ! phrase.rhythms.empty(); }
     double rhythmStart() const { return underParts.empty() ? rhythmLinkAt() : underParts.front().start; }   // the first flag, inside the phrase
@@ -416,7 +416,7 @@ private:
     // Polyrhythm (audio thread): polyChanged() writes polyShared under polyLock; the audio thread copies it with a
     // try-lock when polyVersion changed.
     // Hits in this block: MIDI notes into out (note-offs half a step later, polyOffs), the built-in hits when `sound`.
-    // transport / ppqStart / bpm = the DAW's or Guitar Lab's own Play (Follow tempo and the Rhythm switch use them);
+    // transport / ppqStart / bpm = the DAW's or Guitar Lab's own Play (Follow DAW tempo and the Rhythm switch use them);
     // playEnd = where Play stops or jumps back in this block (the Rhythm switch).
     void renderPolyrhythm (juce::AudioBuffer<float>& audio, juce::MidiBuffer& out, bool transport, double ppqStart,
                            double playEnd, double bpm, bool sound);

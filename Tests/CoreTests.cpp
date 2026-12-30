@@ -773,6 +773,27 @@ static void testNotation()
         p.sort();
         check (slideTargetFollows (p, p.notes[0]) && ! slideTargetFollows (p, p.notes[1]), "slide: the target note is found");
         checkEq (noteTabText (p.notes[0], true) + " " + noteTabText (p.notes[1]), std::string ("10/ 12"), "slide: tab shows 10/ then 12");
+        check (phraseToTextTab (p, g, {}).find ("|10/12-") != std::string::npos, "text tab: a slide reads 10/12");
+        {
+            // A chain, a slide in a chord, and one over the bar line (the 9 stays in its own bar).
+            Phrase c;
+            c.lengthBeats = 8;
+            auto slide = [&] (int string, int fret, double start, double length, int to)
+            {
+                auto n = note (string, fret, start, length);
+                if (to >= 0) { n.slide = SlideType::SlideTo; n.slideToFret = to; }
+                c.notes.push_back (n);
+            };
+            slide (3, 5, 0, 1, 7); slide (3, 7, 1, 1, 5); slide (3, 5, 2, 1, -1); slide (4, 3, 0, 1, 5); slide (4, 5, 1, 1, -1);
+            slide (3, 7, 3, 1, 9); slide (3, 9, 4, 1, -1);
+            c.sort();
+            const auto t = phraseToTextTab (c, g, {});
+            check (t.find ("|5/7\\5-") != std::string::npos && t.find ("|3/5-") != std::string::npos, "text tab: a chain of slides 5/7\\5, and two strings together");
+            check (t.find ("-7-") != std::string::npos && t.find ("|/9-") != std::string::npos, "text tab: a slide over the bar line, the 9 in its own bar");
+        }
+        const auto tabPdf = phraseToPdf (p, g, {});
+        check (tabPdf.find ("(10) Tj") != std::string::npos && tabPdf.find ("(12) Tj") != std::string::npos && tabPdf.find ("(10/) Tj") == std::string::npos
+               && tabPdf.find (" 0.70 w ") != std::string::npos, "pdf tab: a slide is a line from 10 to 12, no / behind the 10");
         const auto s = notate (p, g);
         checkEq (rhythm (s.bars[0].voices[0]), std::string ("4 4 r2"), "slide: two written notes, the target not doubled");
         int slides = 0, slurs = 0;
@@ -5049,7 +5070,7 @@ static void testPolyWriteAt()
         check (std::abs (phrase.barBeats (0) - 3.5) < 1.0e-9 && std::abs (phrase.barBeats (1) - 4.5) < 1.0e-9
                && std::abs (phrase.barBeats (2) - 4.0) < 1.0e-9, "poly write at: 7/8 9/8, then 4/4 again");
         check (phrase.meterAt (1).beatUnit == 8 && phrase.meterAt (1).beatsPerBar == 9, "poly write at: the second bar is 9/8");
-        check (! r.tempos && r.firstBpm == 0.0, "poly write at: Follow tempo writes no tempo");
+        check (! r.tempos && r.firstBpm == 0.0, "poly write at: Follow DAW tempo writes no tempo");
     }
     {
         // A 3-beat cycle in 4/4 -> 3/4 bars; its own tempo and Speed up -> tempo changes, then the old tempo again.

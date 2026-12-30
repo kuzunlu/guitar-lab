@@ -166,8 +166,8 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    `PolyLayer::length` beats, 0 = the cycle; Offset = a knob, `OffsetSlider`: drag, Shift = 8x finer; + Layer under the rows adds a 1-step layer and selects it, always in the cycle (owner's rule: layers stay in Cycle whenever they can; `tidyBars` / `storeIn` put one that is as long as the cycle again back); Ctrl + D = `duplicateLayer` (copy under the selected one, new colour); X removes any layer, 0 layers is allowed; Length box: Cycle / 3..15 sixteenths or eighths / 1..16 beats) looping on
    their own (a polymeter: 5 vs 7 on 16ths). Time is in beats everywhere (`polyLayerBeats`, the audio clock, `polyPosition`);
    `polyPeriod` = when all heard layers start together again (lcm in 1/`kPolyGrid` = 1/240240 beat = 1680 x 11 x 13, so 5s, 7s, 11s and 13s in a
-   beat fit; muted layers and, when no heard layer uses it, the cycle do not count; a muted layer stands still in every picture: `windowStart (layer)`); **Full period** switch: the lanes go
-   full width under the table and show `windowLength()` (the period, at most 256 beats) instead of one cycle (C1, C2... = cycles, B1, B2... = a layer's bars; they restart each period; only own lengths heard = the ruler counts their common unit, 1..35 sixteenths, total at the right); Length box =
+   beat fit; muted layers and, when no heard layer uses it, the cycle do not count; a muted layer stands still in every picture: `windowStart (layer)`); the lanes are
+   full width under the table and always show `windowLength()` (the full period, at most 256 beats; the switch for it is gone, owner's wish) (C1, C2... = cycles, B1, B2... = a layer's bars; they restart each period; only own lengths heard = the ruler counts their common unit, 1..35 sixteenths, total at the right); Length box =
    a unit sub-menu (`kLengthUnits`, `PolyLayer::lengthUnit` remembers it) x any count; a hit can play only sometimes
    (`PolyNode::chance` / `hitChance`, "3?50" in the pattern, right-click in the step editor; `Polyrhythm::rollOnce` false =
    the audio thread rolls `polyDice` each time round, true = `polyRolledIn (p, layer, hit, loop)` (a hash of `rollSeed`,
@@ -176,9 +176,8 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    (`polyBaseBeats`), or with `ownBars` each its own length (`barBeats`, `N` line): 7/8 then 9/8. Only that layer changes.
    **+ Bar** (`BarsView::appendBar`, `sizeBox`, `polyReadMeter`, `polyAppendBar`) = a new n/d bar of n hits at the end, never a copy; Shift + click = a copy.
    `polyAddBar` / `polyRemoveBar` / `polySetBarBeats` (steps keep their size when they fit) / `polyCopyLoop`; `polyLayerBeats` = all
-   its bars, `hitAt` = shares of that, so audio / lanes / period need nothing special. Hidden until wanted (the owner finds
-   bars complicated): the **Bar view** switch (`barToggle`, only a view: it never changes the rhythm; its text says "(2 bars)" when the
-   layer has several) shows `BarsView` right above the step editor. Clicks as in the step editor: Alt + click / right click = one step
+   its bars, `hitAt` = shares of that, so audio / lanes / period need nothing special. **Bar view**
+   (always there, no switch: owner's wish) = `BarsView` right above the step editor. Clicks as in the step editor: Alt + click / right click = one step
    more / fewer (the steps keep their size), Shift + click / right click = one bar more / fewer, click = `barBox` on the bar (`typeSize`, `polySetBarMeter`: the + Bar rule), right click = a menu (length, copy, remove,
    keep only this bar). `effectText` says what changes; over a bar the line shows the clicks. With one bar a new length becomes the layer's own Length. The rhythm's own bars (cycle numbers, Gaps, Speed up, time
    signatures: `polyBarAt` / `polyBarStart` / `polyBarLength` / `polySequenceBeats`) follow `polyBarLayer` = the first heard layer with
@@ -209,7 +208,7 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    remembers `proc.work.polyCurrent` (the state before) with `proc.rememberStep (5, &polyCurrent)`; it starts a new step after a 0.5 s pause or a `checkpoint()` (a click, preset,
    pattern, layer added / removed), so a slider or split drag is one step. Drawing: only what moves is drawn every frame; the rest is a `StillPicture` (redrawn when its key changes), and `worked()` keeps what is worked out from the rhythm until it changes. Measure with `GuitarLabScreenshots <folder> --speed`. The audio thread's rhythms get their room once (`polyReserve`), so copying never allocates. `PolygonView` = one ring per
    layer (outside = layer 1), steps as polygon corners, split hits along the edges, a hand and a running dot per layer;
-   `LanesView` = one row per layer next to its `LayerRow` controls (`kRow` high under the table with Full period, else `kTableRow` as the table), a cell per step; Ctrl + wheel = zoom (`zoom`, `viewAt` = share of the part shown; `keepView` keeps what you see when the
+   `LanesView` = one row per layer under the layer table (`kRow` high; a `LayerRow` in the table = `kTableRow`), a cell per step; Ctrl + wheel = zoom (`zoom`, `viewAt` = share of the part shown; `keepView` keeps what you see when the
    rhythm gets longer; Shift + wheel / own thin bar = sideways; pages turn with the playhead; remembered as `lanesZoom`, `lanesFrom`); every x goes through `xOf`; gold = where layers meet
    (`polyLineUps`). Learn box (`polyLesson`: what it is, where they meet, how to count on the `polyCountingGrid` (the
    smallest grid holding every hit, up to 48) with a grid table, exercises slow to fast). Practice: Speed up
@@ -217,7 +216,7 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    **Write to Play & Write** (`writePolyrhythmAt` via `PhrasePanel::writePolyrhythm`, one Undo; one-to-one with the tab):
    from the cursor's bar line (bar 1 in a pickup), each cycle / bar of the list becomes a phrase bar with its time
    signature (`meterOfBeats`: 4 = 4/4, 3.5 = 7/8, 1.25 = 5/16; not possible = bars kept, `metersImpossible`), its own
-   tempo + Speed up become tempo changes (`polyBpmAt` per cycle; not with Follow tempo; bar 1 = the Tempo setting,
+   tempo + Speed up become tempo changes (`polyBpmAt` per cycle; not with Follow DAW tempo; bar 1 = the Tempo setting,
    `PolyWriteResult::firstBpm`); after the written bars the old time signature and tempo come back. Then `writePolyrhythm`:
    each layer's notes first, then strings (highest note first: a free string, frets 0-15, then to 24, octaves moved; none
    left: a string whose layers never start a hit at the same moment, notes there end at the next start); `skipped` = the
@@ -237,7 +236,7 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
 - **Polyrhythm playback** runs on the audio thread with its own clock in cycles (`renderPolyrhythm`, every hit on its exact
   sample): each hit is a MIDI note (the layer's note) on `Polyrhythm::midiChannel` (default 10, 0 = off; note-off half a
   step later, `polyOffs`; the strings' channels are never used by default), and with the Built-in sound (`synthOn`) on, a
-  `PercussionVoices` hit in the audio (`PolySound`: 5 that follow the note, kick, snare, hi-hat, 3 toms, crash and china = recordings in `Audio/Samples` (CC BY 4.0, name in LICENSE.txt, README and the manual), packed in with `juce_add_binary_data`; when playback stops every hit ends (`stop()`); saved as numbers, so new ones go at the end). Follow tempo (`followTempo`): Play & Write's / the DAW's tempo, and while either
+  `PercussionVoices` hit in the audio (`PolySound`: 5 that follow the note, kick, snare, hi-hat, 3 toms, crash and china = recordings in `Audio/Samples` (CC BY 4.0, name in LICENSE.txt, README and the manual), packed in with `juce_add_binary_data`; when playback stops every hit ends (`stop()`); saved as numbers, so new ones go at the end). Follow DAW tempo (`followTempo`): Play & Write's / the DAW's tempo, and while either
   transport plays, cycles = its beat position / cycle length. The UI edits `proc.polyrhythm` (plain fixed-size data, saved as `polyrhythm` text
   in the project) and calls `proc.polyChanged()`; the audio thread copies it with a try-lock. The panel reads
   `polyPosition` / `polyPositionMs` / `polyCyclesPerMs` and moves on smoothly between blocks (`VBlankAttachment`).
@@ -274,7 +273,7 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
   hands a copy to the audio thread (`underShared` -> `audioUnder`, fixed places: no allocation).
   While the phrase plays (own Play or the DAW), `renderPolyrhythm` takes Play's position: `polyUnderPhrase` cuts the block into the
   spans where each part sounds (again every round of the phrase; `playEnd` = a loop section's end or a selection's end). Tempo =
-  the part's (not with its Follow tempo; before the first flag the first one's): `tempoAt` on the audio thread, `playBpmAt` /
+  the part's (not with its Follow DAW tempo; before the first flag the first one's): `tempoAt` on the audio thread, `playBpmAt` /
   `renderBpm` on the message thread; Speed up counts from the flag; with Sync on the DAW's tempo. `phrase.tempos` and the Internal
   tempo stay as they are, only unused (`heardPhrase()` = the phrase with the tempos Play has, for files and strums; `tempoNow()` =
   bar 1's, `tempoAtCursor()`). `setTempo` changes the rhythm at the cursor. `proc.rhythmLevel` = the Rhythm volume slider.

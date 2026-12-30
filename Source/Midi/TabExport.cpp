@@ -214,6 +214,8 @@ namespace gl
             std::vector<std::vector<std::vector<std::string>>> cells;
             std::vector<std::vector<int>> picks;      // [bar][column] pick stroke there: 0 none, 1 down, 2 up
             std::vector<std::vector<bool>> accents;   // [bar][column] an accented note there
+            struct Slide { int bar, column, string; bool up; };
+            std::vector<Slide> slides;                // slides to the next note on the string (the cell ends in / or \)
             int columns (int bar) const { return (int) times[(size_t) bar].size(); }
         };
 
@@ -288,7 +290,12 @@ namespace gl
                 const auto it = std::lower_bound (t.begin(), t.end(), rel - 1e-6);
                 if (it == t.end() || std::abs (*it - rel) > 1e-6) continue;
                 auto& cell = g.cells[(size_t) bar][(size_t) (it - t.begin())][(size_t) n.string];
-                if (cell.empty()) cell = noteTabText (n, slideTargetFollows (p, n));
+                if (cell.empty())
+                {
+                    const bool slides = slideTargetFollows (p, n);
+                    cell = noteTabText (n, slides);
+                    if (slides) g.slides.push_back ({ bar, (int) (it - t.begin()), n.string, n.slideToFret > n.fret });
+                }
                 if (auto& pick = g.picks[(size_t) bar][(size_t) (it - t.begin())]; pick == 0) pick = n.pick;
                 if (n.accent) g.accents[(size_t) bar][(size_t) (it - t.begin())] = true;
             }
@@ -308,7 +315,26 @@ namespace gl
     // =======================================================================
     std::string phraseToTextTab (const Phrase& phrase, const Instrument& inst, const TabExportInfo& info)
     {
-        const auto g = buildGrid (phrase, inst);
+        auto g = buildGrid (phrase, inst);
+        // A slide reads "5/7": the 7 stands right behind the 5, not at its own time. In the next bar: "/7" there.
+        // From the last slide to the first, so a chain becomes "5/7\5".
+        std::sort (g.slides.begin(), g.slides.end(), [] (const auto& a, const auto& b) { return std::pair (a.bar, a.column) > std::pair (b.bar, b.column); });
+        for (const auto& sl : g.slides)
+        {
+            auto& from = g.cells[(size_t) sl.bar][(size_t) sl.column][(size_t) sl.string];
+            const auto slash = from.find_last_of ("/\\");
+            const std::string mark (1, from[slash]);
+            bool found = false;
+            for (int b = sl.bar; b < g.bars && ! found; ++b)
+                for (int k = b == sl.bar ? sl.column + 1 : 0; k < g.columns (b) && ! found; ++k)
+                    if (auto& to = g.cells[(size_t) b][(size_t) k][(size_t) sl.string]; ! to.empty())
+                    {
+                        found = true;
+                        from.erase (slash, 1);
+                        if (b == sl.bar) { from += mark + to; to.clear(); }
+                        else to = mark + to;
+                    }
+        }
         const auto names = stringNames (inst, info.flats);
         const auto pmSections = markSections (phrase, true), ringSections = markSections (phrase, false);
         const auto tremoloSections = sectionsWhere (phrase, [] (const NoteEvent& n) { return n.tremolo > 0; });
@@ -645,8 +671,11 @@ namespace gl
                     double widest = 0.0;
                     for (int s = 0; s < g.strings; ++s)
                     {
-                        const auto t = cellText (b, k, s);
+                        auto t = cellText (b, k, s);
                         if (t.empty()) continue;
+                        // A slide to the next note is a line between the two numbers (below), not a / behind the first one.
+                        for (const auto& sl : g.slides)
+                            if (sl.bar == b && sl.column == k && sl.string == s) t.erase (t.find_last_of ("/\\"), 1);
                         const double ly = top - s * lineGap;
                         const double w = PdfWriter::textWidth (t, fontSize) + 1.5;
                         pdf.whiteBox (x - 0.75, ly - fontSize * 0.45, w, fontSize * 0.9);
@@ -660,6 +689,21 @@ namespace gl
                     x += cw;
                 }
                 bx += bw;
+            }
+
+            // Slides: a line from the number to the next one on the string (to the end of the line when that is on the next line).
+            for (const auto& sl : g.slides)
+            {
+                if (sl.bar < first || sl.bar >= last) continue;
+                const double ly = top - sl.string * lineGap, rise = sl.up ? 2.2 : -2.2;
+                const double x0 = xs[(size_t) (sl.bar - first)][(size_t) sl.column]
+                                + PdfWriter::textWidth (cellText (sl.bar, sl.column, sl.string), fontSize) - 0.56 * fontSize + 1.0;   // without the slash
+                double x1 = end - 2.0;
+                bool found = false;
+                for (int b = sl.bar; b < last && ! found; ++b)
+                    for (int k = b == sl.bar ? sl.column + 1 : 0; k < g.columns (b) && ! found; ++k)
+                        if (! cellText (b, k, sl.string).empty()) { x1 = xs[(size_t) (b - first)][(size_t) k] - 1.2; found = true; }
+                pdf.line (x0, ly - rise, x1, ly + rise, 0.7);
             }
 
             // Accents over their notes: >

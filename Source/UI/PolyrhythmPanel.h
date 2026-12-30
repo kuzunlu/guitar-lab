@@ -28,14 +28,14 @@ namespace gl
         int upsRhythm = 0, upsPlaces = 0;    // the rhythm they belong to (Worked::version); +1 when they moved
     };
 
-    // Lanes: one row per layer (next to its controls), the cycle from left to right, a cell per step and a dot per hit.
+    // Lanes: one row per layer (under the table), the full period from left to right, a cell per step and a dot per hit.
     // Gold lines show where layers meet; a bracket with a number marks a split step. Click a dot = silent / sound again;
     // drag a dot up or down = split its step into more or fewer even parts (Shift = split only that part).
     class LanesView : public juce::Component, public juce::TooltipClient
     {
     public:
         explicit LanesView (PolyrhythmPanel& o) : owner (o) {}
-        static constexpr int kRuler = 24, kRow = 46, kTableRow = 34, kBar = 12;   // kTableRow: next to the layer table; kBar: room for the scroll bar (zoomed in)
+        static constexpr int kRuler = 24, kRow = 46, kTableRow = 34, kBar = 12;   // kTableRow: a row of the layer table; kBar: room for the scroll bar (zoomed in)
         // A layer's row: where it is (from the top of the lanes) and where its dots are.
         struct Row { int top = 0, height = kRow; float dotY = 25.0f; };
         static std::vector<Row> layoutRows (const Polyrhythm& p, int rowHeight);
@@ -67,7 +67,6 @@ namespace gl
         bool boxing = false;
         juce::Point<float> pressAt, mouseAt { -1.0f, -1.0f }, pastedAt { -1.0f, -1.0f };   // pastedAt: where the mouse was at the last paste
         std::pair<int, int> hitAt (juce::Point<int> p) const;   // layer, hit; -1 = none
-        int rowHeight() const;                // under the layer table: higher rows; next to it: as high as the table's
         std::vector<Row> shownRows() const;   // where the rows are now (they slide while a layer is dragged)
         float xOf (double phase) const;
         PolyrhythmPanel& owner;
@@ -251,7 +250,7 @@ namespace gl
         std::function<void (int cycles, bool accents)> onRetime;  // "Re-time selection": the notes selected in Play & Write onto the hits
         std::function<std::vector<int>()> selectedNotes;   // the notes selected in Play & Write (indices into proc.phrase)
 
-        // Your own presets: a snapshot of everything on the tab (the rhythm, tempo, practice settings, Full period, how
+        // Your own presets: a snapshot of everything on the tab (the rhythm, tempo, practice settings, how
         // many cycles to write), one text file each, shared by all projects. The folder can be changed (for tests).
         juce::File snapshotFolder = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
                                         .getChildFile ("Guitar Lab").getChildFile ("Rhythm presets");
@@ -274,7 +273,6 @@ namespace gl
 
         // Moving a layer by its chip: it follows the mouse, the others slide out of its way, and on release it eases
         // into its place. A row's place is a "slot" (0 = the top row; between two numbers while sliding).
-        bool lanesUnderTable() const { return fullToggle.getToggleState(); }   // Full period
         float rowSlot (int layer) const;
         void  dragLayer (int layer, int screenY);   // the mouse moved while a chip is held
         void  dropLayer();                          // the chip was let go
@@ -291,7 +289,7 @@ namespace gl
         double windowStart() const;       // where the part shown in the lanes starts (the cycle / period playing; beats)
         double windowStart (int layer) const;   // the same for one row: a muted layer stands still, as when stopped
         double windowLength() const;
-        double layerPhase (int layer, double pos) const;   // where a layer is in its phrase (0..1), bars included      // beats the lanes show: one cycle, or (Full period) until all start together again
+        double layerPhase (int layer, double pos) const;   // where a layer is in its phrase (0..1), bars included      // beats the lanes show: until all start together again (the full period)
         static constexpr double kMaxWindow = 256.0;   // longer periods: the lanes show their first 256 beats
         // Calls f (beat, hit, flash) for every hit of a layer that just sounded and still glows (flash 1 = now, 0 = gone).
         void forEachFlash (int layer, double pos, const std::function<void (double, int, float)>& f) const;
@@ -369,7 +367,7 @@ namespace gl
         void frame();
         void rebuildRows();
         void addLayer();
-        void enableTempoControls();   // Follow tempo: the own tempo and Speed up are not used
+        void enableTempoControls();   // Follow DAW tempo: the own tempo and Speed up are not used
         void showPattern();           // the selected layer's pattern into the Pattern box (unless it is being typed in)
         void applyPattern();          // the typed pattern into the selected layer
 
@@ -380,10 +378,8 @@ namespace gl
         juce::ComboBox diceBox;                            // hits with a chance: a new roll every time, or rolled once
         juce::TextButton rerollButton { "Re-roll" };
         juce::TextButton retimeButton { "Re-time selection" }, fromNotesButton { "+ Layer from selection" };
-        juce::ToggleButton barToggle { "Bar view" };       // the selected layer's bars show above the step editor (only a view)
         juce::ToggleButton asHeardToggle { "As heard" };   // Write to Play & Write: Gaps and chance hits as they sound
         juce::ToggleButton keepAccentsToggle { "Keep accents while writing" };   // Write to Play & Write, Re-time selection: the accents go along
-        juce::ToggleButton fullToggle { "Full period" };   // the lanes show the whole period, not one cycle (full width)
         int rowsTop = 0;   // where the layer table's ruler starts (the rows are under it)
 
         juce::Slider tempo, cycle, volume, rampTo;
@@ -398,7 +394,7 @@ namespace gl
         juce::TextEditor presetName;          // "Save as preset...": the name, typed where the preset box is
         juce::Array<juce::File> snapshotFiles;
         static constexpr int kSaveSnapshotId = 10000, kSnapshotId = 20000, kDeleteSnapshotId = 30000;
-        juce::ToggleButton accentToggle { "Accent bar starts" }, rampToggle { "Speed up" }, followToggle { "Follow tempo" };
+        juce::ToggleButton accentToggle { "Accent bar starts" }, rampToggle { "Speed up" }, followToggle { "Follow DAW tempo" };
 
         PolygonView polygon { *this };
         LanesView lanes { *this };

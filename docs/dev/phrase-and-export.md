@@ -91,7 +91,7 @@ The phrase model, playback, recording, time and the exports. Moved from CLAUDE.m
   (key notes first, naturals before E#/Cb, a semitone up = sharp, down = flat, else closest to the notes around);
   signs last to the bar line, reminder signs in brackets; 8va for runs at or above A5 written that reach F6.
   Bends: grace note at the fretted pitch + main note at the bent pitch (release = a second note, split in half);
-  SlideTo = two notes with a line + slur. The PDF draws every music symbol itself as vector paths (no music font, so
+  SlideTo = two notes with a line + slur (the tab PDF draws the line between the two numbers too, `Grid::slides`; the text tab writes "5/7", the 7 right behind the 5; over a bar line "/7" in the next bar). The PDF draws every music symbol itself as vector paths (no music font, so
   no font licence); marks over the tab / notes are placed like a skyline (each as low as it fits).
   H / P with no note before it gets the letter alone (`Span::Letter`, also T); `NoteEvent::pick` (Pick box) = down / up
   stroke marks. `testNotation` checks the rules and 150 random phrases in 9 time signatures (every voice fills its bars, values match lengths); run it

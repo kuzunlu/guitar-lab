@@ -989,10 +989,13 @@ namespace
                 for (int i = 0; i < 300; ++i) { meterAudio.clear(); meterMidi.clear(); proc.processBlock (meterAudio, meterMidi); }
                 pump (40);
                 writePng (polyPanel->createComponentSnapshot (polyPanel->getLocalBounds()), "polymeter.jpg");
-                if (auto* full = findComp<juce::ToggleButton> (polyPanel, [] (juce::ToggleButton& t) { return t.getButtonText() == "Full period"; }))
+                check (findComp<juce::ToggleButton> (polyPanel, [] (juce::ToggleButton& t) { return t.getButtonText() == "Full period"; }) == nullptr, "no Full period switch");
                 {
-                    full->setToggleState (true, juce::sendNotificationSync);
-                    pump (40);
+                    // The lanes always show the full period, over the whole width.
+                    auto* panel = dynamic_cast<PolyrhythmPanel*> (polyPanel);
+                    auto* wideLanes = findComp<LanesView> (polyPanel, [] (LanesView&) { return true; });
+                    check (wideLanes != nullptr && wideLanes->getWidth() == polyPanel->getWidth() - 24, "the lanes have the whole width");
+                    check (std::abs (panel->windowLength() - gl::polyPeriod (proc.polyrhythm)) < 1.0e-9, "the lanes show until all layers start together again");
                     writePng (polyPanel->createComponentSnapshot (polyPanel->getLocalBounds()), "polymeter-full.jpg");
                     // Only the own lengths heard (the beat muted): the ruler counts 1 to 35 sixteenths, not cycles.
                     proc.polyrhythm.layers[2].muted = true;
@@ -1003,13 +1006,12 @@ namespace
                     proc.polyrhythm.layers[2].muted = false;
                     dynamic_cast<PolyrhythmPanel*> (polyPanel)->refresh();
                     pump (20);
-                    // A muted layer with its own length stands still while the others play; heard, its row shows a new part each cycle.
+                    // A muted layer with its own length stands still while the others play.
                     {
                         const auto kept = proc.polyrhythm;
                         proc.polyrhythm = gl::polyFromText ("POLY 1\nC 4 120 0 0.8 0 0 160 5 4\nM 0 0 0 1\nL 4 0 0 76 0.8 0 0 0 0 0 0 1 0\nP 1 2 3 4\n"
                                                             "L 3 0 5 60 0.8 0 0 0 2.75 1 0 1 0\nP 1 2 3\n");
                         proc.polyChanged();
-                        full->setToggleState (false, juce::sendNotificationSync);
                         auto* lanes = findComp<LanesView> (polyPanel, [] (auto&) { return true; });
                         auto moved = [&] (bool muted)
                         {
@@ -1029,11 +1031,11 @@ namespace
                                     if (a.getPixelAt (x, y) != b.getPixelAt (x, y)) { ++columns; break; }
                             return columns;
                         };
-                        const int heard = moved (false), muted = moved (true);
-                        check (lanes != nullptr && muted < 60 && heard > 120,
-                               ("a muted layer stands still in the lanes (columns changed: heard " + juce::String (heard) + ", muted " + juce::String (muted) + ")").toRawUTF8());
+                        const int muted = moved (true);
+                        auto* still = dynamic_cast<PolyrhythmPanel*> (polyPanel);
+                        check (muted < 60 && still->windowStart() == 4.0 && still->windowStart (1) == 0.0,
+                               ("a muted layer stands still in the lanes while they go on (columns changed: " + juce::String (muted) + ")").toRawUTF8());
                         writePng (polyPanel->createComponentSnapshot (polyPanel->getLocalBounds()), "muted-stands-still.jpg");
-                        full->setToggleState (true, juce::sendNotificationSync);
                         // Loop part: a drag in the ruler marks it (it snaps to the beats), a click ends it.
                         proc.polyrhythm.layers[1].length = 0.0;
                         dynamic_cast<PolyrhythmPanel*> (polyPanel)->changed (true);
@@ -1326,8 +1328,6 @@ namespace
                                 }
                                 check (gl::polySetPattern (l, text), "short bars: the pattern");
                                 panel->changed (true);
-                                auto* barView = findComp<juce::ToggleButton> (polyPanel, [] (juce::ToggleButton& t) { return t.getButtonText().startsWith ("Bar view"); });
-                                barView->setToggleState (true, juce::sendNotificationSync);
                                 pump (400);
                                 auto* barStrip = findComp<BarsView> (polyPanel, [] (BarsView&) { return true; });
                                 auto whites = [&]   // how much of the strip is pure white (the frame)
@@ -1342,7 +1342,6 @@ namespace
                                 const int marked = whites();
                                 check (marked > plain + 10, ("a note under the mouse marks its bar in the Bar view (white: " + juce::String (plain) + " -> " + juce::String (marked) + ")").toRawUTF8());
                                 writePng (polyPanel->createComponentSnapshot (polyPanel->getLocalBounds()), "short-bars.png");
-                                barView->setToggleState (false, juce::sendNotificationSync);
                                 proc.polyrhythm = kept;
                                 panel->changed (true);
                                 pump (400);
@@ -1371,7 +1370,6 @@ namespace
                                 for (size_t i = 0; same && i < a.size(); ++i) same = std::abs (a[i] - b[i]) < 1.0e-9;
                                 check (same && std::abs (gl::polyLayerBeats (proc.polyrhythm, 0) - 15.0) < 1.0e-9, "add time: an 8th at the end, the hits stay");
                                 pump (400);
-                                if (auto* t = findComp<juce::ToggleButton> (polyPanel, [] (juce::ToggleButton& b2) { return b2.getButtonText().startsWith ("Bar view"); })) { t->setToggleState (true, juce::sendNotificationSync); }
                                 pump (100);
                                 writePng (polyPanel->createComponentSnapshot (polyPanel->getLocalBounds()), "add-time.jpg");
                                 panel->undo();
@@ -1444,7 +1442,6 @@ namespace
                                 check (proc.polyrhythm.layers[0].loops == 1 && marks() == "8 15", "accents: one bar again, the accents stay");
                                 accent (14.5 / 20.0, 0); accent (7.5 / 20.0, 0);   // again: no accent
                                 check (proc.polyrhythm.layers[0] == plain.layers[0], "accents: again on them = the layer as it was");
-                                if (auto* t = findComp<juce::ToggleButton> (polyPanel, [] (juce::ToggleButton& b2) { return b2.getButtonText().startsWith ("Bar view"); })) { t->setToggleState (false, juce::sendNotificationSync); }
                             }
                             proc.polyrhythm = saved;
                             proc.polyChanged();
@@ -1605,7 +1602,7 @@ namespace
                             panel->refresh();
                             panel->changed (true);
                         }
-                        // Tap tempo: the button and the T key, half a second apart = about 120 BPM; not with Follow tempo.
+                        // Tap tempo: the button and the T key, half a second apart = about 120 BPM; not with Follow DAW tempo.
                         {
                             const auto wasRhythm = proc.polyrhythm;
                             auto* panel = dynamic_cast<PolyrhythmPanel*> (polyPanel);
@@ -1626,7 +1623,7 @@ namespace
                             proc.polyrhythm.followTempo = true;
                             panel->refresh();
                             pump (200); panel->keyPressed (t);
-                            check (proc.polyrhythm.bpm == tapped && tap != nullptr && ! tap->isEnabled(), "tap tempo: off with Follow tempo");
+                            check (proc.polyrhythm.bpm == tapped && tap != nullptr && ! tap->isEnabled(), "tap tempo: off with Follow DAW tempo");
                             proc.polyrhythm = wasRhythm;
                             proc.polyChanged();
                             panel->refresh();
@@ -1697,11 +1694,10 @@ namespace
                                && comboWithItem (root, "Save as preset...") != nullptr, "a rhythm preset is saved and listed");
                         proc.polyrhythm.bpm = 133.0;
                         proc.polyrhythm.layers[0].pulses = 3;
-                        full->setToggleState (false, juce::sendNotificationSync);
                         panel->refresh();
                         pump (10);
                         check (panel->loadSnapshot (panel->snapshotFolder.getChildFile ("Test 5 vs 7.glpoly"))
-                               && gl::polyToText (proc.polyrhythm) == before && full->getToggleState(),
+                               && gl::polyToText (proc.polyrhythm) == before,
                                "loading a rhythm preset brings everything back");
                         panel->snapshotFolder.deleteRecursively();
                         panel->refreshPresetBox();
@@ -1807,25 +1803,20 @@ namespace
                         pump (20);
                     }
                     else check (false, "the Cycle box is there");
-                    // Bar view: a switch that only shows the bars of the selected layer; the clicks on them change only that layer.
+                    // Bar view: always there, the bars of the selected layer; the clicks on them change only that layer.
                     auto* rhythmPanel = dynamic_cast<PolyrhythmPanel*> (polyPanel);
                     rhythmPanel->selectLayer (0);
                     check (findComp<juce::TextButton> (polyPanel, [] (juce::TextButton& b)
                            { return b.getTooltip().startsWith ("Play / Stop") && b.getProperties()["look"].toString() == "round" && b.getWidth() == 40 && b.getHeight() == 40; }) != nullptr,
                            "Play is the round button of Play & Write");
                     auto* strip = findComp<BarsView> (polyPanel, [] (BarsView&) { return true; });
-                    auto* barView = findComp<juce::ToggleButton> (polyPanel, [] (juce::ToggleButton& b) { return b.getButtonText() == "Bar view"; });
-                    check (strip != nullptr && ! strip->isVisible() && barView != nullptr && ! barView->getToggleState(), "Bar view is off at first");
-                    if (strip != nullptr && barView != nullptr)
+                    check (findComp<juce::ToggleButton> (polyPanel, [] (juce::ToggleButton& b) { return b.getButtonText().startsWith ("Bar view"); }) == nullptr, "no Bar view switch");
+                    check (strip != nullptr && strip->isVisible() && proc.polyrhythm.layers[0].loops == 1, "the bars always show, 1 bar too");
+                    if (strip != nullptr)
                     {
                         auto& l = proc.polyrhythm.layers[0];
                         const auto others = proc.polyrhythm.layers[1].patternText();
-                        const int height = rhythmPanel->heightFor (polyPanel->getWidth());
-                        const auto soundWas = gl::polyToText (proc.polyrhythm);
-                        barView->setToggleState (true, juce::sendNotificationSync);
                         pump (40);
-                        check (strip->isVisible() && l.loops == 1 && gl::polyToText (proc.polyrhythm) == soundWas
-                               && rhythmPanel->heightFor (polyPanel->getWidth()) > height, "Bar view on: the strip shows, the rhythm does not change");
                         writePng (polyPanel->createComponentSnapshot (polyPanel->getLocalBounds()), "polymeter-one-bar.jpg");
                         // + Bar: a new bar at the end, as long as the box next to it says.
                         {
@@ -1910,7 +1901,6 @@ namespace
                         }
                         click (first, left | shift);
                         check (strip->isVisible() && l.loops == 2 && ! l.ownBars, "Shift + click on a bar: one more bar, a copy");
-                        check (barView->getButtonText() == "Bar view (2 bars)", "the switch says how many bars the layer has");
                         click (last, left | shift);
                         check (l.loops == 3, "Shift + click on bar 2: a third bar");
                         click (last, right | shift);
@@ -1922,15 +1912,6 @@ namespace
                         check (l.barBeats[0] == 1.0 && l.barBeats[1] == 1.5 && gl::polyStepsPerBar (l) == std::vector<int> ({ 4, 6 }),
                                "Alt + right click on bar 1: one step fewer, bar 2 stays");
                         click (first, left | alt);
-                        {
-                            const auto with = gl::polyToText (proc.polyrhythm);
-                            barView->setToggleState (false, juce::sendNotificationSync);
-                            pump (20);
-                            check (! strip->isVisible() && gl::polyToText (proc.polyrhythm) == with && barView->getButtonText() == "Bar view (2 bars)",
-                                   "Bar view off: the strip goes, the bars stay");
-                            barView->setToggleState (true, juce::sendNotificationSync);
-                            pump (20);
-                        }
                         check (proc.polyrhythm.layers[1].patternText() == others && ! proc.polyrhythm.layers[1].ownBars && strip->effectText().startsWith ("Only layer 1"),
                                "the other layers do not change, and the strip says so");
                         strip->setBar (0, 3.5);
@@ -1977,12 +1958,8 @@ namespace
                         check (l.loops == 1, "the only bar cannot be removed");
                         click (first, right | alt);
                         check (l.length == 1.25 && l.pulses == 5, "Alt + right click takes the step back");
-                        barView->setToggleState (false, juce::sendNotificationSync);
-                        pump (20);
                     }
-                    full->setToggleState (false, juce::sendNotificationSync);
                 }
-                else check (false, "the Full period switch is there");
                 proc.setPolyPlaying (false);
             }
             // Moving a layer: the 5-sixteenth layer from the top to the bottom, then Undo puts it back.
@@ -2051,7 +2028,7 @@ namespace
             run (40);
             check (loudest < 1.0e-4f && ons > onsBefore, "built-in sound off: MIDI only");
             setParam (proc, ParamIDs::synthOn, 1);
-            // Follow tempo: the cycles follow Guitar Lab's own Play (4-beat cycle = one bar).
+            // Follow DAW tempo: the cycles follow Guitar Lab's own Play (4-beat cycle = one bar).
             proc.polyrhythm.followTempo = true;
             proc.polyChanged();
             proc.setInternalPlaying (true, 6.0);
@@ -2724,7 +2701,7 @@ int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
     // Autosave copies of the checks: a folder of their own, never the player's.
-    const auto recovery = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("GuitarLabCheck", "");
+    const auto recovery = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("GuitarLabCheck-" + juce::Uuid().toString());   // the parts run at the same time
     GuitarLabProcessor::recoveryFolder() = recovery;
     const juce::ScopeGuard removeRecovery { [recovery] { recovery.deleteRecursively(); } };
     std::setvbuf (stdout, nullptr, _IONBF, 0);

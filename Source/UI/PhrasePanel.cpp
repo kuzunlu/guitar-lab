@@ -1971,7 +1971,7 @@ namespace gl
                                  "right place of its pattern, and it goes back with the tab at a loop.\n"
                                  "The tab then plays at the rhythm's tempo, also before the first flag (with its Speed up, counted from the flag); "
                                  "the tempo box shows and changes it, and the tab's own tempo changes wait (grey in the ruler). Off: your own tempo is back. "
-                                 "With 'Follow tempo' on in the Polyrhythm tab, the tab keeps its own tempo. "
+                                 "With 'Follow DAW tempo' on in the Polyrhythm tab, the tab keeps its own tempo. "
                                  "When Sync to host is on, the DAW's tempo rules.\n"
                                  "You hear it with the Built-in sound on; its hits also go out as MIDI (channel in the Polyrhythm tab). "
                                  "How loud: Rhythm volume in the settings panel. The MIDI file gets the rhythm as its own track; PDF and "
@@ -1990,7 +1990,7 @@ namespace gl
             else if (proc.rhythmBarsFrom >= -1)
                 statusLabel.setText ("Rhythm on. " + barsFromStatus(), juce::dontSendNotification);
             else if (! proc.rhythmTempoAt (0.0))
-                statusLabel.setText ("Rhythm on, at the tab's tempo (Follow tempo is on in the Polyrhythm tab). Drag the pink flag to move its start.", juce::dontSendNotification);
+                statusLabel.setText ("Rhythm on, at the tab's tempo (Follow DAW tempo is on in the Polyrhythm tab). Drag the pink flag to move its start.", juce::dontSendNotification);
             else
                 statusLabel.setText ("Rhythm on: " + proc.rhythmFlagName (0) + " from bar "
                                      + juce::String (proc.phrase.barNumber (proc.phrase.barAt (proc.rhythmStart()))) + ", at "

@@ -147,7 +147,7 @@ namespace gl
     double PolyrhythmPanel::windowLength() const
     {
         const double cycleLength = polySequenceBeats (poly);   // one cycle, or the bar list once
-        return fullToggle.getToggleState() ? std::max (cycleLength, std::min (kMaxWindow, worked().period)) : cycleLength;
+        return std::max (cycleLength, std::min (kMaxWindow, worked().period));
     }
 
     double PolyrhythmPanel::windowStart() const
@@ -556,13 +556,11 @@ namespace gl
         return (rows.empty() ? kRuler : rows.back().top + rows.back().height) + kBar;
     }
 
-    int LanesView::rowHeight() const { return owner.lanesUnderTable() ? kRow : kTableRow; }
-
     std::vector<LanesView::Row> LanesView::shownRows() const
     {
-        auto rows = layoutRows (owner.poly, rowHeight());
+        auto rows = layoutRows (owner.poly, kRow);
         for (int i = 0; i < (int) rows.size(); ++i)
-            rows[(size_t) i].top = kRuler + juce::roundToInt (owner.rowSlot (i) * (float) rowHeight());
+            rows[(size_t) i].top = kRuler + juce::roundToInt (owner.rowSlot (i) * (float) kRow);
         return rows;
     }
 
@@ -643,12 +641,12 @@ namespace gl
             const bool accented = polyAccented (p, l, k);
             const bool plainStart = ! accented && (l.length > 0.0 || l.loops > 1) && polyStartsBar (l, k);
             // Little room (a long rhythm, short notes): smaller, so they stay apart.
-            const float room = (xOf (1.0) - xOf (0.0)) * (float) (l.hitLength[(size_t) k] * polyLayerBeats (p, i) / cycle), fit = juce::jlimit (0.55f, rowHeight() < kRow ? 0.8f : 1.0f, room / 14.0f);
+            const float room = (xOf (1.0) - xOf (0.0)) * (float) (l.hitLength[(size_t) k] * polyLayerBeats (p, i) / cycle), fit = juce::jlimit (0.55f, 1.0f, room / 14.0f);
             const float dot = (accented ? 10.0f : part ? 5.0f : 6.5f) * fit + 4.0f * flash;
             if (plainStart)
             {
                 g.setColour (col.brighter (0.45f).withAlpha (0.8f * alpha));
-                g.drawLine (x, y - (float) rowHeight() * 0.35f, x, y + (float) rowHeight() * 0.35f, 2.0f);
+                g.drawLine (x, y - (float) kRow * 0.35f, x, y + (float) kRow * 0.35f, 2.0f);
             }
             const auto cross = [&] (float half, float thickness)
             {
@@ -728,7 +726,7 @@ namespace gl
             }
         }
 
-        // The bars shown (all once, or the full period): bar lines, each bar's name, its beats; the counting grid
+        // The bars shown (the full period): bar lines, each bar's name, its beats; the counting grid
         // when one plain cycle is shown.
         if (const int grid = ! bars && std::abs (cycle - std::max (0.25, p.cycleBeats)) < 1.0e-9 && std::abs (w.period - cycle) < 1.0e-9
                              ? w.grid : 0; grid > 0)
@@ -1802,7 +1800,6 @@ namespace gl
         }
         owner.checkpoint();
         owner.poly = next;
-        owner.barToggle.setToggleState (true, juce::dontSendNotification);   // the bars it made
         owner.tree.layerChanged();   // its blocks may be bars now
         owner.changed (true);
         owner.showNote ("A new bar starts here. B + right click it = one bar again.");
@@ -2047,7 +2044,7 @@ namespace gl
                            "then how many: any count, "
                            "even ones too (6 sixteenths, 4 eighths...).\n"
                            "The number: drag it up / down, or double-click and type.\n"
-                           "Text like 7/8 9/8 here: this layer plays bars of different lengths (set with Bar view, above the "
+                           "Text like 7/8 9/8 here: this layer plays bars of different lengths (set in the bars above the "
                            "step editor). Picking a length makes them all as long again.");
         unitBox.setTooltip (lengthTip);
         countBox.setTooltip (lengthTip);
@@ -2317,14 +2314,14 @@ namespace gl
         tapButton.setTooltip ("Tap tempo (key T)\nTap one beat at a time, at least twice: the tempo becomes the average of your last taps (up to 8), "
                               "rounded to a whole number. A pause of 2 seconds starts a new count.\n"
                               "Use it to get the tempo of a recording. The beats are the ones of the Cycle (the numbers over the lanes).\n"
-                              "Not used with Follow tempo.");
+                              "Not used with Follow DAW tempo.");
         tapButton.onClick = [this] { tapTempo(); };
         addAndMakeVisible (tapButton);
 
         const juce::String cycleTip ("Cycle\nHow many beats one cycle lasts: every layer spreads its hits evenly over it, "
                                      "and all layers start again together after it. 4 = one bar of 4/4, 3 1/2 = one bar of 7/8. 1/2 to 256 beats: use - and +, or "
                                      "click the number and type (3 1/2, 7/2 or 3.5).\n"
-                                     "A longer cycle stretches every step. To add time at the end and keep the hits where they are: Bar view, click the bar, Add time after it.\n"
+                                     "A longer cycle stretches every step. To add time at the end and keep the hits where they are: right click the last bar above the step editor, Add time after it.\n"
                                      "Layers with their own Length, or with bars of different lengths, do not follow it.");
         label (cycleLabel, "Cycle", cycleTip);
         cycle.setSliderStyle (juce::Slider::IncDecButtons);
@@ -2346,7 +2343,7 @@ namespace gl
                                    "together, so the rhythm sounds the same, but the BPM is the real one.\n"
                                    "Use it when your rhythm sounds like a recording but the BPM is far off: the menu shows the BPM of "
                                    "each choice, so pick the one near the recording.\n"
-                                   "With Rhythm on in Play & Write, the notes of your tab follow the new BPM. Not used with Follow tempo.");
+                                   "With Rhythm on in Play & Write, the notes of your tab follow the new BPM. Not used with Follow DAW tempo.");
         stepBeatButton.onClick = [this] { showStepBeatMenu(); };
         addAndMakeVisible (stepBeatButton);
 
@@ -2354,7 +2351,7 @@ namespace gl
         refreshPresetBox();
         presetBox.setTooltip ("Presets\nSave as preset...: saves everything on this tab now as your own preset (a snapshot): "
                               "the layers with their patterns, sounds, lengths and bars, tempo, cycle, Speed up, Gaps, "
-                              "chance, MIDI out, Full period and how many cycles to write. Type a name, press Enter (Esc = cancel). "
+                              "chance, MIDI out and how many cycles to write. Type a name, press Enter (Esc = cancel). "
                               "A preset with the same name is replaced.\n"
                               "My presets: loading one brings all of that back (Undo goes back). Delete moves the file to the "
                               "Recycle Bin. They are shared by all projects and the standalone app, saved as small text files in:\n"
@@ -2447,7 +2444,7 @@ namespace gl
         diceBox.addItem ("Chance: rolled once", 2);
         diceBox.setTooltip ("Hits that play only sometimes (right-click a hit in the step editor: 75 / 50 / 25 %)\n"
                             "New roll each time: every time round the dice are rolled again, so it never repeats exactly.\n"
-                            "Rolled once: the dice are rolled once for every hit in every loop of the full period, so the same "
+                            "Rolled once: the dice are rolled once for every hit in every loop of the full period (until all layers start together again), so the same "
                             "variation comes back each time round (good to learn it); Re-roll makes a new one.");
         diceBox.onChange = [this]
         {
@@ -2457,13 +2454,6 @@ namespace gl
             changed();
         };
         addAndMakeVisible (diceBox);
-        barToggle.setTooltip ("Bar view\nShows the bars of the selected layer above the step editor. It is only a view: turning it on or off never changes the sound.\n"
-                              "Most rhythms do not need more than one bar. Use it when a layer should play something else in the next bar: "
-                              "a fill in bar 4, or 7/8 and then 9/8.\n"
-                              "First try the simple things: Steps (how many hits), Length (its own loop, a polymeter) and clicking hits silent.\n"
-                              "A number like (2 bars) here: this layer has more than one bar.");
-        barToggle.onClick = [this] { selectLayer (selectedLayer); };   // shows or hides the strip, the page is laid out again
-        addAndMakeVisible (barToggle);
         rerollButton.setTooltip ("Re-roll\nA new variation for the hits that play only sometimes (when they are rolled once).");
         rerollButton.onClick = [this]
         {
@@ -2472,13 +2462,6 @@ namespace gl
             changed();
         };
         addAndMakeVisible (rerollButton);
-        fullToggle.setTooltip ("Full period\nOff: the lanes show one cycle (the one playing), so layers with their own "
-                               "length seem to drift.\nOn: the lanes show the whole stretch until every layer starts together "
-                               "again (5 against 7 sixteenths = 35 sixteenths), with each cycle marked (C1, C2... = cycle 1, 2; with bars: B1, B2...) and every "
-                               "place the layers meet in gold. Very long periods show their first 256 beats.");
-        fullToggle.setToggleState (true, juce::dontSendNotification);   // on at first (a saved choice wins)
-        fullToggle.onClick = [this] { changed (true); };   // the page is laid out again (the lanes move)
-        addAndMakeVisible (fullToggle);
         addAndMakeVisible (addButton);
 
         accentToggle.setTooltip ("Accent bar starts\nOn: the first hit of every bar is louder, so you hear where each bar starts (more accents: by hand, see below). An accent shows as a white line and a > in the step editor, and as a big dot with a cross in the lanes.\n"
@@ -2492,7 +2475,7 @@ namespace gl
         };
         addAndMakeVisible (accentToggle);
 
-        followToggle.setTooltip ("Follow tempo\nOff: this tab has its own Tempo (and Speed up).\n"
+        followToggle.setTooltip ("Follow DAW tempo\nOff: this tab has its own Tempo (and Speed up).\n"
                                  "On: it uses Play & Write's tempo (the DAW's when Sync to host is on and the DAW plays). "
                                  "While the DAW or Guitar Lab's own Play runs, the cycles are counted from their beat "
                                  "position, so they line up with the bars. Speed up is not used then.");
@@ -2565,7 +2548,7 @@ namespace gl
         theme::primary (writeButton);
         writeButton.setTooltip ("Write to Play & Write\nWrites the polyrhythm into the phrase from the bar the cursor is in: "
                                 "each cycle (or bar of the layer the bar lines follow) becomes a bar with its time signature (4 beats = 4/4, "
-                                "3 1/2 = 7/8), and the rhythm's tempo and Speed up become tempo changes (not with Follow tempo); "
+                                "3 1/2 = 7/8), and the rhythm's tempo and Speed up become tempo changes (not with Follow DAW tempo); "
                                 "after it, the bars and tempo go back to what they were. Each heard layer goes on its own "
                                 "string (at its Note), one note per hit, as long as the hit (Keep accents while writing: with the accents); with more layers "
                                 "than strings, layers that never hit at the same moment share a string. Groups that do not fit "
@@ -2623,7 +2606,6 @@ namespace gl
         memory.remember (writeCyclesBox, "writeCycles");
         memory.remember (asHeardToggle, "writeAsHeard");
         memory.remember (keepAccentsToggle, "writeAccents");
-        memory.remember (fullToggle, "fullPeriod");
         inTimeToggle.setTooltip ("Add in time\nWrite a rhythm piece by piece at the Tempo, without changing the speed of what is there.\n"
                                  "On: Shift + left click a block in the step editor = a new block of 1 beat after it. Alt + left click divides that block (2, 3, 4... parts). "
                                  "Shift + right click = the block goes, with its time: 8 parts minus 5 = 3 fast hits, then the rhythm goes on or starts again. "
@@ -2632,7 +2614,6 @@ namespace gl
                                  "Tip: tap the tempo of the recording first. Only this layer gets longer; other layers keep their length. A layer alone takes the Cycle with it.");
         inTimeToggle.onClick = [this] { tree.repaint(); };
         addAndMakeVisible (inTimeToggle);
-        memory.remember (barToggle, "barView");
         memory.remember (inTimeToggle, "addInTime");
         memory.remember (bars.newBarSize(), "newBar");
         lanes.setView ((double) memory.data().getProperty ("lanesZoom", 1.0), (double) memory.data().getProperty ("lanesFrom", 0.0));
@@ -2707,14 +2688,8 @@ namespace gl
         patternLabel.setText (poly.numLayers > 0 ? "Layer " + juce::String (selectedLayer + 1) + " pattern" : juce::String ("No layers"),
                               juce::dontSendNotification);
         patternBox.setEnabled (poly.numLayers > 0);
-        {
-            const bool any = poly.numLayers > 0;
-            const int count = any ? poly.layers[(size_t) selectedLayer].loops : 1;
-            barToggle.setButtonText (count > 1 ? "Bar view (" + juce::String (count) + " bars)" : juce::String ("Bar view"));
-            barToggle.setEnabled (any);
-            bars.setVisible (any && barToggle.getToggleState());
-            bars.refresh();
-        }
+        bars.setVisible (poly.numLayers > 0);
+        bars.refresh();
         if (poly.numLayers <= 0) { patternBox.setText ({}, juce::dontSendNotification); return; }
         patternLabel.setColour (juce::Label::textColourId, colourOf (selectedLayer));
         if (! patternBox.hasKeyboardFocus (true))
@@ -2778,9 +2753,8 @@ namespace gl
     {
         const auto legal = juce::File::createLegalFileName (name.trim());
         if (legal.isEmpty()) return false;
-        // The rhythm as the project saves it, then the view: Full period, cycles to write.
-        const auto text = juce::String (polyToText (poly)) + "VIEW " + juce::String (fullToggle.getToggleState() ? 1 : 0)
-                        + " " + juce::String (writeCyclesBox.getSelectedId()) + "\n";
+        // The rhythm as the project saves it, then the view: 1 (once the Full period switch, now always on), cycles to write.
+        const auto text = juce::String (polyToText (poly)) + "VIEW 1 " + juce::String (writeCyclesBox.getSelectedId()) + "\n";
         const auto file = snapshotFolder.getChildFile (legal + ".glpoly");
         const bool ok = snapshotFolder.createDirectory() && file.replaceWithText (text, false, false, "\n");
         refreshPresetBox();
@@ -2802,7 +2776,6 @@ namespace gl
                 const auto v = juce::StringArray::fromTokens (line.substring (5), " ", "");
                 if (v.size() >= 2 && writeCyclesBox.indexOfItemId (v[1].getIntValue()) >= 0)
                     writeCyclesBox.setSelectedId (v[1].getIntValue(), juce::sendNotificationSync);
-                if (v.size() >= 1) fullToggle.setToggleState (v[0] == "1", juce::sendNotificationSync);
             }
         return true;
     }
@@ -3493,9 +3466,9 @@ namespace gl
     {
         const int size = juce::jlimit (300, 440, (int) ((width - 24) * 0.38));
         const int top = 86 + std::max (size, learn.heightFor (width - size - 40)) + 12;
-        const int lanesHeight = LanesView::heightFor (poly, LanesView::kTableRow) - (lanesUnderTable() ? LanesView::kBar : 0);
-        // Full period: the lanes get the whole width, under the layer table (the rows keep their place).
-        const int wide = lanesUnderTable() ? 10 + LanesView::heightFor (poly, LanesView::kRow) : 0;
+        const int lanesHeight = LanesView::heightFor (poly, LanesView::kTableRow) - LanesView::kBar;
+        // The lanes get the whole width, under the layer table (the rows keep their place).
+        const int wide = 10 + LanesView::heightFor (poly, LanesView::kRow);
         const int strip = bars.isVisible() ? BarsView::kHeight + 8 : 0;
         return top + 30 + lanesHeight + 6 + 26 + wide + 28 + 12 + strip + tree.heightFor() + 14;
     }
@@ -3513,10 +3486,10 @@ namespace gl
         place (cycleLabel, 44);
         place (cycle, 128);
         place (stepBeatButton, 92);
-        place (presetBox, juce::jlimit (112, 150, controls.getRight() - row.getX() - (146 + 124 + 2 * 8)));
+        place (presetBox, juce::jlimit (112, 150, controls.getRight() - row.getX() - (146 + 158 + 2 * 8)));
         presetName.setBounds (presetBox.getBounds());   // over the preset box while a name is typed
         place (accentToggle, 146);
-        place (followToggle, 124);
+        place (followToggle, 158);
 
         row = controls.withY (46).withHeight (30);
         place (rampToggle, 92);
@@ -3539,7 +3512,6 @@ namespace gl
 
         const int header = 86 + std::max (size, learn.getHeight()) + 12;
         headerArea = { 12, header, LayerRow::kWidth, 30 };
-        const int lanesX = 12 + LayerRow::kWidth + 8;
         writeButton.setBounds (width - 12 - 176, header, 176, 26);
         writeCyclesBox.setBounds (writeButton.getX() - 8 - 110, header, 110, 26);
         asHeardToggle.setBounds (writeCyclesBox.getX() - 8 - 92, header, 92, 26);
@@ -3547,26 +3519,18 @@ namespace gl
         undoButton.setBounds (12 + 64, header, 54, 26);
         redoButton.setBounds (undoButton.getRight() + 4, header, 54, 26);
         patternLabel.setBounds (redoButton.getRight() + 8, header, 120, 26);
-        fullToggle.setBounds (midiBox.getX() - 12 - 110, header, 110, 26);
-        patternBox.setBounds (patternLabel.getRight() + 6, header, std::max (120, fullToggle.getX() - 12 - patternLabel.getRight() - 6), 26);
+        patternBox.setBounds (patternLabel.getRight() + 6, header, std::max (120, midiBox.getX() - 12 - patternLabel.getRight() - 6), 26);
         rowsTop = header + 30;
-        const int tableBottom = rowsTop + LanesView::heightFor (poly, LanesView::kTableRow) - (lanesUnderTable() ? LanesView::kBar : 0);
+        const int tableBottom = rowsTop + LanesView::heightFor (poly, LanesView::kTableRow) - LanesView::kBar;
         addButton.setBounds (12, tableBottom + 6, 96, 26);   // under the layer rows
         diceBox.setBounds (addButton.getRight() + 16, tableBottom + 6, 200, 26);
         rerollButton.setBounds (diceBox.getRight() + 6, tableBottom + 6, 76, 26);
-        barToggle.setBounds (rerollButton.getRight() + 10, tableBottom + 6, 146, 26);
         retimeButton.setBounds (width - 12 - 134, tableBottom + 6, 134, 26);   // the bridge to Play & Write, at the right
         fromNotesButton.setBounds (retimeButton.getX() - 6 - 160, tableBottom + 6, 160, 26);
         keepAccentsToggle.setBounds (fromNotesButton.getX() - 8 - 200, tableBottom + 6, 200, 26);
-        int below = addButton.getBottom();
-        if (fullToggle.getToggleState())
-        {
-            // Full period: the lanes get the whole width, under the layer table.
-            lanes.setBounds (12, below + 10, width - 24, LanesView::heightFor (poly, LanesView::kRow));
-            below = lanes.getBottom();
-        }
-        else
-            lanes.setBounds (lanesX, rowsTop, width - 12 - lanesX, tableBottom - rowsTop);
+        // The lanes get the whole width, under the layer table.
+        lanes.setBounds (12, addButton.getBottom() + 10, width - 24, LanesView::heightFor (poly, LanesView::kRow));
+        int below = lanes.getBottom();
         placeRows();
         lengthLine.setBounds (12, below + 10, width - 24, 22);
         below += 28;

@@ -1511,7 +1511,7 @@ namespace gl
                                       ? (double) std::lcm (units (loop), units (p.cycleBeats)) / kPolyGrid : 0.0;
                     lesson.what += " " + capital (layerName (p, i)) + " has its own length: " + polyBeatsText (loop) + " beats ("
                                  + polyBeatsText (loop * 4.0) + " sixteenths). It loops on its own, so it lands somewhere else in every "
-                                   "cycle (watch it move in the lanes)"
+                                   "cycle (see it in the lanes)"
                                  + (back > 0.0 ? " and starts with the cycle again every " + polyBeatsText (back) + " beats." : ".");
                 }
             lesson.what += period > 0.0 ? " Everything starts together again every " + polyBeatsText (period) + " beats ("
