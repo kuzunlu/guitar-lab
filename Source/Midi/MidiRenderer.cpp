@@ -122,8 +122,7 @@ namespace gl
     {
         switch (n.slide)
         {
-            case SlideType::SlideTo:   // the usual: arrive a bit before the end
-                return { n.slideStart, n.slideEnd > n.slideStart ? n.slideEnd : n.slideStart + (1.0 - n.slideStart) * 0.8 };
+            case SlideType::SlideTo:   // the usual: up to the end of the note
             case SlideType::SlideOutDown:
             case SlideType::SlideOutUp:
                 return { n.slideStart, n.slideEnd > n.slideStart ? n.slideEnd : 1.0 };
@@ -348,6 +347,12 @@ namespace gl
                             out.push_back (bendWithSlide (b, v));
                             lastBend = v;
                         }
+                    }
+                    // A slide that ends with its note arrives on its fret (the last step above is a little before it).
+                    if (const int v = pitchBendValue (offsetAt (end), s.bendRange); notes[j]->slide == SlideType::SlideTo && v != lastBend)
+                    {
+                        out.push_back (bendWithSlide (end - 0.001, v));
+                        lastBend = v;
                     }
                 }
 

@@ -754,8 +754,8 @@ static void testNotation()
         auto plain = sl;
         plain.slideEnd = 0.0;
         plain.slideShape = 1;
-        check (slideSpan (plain, 2.0).second == 0.25 + 0.75 * 0.8 && std::abs (bendSlideAt (plain, 0.625, 2.0) - 2.5) < 1e-9,
-               "slide: no end set = the usual glide, straight");
+        check (slideSpan (plain, 2.0).second == 1.0 && std::abs (bendSlideAt (plain, 0.625, 2.0) - 2.0) < 1e-9,
+               "slide: no end set = up to the end of the note, straight");
         check (phraseFromText ("L 16 0\nN 1 3 0 1 100 0 1 5 0.5 3 0 0.4 5.5 0.3 0 -1 0\n").notes[0].slideShape == 1,
                "phrase: an older slide loads straight");
     }
@@ -4811,15 +4811,20 @@ static void testSlideParts()
     bend.bend = makeBend (BendPreset::Bend, 2.0);
     p.add (bend);
     float slideMost = 0.0f, bendSlideMost = 0.0f;
-    int bendEvents = 0;
+    int bendEvents = 0, slideValue = 0;
     for (const auto& e : renderPhrase (p, g, s, 120.0))
     {
         if ((e.data[0] & 0xF0) != 0xE0 || e.beat <= 0.0) continue;
         const int ch = (e.data[0] & 0x0F) + 1;
-        if (ch == s.channelForString (0)) slideMost = std::max (slideMost, e.slide);
+        if (ch == s.channelForString (0) && e.beat < 2.0)
+        {
+            slideMost = std::max (slideMost, e.slide);
+            slideValue = e.data[1] | (e.data[2] << 7);
+        }
         if (ch == s.channelForString (1)) { bendSlideMost = std::max (bendSlideMost, std::abs (e.slide)); ++bendEvents; }
     }
     check (std::abs (slideMost - 4.0f) < 0.05f, "slide parts: a slide 5 -> 9 moves 4 frets along the string");
+    check (slideValue == pitchBendValue (4.0, s.bendRange), "slide: at the end of its note it is exactly on fret 9");
     check (bendEvents > 0 && bendSlideMost < 1.0e-6f, "slide parts: a bend is no slide");
 
     // A tap sounds like a hammer-on: the same legato velocity.

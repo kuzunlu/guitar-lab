@@ -34,7 +34,7 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    curve; drag `BendPoint`s (snap 1/16 beat, 1/32 for short notes, quarter steps; Shift fine), double-click adds,
    right-click = remove / `BendPoint::shape` (into that point, `curveAt`: 0 smooth, 1 straight, 2 slow start, 3 fast
    start); slides: drag start / end (`slideStart`, `slideEnd`, slide in = `slideInLength`), `slideShape`. `slideSpan`
-   is the one place that knows a slide's usual start and end (renderer and strip). Saved at the end of the N line.
+   is the one place that knows a slide's usual start and end (renderer and strip): it ends with the note (owner's wish). Saved at the end of the N line.
    **Vibrato page** (`vibratoPage`, tabs `pageTab`): `NoteEvent::vibratoCurve` (BendPoints: position, width, shape) is the
    width over the whole note, every wave touches it (`vibratoWidthAt` / `vibratoAt` in MidiRenderer, shared by the renderer
    and the strip; empty curve = `vibratoDepth` after `vibratoDelay`, as before); `vibratoCycles` (0 = by the speed; a new
