@@ -787,9 +787,8 @@ namespace gl
         });
     }
 
-    juce::String RhythmTreeView::getTooltip()
+    juce::String RhythmTreeView::tooltipAt (juce::Point<float> at) const
     {
-        const auto at = getMouseXYRelative().toFloat();
         for (const auto& [box, path] : crumbs())
             if (box.contains (at))
                 return "Zoom out\nShows this part again" + juce::String (path.empty() ? " (the whole)." : ".");
@@ -802,7 +801,7 @@ namespace gl
                        "silent (click again: they sound again). Ctrl + click opens it: it fills the whole width, so its "
                        "parts are easy to edit; the path on top goes back.\n"
                        "Shift + click / right click = one more / one fewer beat beside it.\n"
-                       "Alt + click / right click = one more / one fewer part inside it.";
+                       "Alt + click / right click = one more / one fewer part inside it." + source.groupTooltip();
             return source.hitTooltip (b.hit, b.rest, b.beats, b.chance);
         }
         return source.tooltipText();

@@ -1285,10 +1285,11 @@ namespace gl
                     : l.length > 0.0 ? "its own loop (" + showBeats (l.length) + " beats long)." : juce::String ("the cycle."))
                  + (rest ? "\nNow silent. Click to make it sound again." : "\nClick to make this hit silent (a rest).")
                  + "\nDrag up to split its step into more even parts (2, 3, 4...), down for fewer; the step keeps its "
-                   "length. Shift + drag splits only this one part (a group inside a group).";
+                   "length. Shift + drag splits only this one part (a group inside a group).\n"
+                   "An accent (louder): Ctrl + right click this note in the step editor below.";
         }
-        return "Lanes\nOne row per layer, next to its controls. Left to right = one cycle; the numbers on top are the "
-               "beats, the small ticks the counting grid. Each cell is a step, a dot = a hit, the soft bar = how long it lasts. "
+        return "Lanes\nOne row per layer, in the order of the table above. Left to right = the whole time until all layers you hear start together again (at most 256 beats). "
+               "On top: the beats, or C1, C2... = the cycles, B1, B2... = the bars. The small ticks are the counting grid. Each cell is a step, a dot = a hit, the soft bar = how long it lasts. "
                "A bracket with a number = a step split into that many even parts.\n"
                "Gold lines = layers hitting together. Click a dot to make that hit silent (an empty ring), click again "
                "to bring it back. Drag a dot up or down to split its step.\n"
@@ -1351,8 +1352,8 @@ namespace gl
         if (owner.writesInTime())
             return "Layer " + juce::String (owner.selectedLayer + 1) + ", in time: Shift + left click = 1 beat more after it, Shift + right click = this block away. "
                    "Alt + left / right click = divide it into more / fewer. The speed stays.";
-        return "Layer " + juce::String (owner.selectedLayer + 1) + ": click = silent, drag = select (then Ctrl + C, Ctrl + V), Ctrl + click a group = open it. "
-               "Shift / Alt + left / right click: more / fewer. Ctrl + right click = accent. B + click = new bar.";
+        return "Layer " + juce::String (owner.selectedLayer + 1) + ": click = silent, Ctrl + right click = accent, Shift / Alt + left / right click = more / fewer, "
+               "drag = select (then Ctrl + C, Ctrl + V), Ctrl + click a group = open it, B + click = new bar.";
     }
 
     void PolyrhythmPanel::LayerTree::forEachFlash (const std::function<void (int, float)>& f) const
@@ -1374,9 +1375,16 @@ namespace gl
         return "Hit " + juce::String (hit + 1) + (rest ? " (silent)" : "") + "\nLasts " + showBeats (beats)
              + " beats. Click to make it " + (rest ? "sound again." : "silent (a rest).")
              + (chance < 100 ? "\nPlays " + juce::String (chance) + "% of the time." : juce::String())
+             + (accentOn (hit) ? "\nCtrl + right click = no accent (now it is louder)." : "\nCtrl + right click = an accent (louder).")
              + "\nRight click = how often it plays (100 / 75 / 50 / 25 %)."
                "\nShift + click / right click = one more beat right after it / remove it (its group shares the time).\n"
-               "Alt + click = split it into 2 parts.";
+               "Alt + click = split it into 2 parts.\n"
+               "B + click = a new bar starts at this step.";
+    }
+
+    juce::String PolyrhythmPanel::LayerTree::groupTooltip() const
+    {
+        return "\nCtrl + right click = an accent (louder) on its first note; again = no accent.\nB + click = a new bar starts at this step.";
     }
 
     juce::String PolyrhythmPanel::LayerTree::tooltipText() const

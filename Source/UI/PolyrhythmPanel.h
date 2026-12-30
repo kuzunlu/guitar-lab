@@ -422,6 +422,7 @@ namespace gl
             int  treeVersion() const override;
             double playPhase() const override;
             juce::String hitTooltip (int hit, bool rest, double beats, int chance) const override;
+            juce::String groupTooltip() const override;
             juce::String tooltipText() const override;
             void treeClicked() override { owner.clearBox(); owner.copiedPart = {}; owner.grabKeyboardFocus(); }
             void treeResized() override { owner.changed(); }

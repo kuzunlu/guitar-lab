@@ -41,6 +41,7 @@ namespace gl
         virtual bool ringsOn (int) const { return false; }              // a rest where a note before still sounds
         virtual juce::String hitName (int hit) const { return juce::String (hit + 1); }
         virtual juce::String hitTooltip (int hit, bool rest, double beats, int chance) const = 0;
+        virtual juce::String groupTooltip() const { return {}; }   // more lines for the help text of a group
         virtual juce::String tooltipText() const = 0;                   // over no block
         virtual void treeClicked() {}                                   // a click in it (keyboard focus for Undo)
         // A drag over the blocks selects a stretch of them (then a plain click acts when the button goes up).
@@ -77,7 +78,8 @@ namespace gl
         void mouseUp (const juce::MouseEvent&) override;
         void mouseMove (const juce::MouseEvent&) override;
         void mouseExit (const juce::MouseEvent&) override { hoverBlock = -1; mouseAt = { -1.0f, -1.0f }; repaint(); source.hoverChanged(); }
-        juce::String getTooltip() override;
+        juce::String getTooltip() override { return tooltipAt (getMouseXYRelative().toFloat()); }
+        juce::String tooltipAt (juce::Point<float> at) const;
 
         // A block is found by its path: the step, then the part in each group below it.
         using Path = std::vector<int>;

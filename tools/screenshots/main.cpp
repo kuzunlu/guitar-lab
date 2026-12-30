@@ -1402,6 +1402,9 @@ namespace
                                 accent (0.5 / 20.0, 0);
                                 check (proc.polyrhythm == plain, "accents: again on the first step = no accent");
                                 accent (7.5 / 20.0, 0); accent (14.5 / 20.0, 0);
+                                auto tip = [&] (double step, int row) { return editor->tooltipAt ({ (float) (step / 20.0) * (float) editor->getWidth(), RhythmTreeViewRow (row) }); };
+                                check (tip (0.05, 1).contains ("Ctrl + right click = an accent (louder)") && tip (7.05, 1).contains ("Ctrl + right click = no accent")
+                                       && tip (2.5, 0).startsWith ("Group of 6") && tip (2.5, 0).contains ("an accent (louder) on its first note"), ("accents: the help text of a note and a group tells how: " + tip (0.05, 1) + " | " + tip (7.05, 1) + " | " + tip (2.5, 0)).toRawUTF8());
                                 check (marks() == "8 15" && proc.polyrhythm.layers[0].loops == 1 && ! accentSwitch->getToggleState(), ("accents: on steps 8 and 15, still one bar: " + marks()).toRawUTF8());
                                 accent ((2.0 + 2.5 / 6.0) / 20.0, 1);   // step 3 has 6 parts
                                 check (marks() == "3.33 8 15", ("accents: a part inside a step: " + marks()).toRawUTF8());
