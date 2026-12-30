@@ -94,7 +94,7 @@ GuitarLabEditor::GuitarLabEditor (GuitarLabProcessor& p)
         switch (currentTab())
         {
             case PlayTab:    phrasePanel.fretPressed (pos, mods); break;
-            case ReharmTab:  reharmPanel.fretPressed (pos); break;
+            case ReharmTab:  reharmPanel.fretPressed (pos, mods); break;
             case TrainerTab: trainerPanel.fretPressed (pos); break;
             default: break;
         }
@@ -106,6 +106,7 @@ GuitarLabEditor::GuitarLabEditor (GuitarLabProcessor& p)
         // Live bends and slides work in every tab. Play & Write also shows them on the neck and writes them (Write mode).
         if (currentTab() == PlayTab)
             phrasePanel.fretDragged (start, bend, slide);
+        else if (currentTab() == ReharmTab && reharmPanel.fretDragged (start, slide)) {}   // Shift: a slide in the chord
         else
             proc.liveBend (start.string, bend + slide);
     };
@@ -452,7 +453,7 @@ void GuitarLabEditor::applyStep (const GuitarLabProcessor::PanelWork::AppStep& s
 bool GuitarLabEditor::keyPressed (const juce::KeyPress& k)
 {
     const auto mods = k.getModifiers();
-    // Space = Play / Stop on Play & Write and Polyrhythm. In a DAW with Sync to host on, the DAW plays the tab: it gets the key.
+    // Space = Play / Stop on the tabs with a round Play button. In a DAW with Sync to host on, the DAW plays the tab: it gets the key.
     if (k.getKeyCode() == juce::KeyPress::spaceKey && ! mods.isAnyModifierKeyDown())
     {
         if (proc.wrapperType != juce::AudioProcessor::wrapperType_Standalone && currentTab() == PlayTab
@@ -461,10 +462,12 @@ bool GuitarLabEditor::keyPressed (const juce::KeyPress& k)
         if (currentTab() == PlayTab) { phrasePanel.togglePlay(); return true; }
         if (currentTab() == PolyTab) { polyPanel.togglePlay(); return true; }
         if (currentTab() == SongTab) { songPanel.togglePlay(); return true; }
+        if (currentTab() == ReharmTab) { reharmPanel.togglePlay(); return true; }
         return false;
     }
     const int key = juce::CharacterFunctions::toLowerCase ((juce::juce_wchar) k.getKeyCode());
     if ((key == 't' || key == 'b') && ! mods.isAnyModifierKeyDown() && currentTab() == PolyTab) return polyPanel.keyPressed (k);   // tap tempo, B + click
+    if (k == juce::KeyPress::returnKey && currentTab() == ReharmTab) return reharmPanel.addCollected();   // Guitar notes
     if (! mods.isCommandDown()) return false;
     if ((key == 'c' || key == 'v') && currentTab() == PolyTab) return polyPanel.keyPressed (k);   // what the mouse points at: no click needed before
     if (key == 'z' && ! mods.isShiftDown()) { undoStep(); return true; }
@@ -514,6 +517,7 @@ void GuitarLabEditor::timerCallback()
         offerCrashedCopy();
     }
     phrasePanel.timerTick();
+    reharmPanel.timerTick();
     songPanel.timerTick();
     trackerPanel.timerTick(); // always: the frame queue must be emptied even when the tab is hidden
 }

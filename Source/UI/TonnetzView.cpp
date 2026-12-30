@@ -220,8 +220,9 @@ namespace gl
         g.fillAll (theme::panel);
         g.setColour (theme::textDim);
         g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
-        g.drawText ("Tonnetz - each triangle is a chord (up = major, down = minor); touching triangles share 2 notes. "
-                    "The line is your progression, blue = the ideas. Click to hear, double-click to add.",
+        g.drawText (juce::String ("Tonnetz - each triangle is a chord (up = major, down = minor); touching triangles share 2 notes. "
+                                  "The line is your progression, blue = the ideas. ")
+                        + (onRightClick ? "Right click = hear, left click = add." : "Click to hear, double-click to add."),
                     getLocalBounds().removeFromTop (kTitle).withTrimmedLeft (6), juce::Justification::centredLeft, true);
 
         // The key's own chords are a little lighter.
@@ -425,8 +426,10 @@ namespace gl
 
     void TonnetzView::mouseDown (const juce::MouseEvent& e)
     {
-        if (const auto c = cellAt (e.position); c && onClick)
-            onClick (tonnetzChordAt (*c));
+        const bool right = onRightClick && e.mods.isPopupMenu();
+        if (onRightClick && ! right && e.getNumberOfClicks() > 1) return;   // a fast second click adds nothing more
+        if (const auto c = cellAt (e.position); c && (right || onClick))
+            (right ? onRightClick : onClick) (tonnetzChordAt (*c));
     }
 
     void TonnetzView::mouseDoubleClick (const juce::MouseEvent& e)
@@ -498,6 +501,7 @@ namespace gl
                         << names.joinIntoString (" ");
                 }
         }
-        return tip + "\nClick to hear it, double-click to add it to the progression.";
+        return tip + (onRightClick ? "\nRight click = hear it. Left click = add it to the end of your chords."
+                                   : "\nClick to hear it, double-click to add it to the progression.");
     }
 }

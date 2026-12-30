@@ -21,6 +21,8 @@ namespace gl
         std::vector<FretPos> positions() const;
         std::vector<MidiNote> notes (const Instrument& inst) const; // low to high
 
+        bool isOpenChord() const;      // open strings, and the hand near the nut (up to fret 4)
+
         bool operator== (const Voicing&) const = default;
     };
 
@@ -35,10 +37,15 @@ namespace gl
         int  minFret          = 0;     // search only this part of the neck
         int  maxFret          = kNumFrets;
         bool dropFifthIfNeeded = true; // the 5th may be left out of 7th/9th chords
+        bool easyFirst        = false; // the usual open chords first, then the usual barre shapes, then small stretches
     };
 
     // All playable voicings, best first. Every result has the root, 3rd and 7th (when the chord has one).
     std::vector<Voicing> findVoicings (const Chord& chord, const Instrument& inst, const VoicingOptions& options, int maxResults = 40);
+
+    // For sorting a list to choose from (stable: equal ones stay as they were): open chords first, then the smallest
+    // stretch, then the lowest place on the neck.
+    bool easierToPlay (const Voicing& a, const Voicing& b);
 
     // Any set of notes: shapes that use only these pitch classes and contain all the required ones.
     struct ShapeRequest
@@ -54,6 +61,12 @@ namespace gl
     // startFret: the area of the neck to start near.
     std::vector<Voicing> voiceLead (const std::vector<Chord>& chords, const Instrument& inst,
                                     const VoicingOptions& options, int startFret = 3);
+
+    // A chord was entered on the neck: the fingering to keep for it, at the same place. The usual shape the notes are part
+    // of; else the notes as entered, when they are a complete and playable shape; else the nearest good shape.
+    Voicing bestFingering (const Chord& chord, const Voicing& entered, const Instrument& inst);
+    // It plays this chord: only chord notes, none of the needed ones missing.
+    bool playsChord (const Voicing& v, const Chord& chord, const Instrument& inst);
 
     // Every voicing of a chord (up to maxResults), the one the hand reaches most easily from `previous` first
     // (the shape before it; empty frets = nothing before: the ones near startFret first).

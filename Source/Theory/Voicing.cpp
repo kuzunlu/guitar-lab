@@ -1,4 +1,5 @@
 #include "Theory/Voicing.h"
+#include "Theory/ChordFinder.h"
 
 #include <algorithm>
 #include <cmath>
@@ -33,6 +34,18 @@ namespace gl
     int Voicing::numPlayed() const
     {
         return (int) std::count_if (frets.begin(), frets.end(), [] (int f) { return f != kMuted; });
+    }
+
+    bool Voicing::isOpenChord() const
+    {
+        return highestFret() <= 4 && std::find (frets.begin(), frets.end(), 0) != frets.end();
+    }
+
+    bool easierToPlay (const Voicing& a, const Voicing& b)
+    {
+        if (a.isOpenChord() || b.isOpenChord()) return a.isOpenChord() && ! b.isOpenChord();
+        if (a.span() != b.span()) return a.span() < b.span();
+        return a.lowestFrettedFret() < b.lowestFrettedFret();
     }
 
     std::vector<FretPos> Voicing::positions() const
@@ -109,6 +122,11 @@ namespace gl
                 for (size_t j = 0; j < i; ++j)
                     if (notes[i] == notes[j]) score += 1.0;
 
+            if (s.opt.easyFirst)
+            {
+                score += v.span() * 0.5 - v.numPlayed() * 0.35;
+                if (v.isOpenChord()) score -= 1.5;
+            }
             return score;
         }
 
@@ -221,7 +239,26 @@ namespace gl
         for (auto p : r.pitchClasses)
             if (! (opt.dropFifthIfNeeded && r.pitchClasses.size() >= 4 && p == fifth))
                 r.required.push_back (p);
-        return findShapes (r, inst, opt, maxResults);
+        auto found = findShapes (r, inst, opt, opt.easyFirst ? maxResults + 100 : maxResults);
+        if (! opt.easyFirst) return found;
+
+        // The fingerings everybody knows, open chords before the others; then the rest of the search.
+        std::vector<Voicing> usual;
+        if (const auto parsed = parseChordName (chord.name()))
+            for (const auto& common : commonShapes (*parsed, inst))
+            {
+                const auto& v = common.voicing;
+                const bool open = std::find (v.frets.begin(), v.frets.end(), 0) != v.frets.end();
+                if (v.span() <= opt.maxSpan && v.highestFret() <= opt.maxFret && v.lowestFrettedFret() >= opt.minFret
+                    && ! (open && (! opt.allowOpenStrings || opt.minFret > 0))
+                    && v.numPlayed() >= opt.minStrings && v.numPlayed() <= opt.maxStrings)
+                    usual.push_back (v);
+            }
+        std::stable_sort (usual.begin(), usual.end(), [] (const Voicing& a, const Voicing& b) { return a.isOpenChord() && ! b.isOpenChord(); });
+        for (const auto& v : found)
+            if (std::find (usual.begin(), usual.end(), v) == usual.end()) usual.push_back (v);
+        if ((int) usual.size() > maxResults) usual.resize ((size_t) maxResults);
+        return usual;
     }
 
     std::vector<Voicing> findShapes (const ShapeRequest& r, const Instrument& inst, const VoicingOptions& opt, int maxResults)
@@ -266,6 +303,57 @@ namespace gl
         }
     }
 
+    bool playsChord (const Voicing& v, const Chord& chord, const Instrument& inst)
+    {
+        if ((int) v.frets.size() != inst.numStrings() || v.numPlayed() == 0) return false;
+        std::set<PitchClass> present;
+        for (auto p : v.positions())
+        {
+            if (! inst.isValid (p)) return false;
+            present.insert (pitchClassOf (inst.noteAt (p)));
+        }
+        const auto wanted = chord.pitchClasses();
+        for (auto pc : present)
+            if (std::find (wanted.begin(), wanted.end(), pc) == wanted.end()) return false;
+        for (auto pc : wanted)
+            if (! present.count (pc) && ! (wanted.size() >= 4 && pc == wrap12 (chord.root + 7))) return false;
+        return true;
+    }
+
+    Voicing bestFingering (const Chord& chord, const Voicing& entered, const Instrument& inst)
+    {
+        std::vector<Voicing> usual;
+        if (const auto parsed = parseChordName (chord.name()))
+            for (const auto& c : commonShapes (*parsed, inst)) usual.push_back (c.voicing);
+
+        for (const auto& v : usual)
+        {
+            bool holds = v.frets.size() == entered.frets.size();
+            for (size_t s = 0; holds && s < v.frets.size(); ++s)
+                holds = entered.frets[s] == kMuted || entered.frets[s] == v.frets[s];
+            if (holds) return v;
+        }
+
+        VoicingOptions all;
+        all.maxStrings = inst.numStrings();
+        const auto found = findVoicings (chord, inst, all, 100000);
+        if (std::find (found.begin(), found.end(), entered) != found.end()) return entered;
+
+        // The nearest: the same place on the neck first, then the same notes; a usual shape wins when it is about as near.
+        Voicing best = entered;
+        double bestCost = std::numeric_limits<double>::max();
+        auto consider = [&] (const Voicing& v, double extra)
+        {
+            double cost = extra + std::abs (centre (v) - centre (entered)) * 1.5 + v.span() * 0.1;
+            for (size_t s = 0; s < v.frets.size() && s < entered.frets.size(); ++s)
+                if (v.frets[s] != entered.frets[s]) cost += entered.frets[s] == kMuted ? 0.1 : 0.5;
+            if (cost < bestCost) { bestCost = cost; best = v; }
+        };
+        for (const auto& v : usual) consider (v, 0.0);
+        for (const auto& v : found) consider (v, 0.75);
+        return best;
+    }
+
     std::vector<Voicing> voicingsFrom (const Chord& chord, const Voicing& previous, const Instrument& inst,
                                        const VoicingOptions& opt, int startFret, int maxResults)
     {
@@ -298,6 +386,7 @@ namespace gl
                                     const VoicingOptions& opt, int startFret)
     {
         const size_t count = chords.size();
+        const double rankCost = opt.easyFirst ? 0.5 : 0.15;
         std::vector<std::vector<Voicing>> cand (count);
         for (size_t i = 0; i < count; ++i)
         {
@@ -323,7 +412,9 @@ namespace gl
 
             for (size_t j = 0; j < cand[i].size(); ++j)
             {
-                const double rank = (double) j * 0.15; // earlier = better voicing
+                // Earlier = better voicing. Easy first: a chord with an open shape gets it, also when the hand is higher up.
+                const bool notOpen = opt.easyFirst && cand[i].front().isOpenChord() && ! cand[i][j].isOpenChord();
+                const double rank = (double) j * rankCost + (notOpen ? 5.0 : 0.0);
                 if (i == 0 || cand[i - 1].empty())
                 {
                     cost[i][j] = rank + std::abs (centre (cand[i][j]) - startFret) * 0.3;

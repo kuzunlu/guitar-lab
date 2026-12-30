@@ -95,13 +95,13 @@ namespace gl
         // Bars have their own time signatures (Phrase::meterAt): never a fixed bar length.
         double barStartAt (const Phrase& p, double beat)  { return p.barStart (p.barAt (beat)); }   // the bar a beat is in
         double barLengthAt (const Phrase& p, double beat) { return p.barBeats (p.barAt (beat)); }
-        constexpr int kMaxBars = 512;
-        // The phrase grows to whole bars that hold everything up to `beat` (up to 512 bars); it never gets shorter.
+        constexpr int kMaxBars = kMaxPhraseBars;
+        // The phrase grows to whole bars that hold everything up to `beat` (up to kMaxBars); it never gets shorter.
         void growToHold (Phrase& p, double beat)
         {
             p.lengthBeats = std::max (p.lengthBeats, std::min (p.barStart (kMaxBars), p.barStart (p.barAt (beat - 1.0e-6) + 1)));
         }
-        // One more bar at the end (up to 512).
+        // One more bar at the end (up to kMaxBars).
         void addBar (Phrase& p)
         {
             if (p.barCount() < kMaxBars) p.lengthBeats = p.barStart (p.barCount() + 1);
@@ -158,10 +158,10 @@ namespace gl
             if (std::abs (f - 1.0) < 1.0e-6) return "1 " + one;
             return fractionText (f) + (f < 1.0 ? " of a " : " x ") + one;
         }
-        // Long enough for `end`: 1, 2, 4 ... 512 bars, as in the Length box (never shorter).
+        // Long enough for `end`: 1, 2, 4 ... kMaxBars bars, as in the Length box (never shorter).
         void growInPowersOfTwo (Phrase& p, double end)
         {
-            for (int bars : { 1, 2, 4, 8, 16, 32, 64, 128, 256, kMaxBars })
+            for (int bars : { 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, kMaxBars })
                 if (p.barStart (bars) >= end - 1.0e-9 || bars == kMaxBars)
                 {
                     p.lengthBeats = std::max (p.lengthBeats, p.barStart (bars));
@@ -173,7 +173,7 @@ namespace gl
     // =======================================================================
     // TabView
     // =======================================================================
-    float TabView::beatToX (double beat) const { return kTabLeft + (float) beat * pxPerBeat - viewX; }
+    float TabView::beatToX (double beat) const { return (float) (kTabLeft + beat * (double) pxPerBeat - viewX); }   // double: exact far into a long phrase
 
     double TabView::lineStep (double atBeat) const
     {
@@ -239,7 +239,7 @@ namespace gl
                             best = place;
         return std::max (0.0, best);
     }
-    double TabView::xToBeat (float x) const    { return (x + viewX - kTabLeft) / pxPerBeat; }
+    double TabView::xToBeat (float x) const    { return ((double) x + viewX - kTabLeft) / pxPerBeat; }
 
     int TabView::noteAt (juce::Point<float> p) const
     {
@@ -1313,9 +1313,9 @@ namespace gl
         // --- Bars ---
         label (barsLabel, "Length", "Phrase length\nHow many bars (of the time signature) the phrase has. The phrase loops over this length "
                                     "when it plays in the DAW. Notes past the end are not played.\n"
-                                    "Up to 512 bars (about 17 minutes at 120 BPM). Recording your guitar makes it longer by itself "
+                                    "Up to 2048 bars (about 68 minutes of 4/4 at 120 BPM, 27 at 300 BPM). Recording your guitar makes it longer by itself "
                                     "when the take needs it.");
-        for (int bars : { 1, 2, 4, 8, 16, 32, 64, 128, 256, 512 })
+        for (int bars : { 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, kMaxBars })
             barsBox.addItem (juce::String (bars) + (bars == 1 ? " bar" : " bars"), bars);
         barsBox.setTooltip (barsLabel.getTooltip());
         barsBox.onChange = [this]
@@ -2532,7 +2532,7 @@ namespace gl
         }
         proc.phrase.nextGroup += groups;
 
-        // Make the phrase long enough (1, 2, 4 ... 512 bars, as in the Length box).
+        // Make the phrase long enough (1, 2, 4 ... kMaxBars bars, as in the Length box).
         growInPowersOfTwo (proc.phrase, end);
 
         tab.cursor = std::min (end, proc.phrase.lengthBeats - stepBeats());
@@ -3048,7 +3048,7 @@ namespace gl
 
     void PhrasePanel::makeRoom (double at, double beats)
     {
-        // Every note from "at" on (all strings) moves right; the phrase grows (whole bars, up to 512) to hold them.
+        // Every note from "at" on (all strings) moves right; the phrase grows (whole bars, up to kMaxBars) to hold them.
         double end = 0.0;
         for (auto& m : proc.phrase.notes)
         {
@@ -4246,7 +4246,7 @@ namespace gl
             proc.phrase.lengthBeats = proc.phrase.barStart (std::max (1, proc.phrase.barAt (beat - 1.0e-6) + 1));
         else
         {
-            // The cursor goes after the chords; the phrase grows so the cursor stays inside it (up to 512 bars).
+            // The cursor goes after the chords; the phrase grows so the cursor stays inside it (up to kMaxBars).
             tab.cursor = beat;
             proc.phrase.lengthBeats = std::min (proc.phrase.barStart (kMaxBars), std::max (proc.phrase.lengthBeats, proc.phrase.barStart (proc.phrase.barAt (beat) + 1)));
             tab.cursor = std::min (tab.cursor, proc.phrase.lengthBeats - stepBeats());
@@ -4268,7 +4268,7 @@ namespace gl
         updateLoopButton();
         juce::String status (juce::String (song.written) + " chords of \"" + name + "\" written at their real times (the phrase was replaced; Undo brings it back)");
         if (! song.phrase.tempos.empty()) status << ". The tempo follows the recording";
-        if (song.leftOut > 0) status << ". Left out: " << song.leftOut << " (no shape on this tuning, or past bar 512)";
+        if (song.leftOut > 0) status << ". Left out: " << song.leftOut << " (no shape on this tuning, or past bar " << kMaxBars << ")";
         statusLabel.setText (status + ".", juce::dontSendNotification);
     }
 
@@ -4281,7 +4281,7 @@ namespace gl
         if (r.firstBpm > 0.0)   // written from bar 1: its tempo is the Tempo setting
             if (auto* p = proc.params.getParameter (ParamIDs::internalBpm))
                 p->setValueNotifyingHost (p->convertTo0to1 ((float) juce::jlimit (1.0, 300.0, r.firstBpm)));
-        // The cursor goes after it; the phrase grows so the cursor stays inside it (up to 512 bars).
+        // The cursor goes after it; the phrase grows so the cursor stays inside it (up to kMaxBars).
         growToHold (proc.phrase, r.end);
         tab.cursor = std::min (r.end, proc.phrase.lengthBeats - stepBeats());
         commit();
@@ -5501,7 +5501,7 @@ namespace gl
             }
             end = std::max (end, n.start + n.length);
         }
-        if (end > proc.phrase.lengthBeats)   // longer than the phrase: it grows (whole bars, up to 512)
+        if (end > proc.phrase.lengthBeats)   // longer than the phrase: it grows (whole bars, up to kMaxBars)
             growToHold (proc.phrase, end);
         commit();
         selectMatching (changed);
@@ -5552,7 +5552,7 @@ namespace gl
             end = std::max (end, n.start + n.length);
             changed.push_back (n);
         }
-        if (end > proc.phrase.lengthBeats)   // longer than the phrase: it grows (whole bars, up to 512)
+        if (end > proc.phrase.lengthBeats)   // longer than the phrase: it grows (whole bars, up to kMaxBars)
             growToHold (proc.phrase, end);
         commit();
         selectMatching (changed);

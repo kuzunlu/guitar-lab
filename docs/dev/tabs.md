@@ -12,7 +12,7 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    One thing at a time: press Listen (or Space), play, OK, next; Back goes to the step before.
    The whole setup (settings, tuning, calibration) can be saved and loaded as **presets** (files, shared by all projects).
    **Intonation report** (`UI/IntonationView`): from a Full calibration, how far every fret plays from its open string.
-2. **Play & Write** – play the neck live (drag = bend / slide) and write MIDI phrases (up to 512 bars) with
+2. **Play & Write** – play the neck live (drag = bend / slide) and write MIDI phrases (up to 2048 bars, `kMaxPhraseBars`) with
    hammer-ons, pull-offs, taps, palm mute, dead notes, harmonics, bends, slides, vibrato and strummed chords.
    **Record guitar** writes the tracked notes into the phrase as editable tab (`PhraseRecorder`), with an optional
    1-bar count-in. **Step input:** in Write mode, fretboard clicks AND real-guitar notes (`TrackerPanel::onTrackedNote`
@@ -71,7 +71,7 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    one Undo). Esc / the button / Play stopped / window closed = everything back, no Undo step.
    The `TabView` is only as wide as its viewport (`PhrasePanel::placeTab` on every scroll; `tabContent` is the full, empty
    width; `TabView::viewX` = where it starts): a component wider than ~16384 px stopped drawing on Windows (bar 21 zoomed in).
-   Writing past the end of the phrase adds a bar (up to 512) instead of going back to bar 1. Practice/edit tools: loop a section (drag in the ruler), metronome, zoom, multi-select
+   Writing past the end of the phrase adds a bar (up to `kMaxPhraseBars`) instead of going back to bar 1. Practice/edit tools: loop a section (drag in the ruler), metronome, zoom, multi-select
    (Ctrl + click, box drag; near or past the view's left / right edge the view scrolls, `Viewport::autoScroll` with
    `beginDragAutoRepeat`, box points kept in whole-tab px; Shift + D / Shift + A = `selectSide`, all strings: from the
    selection's first note on / up to its last note (their start columns, within 1e-3, stay in), no selection: notes starting
@@ -121,20 +121,45 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    sends no second click (`ChordStrip::mouseDown`), so it never moves to the next shape.
 3. **Chord Shapes** – type or pick any chord symbol (`Cmaj7`, `F#m7b5`, `G7#9`, `D/F#`, `E7alt`) and see every
    playable shape for this tuning as chord diagrams (`parseChordName` + `findShapes`).
-4. **Reharm Lab** – (pointing at a chord card pops up its chord diagram: `ReharmPanel::showHoverShape`, a `ShapeGrid`)
+4. **Reharm Lab** – (the main row has only Chords, Key, Reharmonize, Play, Undo and Send to phrase; the rest is in groups with
+   headings below, always visible: the owner did not want it behind a More button; `place` is the one
+   layout for `resized` and `heightFor`. Reharmonize takes a new seed with every press.) **Replace / insert** = one click: a
+   chosen chord shows cards "Instead of G" and "After G" (`cardIds`), left click = `clickSuggestion` uses it (silent), RIGHT click = `hear` (nothing changes).
+   RULES of the owner: on the two chord ROWS left click = choose + hear, right click = DELETE (`removeChord`; top row: the chord
+   below goes too). On every card to choose from right click = hear, left click = use (Instead of / After, fingerings, next chord
+   ideas, Tonnetz, All changes; `onRightClick`; Play & Write keeps click = hear, double-click = write). An idea or a Tonnetz chord is
+   added at the end of both rows, the changes made stay (`addChord`); the same card again takes it back, another card swaps it (`Trial`: the row before the clicks, one lit
+   card per group). A typed chord does the same (`useOwnChord`). RULE of the owner: always ONE
+   chord per suggestion, never two in one slot (`findSuggestions`; a ii-V = the ii, then the V). "After" cards =
+   the insertions before the next chord; after the last chord = before the first.
+   A card dragged left / right = another place (`ChordStrip::onReorder` -> `moveChord`,
+   same ease in and out as the layers; top row: the chord below goes along with the chords inserted after it). RULE of the owner: the chords are an ORDER, timings stay: an inserted chord is as long as the chord before it, no other
+   length ever changes (also Reharmonize, Remove). `TimedChord::from` ties a bottom chord to its typed one.
+   (pointing at a chord card pops up its chord diagram: `ReharmPanel::showHoverShape`, a `ShapeGrid`)
    type a progression (`I V vi IV`, `Dm7 G7 Cmaj7`, lengths `C:2 G:2 Am F:8` or `| C G | Am |`,
    or drag the line between two chord cards), get substitutions
    (tritone sub, secondary dominant, borrowed chord, passing diminished, related ii-V, diatonic sub,
    backdoor dominant, extensions) with playable, voice-led voicings. **Undo** (`ReharmPanel::pushUndo` -> the app's
    `proc.rememberStep`; `restore` puts a step back): the input as last read (`proc.reharmInput`), key, bottom row and its voicings before each
-   change (`parseInput` pushes unless called with false, e.g. by `refresh`; also Reharmonize, Reset, applied suggestions,
-   dragged lengths, Next voicing). **Play** loops the bottom row with its voicings, strummed, at `internalBpm`
+   change (`parseInput` pushes unless called with false, e.g. by `refresh`; also Reharmonize, Reset, replaced, inserted and
+   removed chords, dragged lengths, another fingering). **Play** loops the bottom row with its voicings, strummed, at `internalBpm`
    (a 5 ms `juce::Timer`, live notes; stops when the tab is hidden; `ChordStrip::playing` lights the card).
+   The same round button as in the other tabs, and Space. Hearing any chord or card (`playVoicing`) and the first Shift + click stop it;
+   using a card does not.
    **Send to phrase** (replace) and **Add at cursor** go through `onWriteToPhrase` -> `PhrasePanel::writeChords`, so
-   Play & Write's Undo takes them back. Chords can also be entered by playing, note by
-   note (the owner does NOT want strummed chords taken): clicked frets (one per string, toggle) or, with **Guitar
-   notes** on, tracked notes one at a time (`ReharmPanel::guitarNote`, tracker like Mono meanwhile, a taken string ->
-   same pitch on a free string) -> **Add chord**. **Recommend** shows 4 ideas for the next chord
+   Play & Write's Undo takes them back. Chords can also be entered on the neck, as in
+   Play & Write (no Add chord button): **Shift + click** collects notes (`clicked`), letting go of Shift adds the chord (`timerTick` ->
+   `addCollected`; meanwhile the neck shows only the notes chosen, then the chord added); Shift + drag = that note slides (`slid`): the chord, then the chord with the slides' LAST notes, when it is
+   another one. The chord keeps EXACTLY the clicked strings and frets (owner's rule),
+   also when a chord note is missing (`ownShape`) or the notes have no chord name: then the notes are the name, with dots, lowest first
+   ("C.E.F#", read by `parseChordSymbol` as custom intervals; `chordToken` writes it). `TimedChord::frets` = the fingering in use,
+   `TimedChord::entered` = as clicked (`proc.reharmShapes`, saved as "frets/entered"). The shape row starts with **Your fingering** and
+   **Suggested** (`bestFingering`, Theory/Voicing: the usual shape the notes are part of, else as entered when complete and playable, else
+   the nearest good one, at the same place on the neck).
+   The chosen chord shows its other fingerings (`shapeCards`, `useShape`). `VoicingOptions::easyFirst` (this tab): open chords first, then the
+   usual barre shapes, then small stretches; Chord Shapes sorts with `easierToPlay`. With **Guitar notes** on, tracked notes are
+   collected one at a time (the owner does NOT want strummed chords taken; `guitarNote`, tracker like Mono meanwhile, a taken string ->
+   same pitch on a free string) and Enter adds them. **Recommend** shows 4 ideas for the next chord
    (`Theory/ChordSuggest`: `guessKeys`, `nextChordIdeas` = hand-weighted harmony rules (role home/away/tension, root
    motion, shared notes, return home) with a reason each, `pickIdeas` = one per root; **Shuffle** = a seeded weighted
    random mix that avoids the chords shown before; **Spice** slider (both tabs) = how colourful Shuffle is: each idea
@@ -144,7 +169,7 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    numerals) Recommend sets the key boxes to the guessed key. Names are spelled for the key (`chordNameInKey`: Eb for
    bIII, C#dim7 in D minor). **Tonnetz** (`Theory/Tonnetz`, `UI/TonnetzView` below the key box): the note grid
    (right = a fifth, up = a major third; major chord = triangle up, minor = down), the progression as a numbered path
-   (each chord on its triangle nearest the one before), ideas outlined; click = hear, double-click = add. Recommend
+   (each chord on its triangle nearest the one before), ideas outlined; right click = hear, left click = add. Recommend
    names one-step neighbours ("one Tonnetz step (R)") and adds triads 2-3 P/L/R steps away as bold (colour 2) ideas.
    Spice on the grid: every triangle is tinted by its P/L/R steps from the last chord (green 1 = smooth, orange 2 =
    surprising, red 3+ = wild) and the Spice slider lights up one band (`TonnetzView::spice`); letters mark the moves

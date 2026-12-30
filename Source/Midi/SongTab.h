@@ -40,7 +40,7 @@ namespace gl
         double firstBpm = 120.0;        // bar 1's tempo (the Tempo setting: whole numbers)
         int    written = 0, leftOut = 0;// chords; left out = no shape for it, or past the longest phrase (maxBars)
     };
-    SongPhrase songToPhrase (const SongAnalysis& song, const Instrument& inst, int maxBars = 512);
+    SongPhrase songToPhrase (const SongAnalysis& song, const Instrument& inst, int maxBars = kMaxPhraseBars);
 
     // Saved with the project ("" = no song).
     std::string  songToText (const SongAnalysis& song);

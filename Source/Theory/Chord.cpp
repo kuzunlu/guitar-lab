@@ -262,6 +262,23 @@ namespace gl
         if (! root)
             return std::nullopt;
 
+        if (pos < text.size() && text[pos] == '.')   // only notes: "C.E.F#"
+        {
+            std::vector<int> notes { 0 };
+            for (size_t i = pos; i < text.size();)
+            {
+                const auto note = text[i] == '.' ? readRoot (text, ++i) : std::nullopt;
+                if (! note) return std::nullopt;
+                if (const int up = wrap12 (*note - *root); std::find (notes.begin(), notes.end(), up) == notes.end()) notes.push_back (up);
+            }
+            if (notes.size() < 2) return std::nullopt;
+            std::sort (notes.begin(), notes.end());
+            Chord c { wrap12 (*root), nearestQuality (notes) };
+            c.custom = notes;
+            c.suffix = text.substr (pos);
+            return c;
+        }
+
         const auto& table = suffixTable();
         if (auto it = table.find (text.substr (pos)); it != table.end())
             return Chord { wrap12 (*root), it->second };
@@ -398,9 +415,12 @@ namespace gl
             return true;
         };
 
+        int open = 0;   // inside ( ) nothing separates: "C(b9,no3)" is one chord
         for (size_t i = 0; i < text.size(); ++i)
         {
             const char c = text[i];
+            open += c == '(' ? 1 : c == ')' && open > 0 ? -1 : 0;
+            if (open > 0) { token += c; continue; }
 
             // "-" separates chords ("I-V-vi-IV"), except "C-7" where it means minor 7.
             if (c == '-')
@@ -477,6 +497,7 @@ namespace gl
         if (! chord.custom.empty())   // the symbol as written ("V7#11"; a minor one without its "m": "ii7b9")
             suffix = isMinorFamily (chord.quality) && chord.suffix.rfind ("m", 0) == 0 && chord.suffix.rfind ("maj", 0) != 0
                          ? chord.suffix.substr (1) : chord.suffix;
+        if (suffix.rfind (".", 0) == 0) suffix.clear();   // only notes ("C.E.F#"): just the degree
 
         return prefix + numeral + suffix + (chord.bass >= 0 ? "/" + pitchClassName (chord.bass, key.prefersFlats()) : std::string());
     }

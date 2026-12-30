@@ -2382,7 +2382,7 @@ namespace gl
 
     bool polyBarsUnderPhrase (Phrase& phrase, const std::vector<RhythmPart>& parts, int source, bool* possible)
     {
-        constexpr int maxBars = 512;
+        constexpr int maxBars = kMaxPhraseBars;
         if (parts.empty()) return false;
         const Phrase own = ownBarsOf (phrase);
         const double start = parts.front().start;

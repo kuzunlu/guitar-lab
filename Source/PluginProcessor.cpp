@@ -566,7 +566,7 @@ GuitarLabProcessor::PanelWork::AppStep GuitarLabProcessor::currentStep (int tab,
     PanelWork::AppStep s;
     s.phrase = gl::phraseToText (phrase);
     s.poly = polyBefore != nullptr ? *polyBefore : gl::polyToText (polyrhythm);
-    s.reharm = { reharmInput, reharmKeyTonic, reharmKeyMinor, work.reharmResult, work.reharmVoicings, work.reharmVoicingChoice };
+    s.reharm = { reharmInput, reharmKeyTonic, reharmKeyMinor, work.reharmResult, work.reharmVoicings, reharmShapes };
     s.song = gl::songToText (song);
     s.songPath = songPath;
     s.songName = songName;
@@ -578,7 +578,7 @@ namespace
 {
     bool sameReharm (const GuitarLabProcessor::PanelWork::ReharmState& a, const GuitarLabProcessor::PanelWork::ReharmState& b)
     {
-        return a.input == b.input && a.keyTonic == b.keyTonic && a.keyMinor == b.keyMinor && a.voicings == b.voicings
+        return a.input == b.input && a.keyTonic == b.keyTonic && a.keyMinor == b.keyMinor && a.voicings == b.voicings && a.shapes == b.shapes
             && std::equal (a.result.begin(), a.result.end(), b.result.begin(), b.result.end(), [] (const gl::TimedChord& x, const gl::TimedChord& y)
                { return x.chord == y.chord && x.beats == y.beats && x.substituted == y.substituted; });
     }
@@ -592,8 +592,14 @@ void GuitarLabProcessor::rememberStep (int tab, const std::string* polyBefore)
         && steps.back().song == s.song && steps.back().songPath == s.songPath && sameReharm (steps.back().reharm, s.reharm))
         return;   // nothing changed since the last step
     steps.push_back (std::move (s));
-    if (steps.size() > 200)
+    // At most 200 steps, and at most about 300 MB of them: a very long song has megabytes of notes in each (20 always stay).
+    size_t bytes = 0;
+    for (const auto& step : steps) bytes += step.phrase.size();
+    while (steps.size() > 200 || (steps.size() > 20 && bytes > 300'000'000))
+    {
+        bytes -= steps.front().phrase.size();
         steps.erase (steps.begin());
+    }
     work.redoSteps.clear();
 }
 
@@ -1373,6 +1379,7 @@ void GuitarLabProcessor::getStateInformation (juce::MemoryBlock& destData)
     extra.setProperty ("phrase",  juce::String (gl::phraseToText (phrase)), nullptr);
     extra.setProperty ("trainer", juce::String (trainer.serialise()), nullptr);
     extra.setProperty ("reharmInput", reharmInput, nullptr);
+    extra.setProperty ("reharmShapes", reharmShapes, nullptr);
     extra.setProperty ("reharmTonic", reharmKeyTonic, nullptr);
     extra.setProperty ("reharmMinor", reharmKeyMinor, nullptr);
     extra.setProperty ("polyrhythm", juce::String (gl::polyToText (polyrhythm)), nullptr);
@@ -1489,6 +1496,7 @@ void GuitarLabProcessor::setStateInformation (const void* data, int sizeInBytes)
         trainer.setInstrument (instrument);
         trainer.deserialise (extra.getProperty ("trainer").toString().toStdString());
         reharmInput    = extra.getProperty ("reharmInput", reharmInput).toString();
+        reharmShapes   = extra.getProperty ("reharmShapes", "").toString();
         reharmKeyTonic = extra.getProperty ("reharmTonic", 0);
         reharmKeyMinor = extra.getProperty ("reharmMinor", false);
         setPolyLoop (0.0, 0.0);

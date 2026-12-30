@@ -138,6 +138,8 @@ namespace gl
         std::string name() const;         // "7/8", "7/8 (3+2+2)"
     };
 
+    constexpr int kMaxPhraseBars = 2048;   // the longest phrase (about 68 minutes of 4/4 at 120 BPM, 27 at 300)
+
     struct Phrase
     {
         std::vector<NoteEvent> notes;

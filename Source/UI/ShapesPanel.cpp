@@ -68,7 +68,8 @@ namespace gl
     void ShapeGrid::mouseDown (const juce::MouseEvent& e)
     {
         const int i = cardAt (e.getPosition());
-        if (i >= 0 && onClick) onClick (i);
+        const auto& action = onRightClick && e.mods.isPopupMenu() ? onRightClick : onClick;
+        if (i >= 0 && action) action (i);
     }
 
     juce::String ShapeGrid::getTooltip()
@@ -77,7 +78,8 @@ namespace gl
         if (i < 0)
             return "Chord shapes\nEvery playable way to play this chord on your guitar, with your tuning.\n"
                    "First (gold title): the fingerings most guitarists use - the open chord, then barre chords "
-                   "(E shape, A shape), D shapes and common jazz shapes. After them: all other shapes, lowest on the neck first.\n"
+                   "(E shape, A shape), D shapes and common jazz shapes. After them: all other shapes. Open chords come first, then the "
+                   "ones with the smallest stretch.\n"
                    "Click a shape to hear it and see it on the big fretboard.\n"
                    "In each diagram: the thickest string is on the left, the number on the left is the fret, "
                    "x = do not play that string, o = play it open. Orange = root, blue = other chord notes.";
@@ -86,7 +88,8 @@ namespace gl
         for (int n : v.notes (inst))
             names.add (juce::String (pitchClassName (pitchClassOf (n), flats)));
         return juce::String (voicingToText (v)) + "\nNotes, low string to high: " + names.joinIntoString (" ")
-             + "\nClick to hear it and to show it on the fretboard (with each note's job in the chord).";
+             + (onRightClick ? "\nRight click = hear it. Left click = use this shape for the chord."
+                             : "\nClick to hear it and to show it on the fretboard (with each note's job in the chord).");
     }
 
     void ShapeGrid::paint (juce::Graphics& g)
@@ -393,19 +396,15 @@ namespace gl
             grid.root = parsed->root;
             auto found = findShapes (shapeRequestFor (*parsed), proc.instrument, options(), 400);
 
-            // A chord book page: lowest position on the neck first (open shapes first), best shapes first inside it.
-            // Shapes with open strings near the nut count as "open position" (0).
-            auto position = [] (const Voicing& v)
-            {
-                const bool open = std::find (v.frets.begin(), v.frets.end(), 0) != v.frets.end();
-                return open && v.highestFret() <= 5 ? 0 : v.lowestFrettedFret();
-            };
-            std::stable_sort (found.begin(), found.end(), [&] (const Voicing& a, const Voicing& b) { return position (a) < position (b); });
+            // Open chords first, then the smallest stretch (best shapes first inside it).
+            std::stable_sort (found.begin(), found.end(), easierToPlay);
             // The fingerings everybody plays come first (open chords, barre chords...), then all the others.
             const auto opt = options();
             grid.shapes.clear();
             grid.kinds.clear();
-            for (const auto& c : commonShapes (*parsed, proc.instrument))
+            auto usual = commonShapes (*parsed, proc.instrument);
+            std::stable_sort (usual.begin(), usual.end(), [] (const CommonShape& a, const CommonShape& b) { return easierToPlay (a.voicing, b.voicing); });
+            for (const auto& c : usual)
             {
                 const auto& f = c.voicing.frets;
                 const bool usesOpen = std::find (f.begin(), f.end(), 0) != f.end();

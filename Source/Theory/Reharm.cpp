@@ -1,4 +1,5 @@
 #include "Theory/Reharm.h"
+#include "Theory/ChordSuggest.h"
 
 #include <cmath>
 #include <cstdio>
@@ -90,8 +91,9 @@ namespace gl
             return inserted;
         }
 
-        std::string n (const Chord& c, const Key& k) { return c.name (k.prefersFlats()); }
-        std::string pc (PitchClass p, const Key& k)  { return pitchClassName (p, k.prefersFlats()); }
+        // The same spelling as on the chord cards (Db7 in C, not C#7).
+        std::string n (const Chord& c, const Key& k) { return chordNameInKey (c, k); }
+        std::string pc (PitchClass p, const Key& k)  { return noteNameInKey (p, k); }
 
         TimedChord sub (Chord c, double beats, std::string reason)
         {
@@ -129,7 +131,7 @@ namespace gl
                 return "Secondary dominant.\n"
                        "Before a chord, play the dominant 7th chord that 'belongs' to it (its V7). Example in C: before Am, play E7.\n"
                        "This borrows the strong pull of V7 -> I and points the ear at the next chord.\n"
-                       "It takes the second half of the chord before it.";
+                       "It is as long as the chord before it.";
             case SubKind::BorrowedChord:
                 return "Borrowed chord (modal interchange).\n"
                        "Take a chord from the parallel key: in C major, borrow from C minor (Fm, Ab, Bb, Eb, Dm7b5).\n"
@@ -139,11 +141,12 @@ namespace gl
                 return "Passing diminished chord.\n"
                        "A diminished 7th chord one half step below the next chord (C#dim7 before Dm).\n"
                        "It acts like a V7b9 without the root and makes the bass climb by half steps.\n"
-                       "It takes the second half of the chord before it.";
+                       "It is as long as the chord before it.";
             case SubKind::RelatedTwoFive:
                 return "Related ii-V.\n"
-                       "Before a chord, play its own ii7 and V7 (before F: Gm7 - C7).\n"
+                       "Before a chord, play its own ii7 and then its V7 (before F: Gm7, C7).\n"
                        "This is the most common jazz move. It creates a short trip to a new key and back.\n"
+                       "You insert them one at a time: first the ii, then click it and insert the V after it.\n"
                        "If the target chord is minor, the ii becomes half-diminished (m7b5).";
             case SubKind::DiatonicSub:
                 return "Diatonic substitution.\n"
@@ -220,9 +223,13 @@ namespace gl
                 return true;
             };
 
+            int brackets = 0;   // inside ( ) nothing separates: "C(b9,no3)" is one chord
             for (char c : piece)
             {
-                if (c == ' ' || c == ',' || c == '\t' || c == '\n' || c == '\r')
+                brackets += c == '(' ? 1 : c == ')' && brackets > 0 ? -1 : 0;
+                if (brackets > 0)
+                    word += c;
+                else if (c == ' ' || c == ',' || c == '\t' || c == '\n' || c == '\r')
                 {
                     if (! flushWord()) return {};
                 }
@@ -282,8 +289,7 @@ namespace gl
             const Chord& c    = prog[(size_t) i].chord;
             const Chord& next = prog[(size_t) ((i + 1) % count)].chord;
             const Chord& prev = prog[(size_t) ((i - 1 + count) % count)].chord;
-            const double beats     = prog[(size_t) i].beats;
-            const double prevBeats = prog[(size_t) ((i - 1 + count) % count)].beats;
+            const double beats = prog[(size_t) i].beats;
             const int degreeFromTonic = wrap12 (c.root - key.tonic);
 
             // --- Tritone sub (replace) ---
@@ -298,8 +304,7 @@ namespace gl
                                                            : " The bass now steps down a half step into " + n (next, key) + ".") });
             }
 
-            // Insertions need time to steal from the chord before.
-            const bool canInsert = prevBeats >= 2.0 && count > 1;
+            const bool canInsert = count > 1;
 
             // --- Secondary dominant (insert) ---
             if (canInsert && ! isDiminishedQuality (c.quality))
@@ -312,15 +317,24 @@ namespace gl
                             + ", so it pulls strongly into it." + (v.bass >= 0 ? " Its bass walks to " + pc (c.bass, key) + "." : "") });
             }
 
-            // --- Related ii-V (insert) ---
+            // --- Related ii-V (insert) --- one chord at a time: the ii, or the V (the V7 of other chords is above).
             if (canInsert && ! isDiminishedQuality (c.quality))
             {
-                const bool targetMinor = isMinorQuality (c.quality);
-                Chord ii { wrap12 (c.root + 2), targetMinor ? ChordQuality::HalfDiminished7 : ChordQuality::Minor7 };
+                const bool targetMinor = isMinorQuality (c.quality), targetV = isDominantQuality (c.quality);
                 const Chord v = leadInto ({ wrap12 (c.root + 7), targetMinor ? ChordQuality::Dominant7b9 : ChordQuality::Dominant7 }, c);
-                out.push_back ({ SubKind::RelatedTwoFive, i, true,
-                    { sub (ii, 0.5, "ii of " + n (c, key)), sub (v, 0.5, "V of " + n (c, key)) },
-                    "Insert " + n (ii, key) + " - " + n (v, key) + " (the ii-V of " + n (c, key) + ") before it." });
+                // Before a dominant (G7): the ii that belongs to it (Dm7). Before another chord: its own ii.
+                const Chord ii { wrap12 (c.root + (targetV ? 7 : 2)), targetMinor ? ChordQuality::HalfDiminished7 : ChordQuality::Minor7 };
+                const bool prevIsV = prev.root == v.root && isDominantQuality (prev.quality);
+                if (! (prev.root == ii.root && (isMinorQuality (prev.quality) || isDiminishedQuality (prev.quality))) && (targetV || ! prevIsV))
+                    out.push_back ({ SubKind::RelatedTwoFive, i, true,
+                        { sub (ii, 1.0, targetV ? "ii before " + n (c, key) : "ii of " + n (c, key)) },
+                        "Insert " + n (ii, key) + " before " + n (c, key)
+                            + (targetV ? ": together they are a ii-V."
+                                       : ". For the whole ii-V, insert " + n (v, key) + " after it as well.") });
+                if (! targetV && ! prevIsV && (targetMinor || c.root == key.tonic))
+                    out.push_back ({ SubKind::RelatedTwoFive, i, true,
+                        { sub (v, 1.0, "V of " + n (c, key)) },
+                        "Insert " + n (v, key) + " before " + n (c, key) + ": the V that leads home to it." });
             }
 
             // --- Passing diminished (insert) ---
@@ -399,15 +413,9 @@ namespace gl
             if (! key.minor && degreeFromTonic == 7 && actsAsDominant (c, next, key) && next.root == key.tonic)
             {
                 const Chord b = keepBass (c, { wrap12 (key.tonic + 10), ChordQuality::Dominant7 });
-                const Chord iv { wrap12 (key.tonic + 5), ChordQuality::Minor7 };
                 out.push_back ({ SubKind::BackdoorDominant, i, false,
                     { sub (b, beats, "Backdoor dominant") },
                     n (c, key) + " -> " + n (b, key) + ": resolves to " + n (next, key) + " through the back door." });
-
-                if (beats >= 2.0)
-                    out.push_back ({ SubKind::BackdoorDominant, i, false,
-                        { sub (iv, beats / 2, "Backdoor ii (iv7)"), sub (b, beats / 2, "Backdoor dominant") },
-                        n (c, key) + " -> " + n (iv, key) + " - " + n (b, key) + ": the full backdoor ii-V." });
             }
 
             // --- Extensions (replace) ---
@@ -478,29 +486,26 @@ namespace gl
             {
                 const Suggestion* s = chosen[(size_t) i];
                 if (s != nullptr && ! s->insertsBefore)
+                {
                     slots[(size_t) i] = s->replacement;
+                    for (auto& t : slots[(size_t) i]) t.from = prog[(size_t) i].from;
+                }
                 else
                     slots[(size_t) i] = { prog[(size_t) i] };
             }
 
-            // Insertions take the last half of the slot before them.
+            // An inserted chord is as long as the chord before it. The other chords keep their lengths.
             for (int i = 0; i < count; ++i)
             {
                 const Suggestion* s = chosen[(size_t) i];
                 if (s == nullptr || ! s->insertsBefore)
                     continue;
 
-                auto& prevSlot = slots[(size_t) ((i - 1 + count) % count)];
-                double total = 0;
-                for (auto& t : prevSlot) total += t.beats;
-
-                const double stolen = total / 2.0;
-                for (auto& t : prevSlot) t.beats *= 0.5;
-
+                const auto prev = (size_t) ((i - 1 + count) % count);
                 for (auto t : s->replacement)
                 {
-                    t.beats = t.beats * stolen; // replacement beats are weights summing to 1
-                    prevSlot.push_back (t);
+                    t.beats = prog[prev].beats;
+                    slots[prev].push_back (t);
                 }
             }
 
@@ -514,9 +519,15 @@ namespace gl
 
     std::vector<TimedChord> applySuggestion (const std::vector<TimedChord>& prog, const Suggestion& s)
     {
+        return applySuggestions (prog, { s });
+    }
+
+    std::vector<TimedChord> applySuggestions (const std::vector<TimedChord>& prog, const std::vector<Suggestion>& list)
+    {
         std::vector<const Suggestion*> chosen (prog.size(), nullptr);
-        if (s.index >= 0 && s.index < (int) prog.size())
-            chosen[(size_t) s.index] = &s;
+        for (const auto& s : list)
+            if (s.index >= 0 && s.index < (int) prog.size())
+                chosen[(size_t) s.index] = &s;
         return build (prog, chosen);
     }
 

@@ -17,6 +17,7 @@ namespace gl
         Key key;
         double spice = 0.25;        // 0..1, the Spice slider: lights up the smooth, surprising or wild triangles
         std::function<void (const Chord&)> onClick, onDoubleClick;
+        std::function<void (const Chord&)> onRightClick;    // set = right click hears, one left click adds (the Reharm Lab)
 
         void paint (juce::Graphics&) override;
         void resized() override { layout(); }

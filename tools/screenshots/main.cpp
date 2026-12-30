@@ -783,6 +783,37 @@ namespace
                 check (folder.getNumberOfChildFiles (juce::File::findFiles, "*.recovery") == 2, "Autosave: closed normally, its copy is gone");
                 crashed.deleteFile();
 
+                {
+                    // The longest phrase: 2048 bars from the Length box, notes on the last bars, one Undo back.
+                    const auto was = phraseToText (proc.phrase);
+                    selectItem (comboWithItem (root, "2048 bars"), "2048 bars");
+                    check (proc.phrase.barCount() == kMaxPhraseBars, "Length: 2048 bars");
+                    const double last = proc.phrase.barStart (kMaxPhraseBars - 1);
+                    view->setViewPosition (view->getViewedComponent()->getWidth(), 0);
+                    pump (50);
+                    check (tabView->beatToX (last + 1.0) > 0.0f && tabView->beatToX (last + 1.0) < (float) view->getViewWidth()
+                           && std::abs (tabView->xToBeat (tabView->beatToX (last + 1.0)) - last - 1.0) < 1.0e-3, "longest phrase: the view reaches the last bar");
+                    ed->keyPressed (juce::KeyPress ('z', juce::ModifierKeys::ctrlModifier, 0));
+                    pump (50);
+                    check (phraseToText (proc.phrase) == was, "Length: Undo brings the old one back");
+
+                    // A long real song (1000 bars, 8 notes each): how long one change takes.
+                    proc.phrase = Phrase {};
+                    proc.phrase.lengthBeats = 4000.0;
+                    for (int i = 0; i < 8000; ++i)
+                    {
+                        NoteEvent n;
+                        n.string = i % 6; n.fret = (i * 7) % 12; n.start = i * 0.5; n.length = 0.5;
+                        proc.phrase.notes.push_back (n);
+                    }
+                    const double t0 = juce::Time::getMillisecondCounterHiRes();
+                    proc.rememberStep (1);
+                    proc.phraseChanged();
+                    write->refresh();
+                    std::printf ("   a change in a song of 1000 bars, 8000 notes: %.0f ms\n", juce::Time::getMillisecondCounterHiRes() - t0);
+                    proc.dropLastStep();
+                }
+
                 proc.phrase = phraseFromText (before);
                 proc.phraseChanged();
                 write->refresh();
@@ -815,59 +846,438 @@ namespace
         tabs->setCurrentTabIndex (3);
         picture ("reharm");
         auto* panel = dynamic_cast<ReharmPanel*> (tabs->getCurrentContentComponent());
-        auto* strip = findComp<ChordStrip> (panel, [] (ChordStrip& s) { return s.title.startsWith ("Reharmonized"); });
+        auto* strip = findComp<ChordStrip> (panel, [] (ChordStrip& s) { return s.title.startsWith ("New chords"); });
         panel->setProgression ("Dm7 G7 Cmaj7");
-        strip->onClick (1);
-        picture ("substitutions");
-        auto* card = findComp<juce::TextButton> (panel, [] (auto& b)
+        // Everything is always there: no More button.
+        auto shown = [&] (const char* text)
         {
-            return b.isVisible() && b.getTooltip().startsWith ("Tritone sub on chord");
-        });
-        check (card && card->getY() > strip->getBottom() && card->getY() < strip->getBottom() + 50,
-               "tritone card is directly under the selected chord row");
+            return findComp<juce::Button> (panel, [&] (auto& b) { return b.isVisible() && b.getButtonText() == text; }) != nullptr;
+        };
+        for (auto* text : { "Reharmonize", "Play", "Undo", "Send to phrase", "Recommend", "Shuffle", "Tonnetz walk", "Tritone sub", "Reset",
+                            "Add at cursor", "Root in bass", "Guitar notes" })
+            check (shown (text), (juce::String ("reharm: always there: ") + text).toRawUTF8());
+        check (! shown ("More") && ! shown ("Use it"), "reharm: no More button");
+        strip->onClick (1);
+        pump (40);
+        picture ("substitutions");
+        auto cardFor = [&] (const juce::String& name) -> juce::TextButton*
+        {
+            return findComp<juce::TextButton> (panel, [&] (auto& b) { return b.isVisible() && b.getButtonText() == name && b.getTooltip().contains ("Left click = use it"); });
+        };
+        auto chords = [&]
+        {
+            juce::StringArray names;
+            for (auto& tc : strip->chords) names.add (juce::String (tc.chord.name (true)) + ":" + juce::String (tc.beats));
+            return names.joinIntoString (" ");
+        };
+        auto is = [&] (const juce::String& want, const char* what) { check (chords() == want, (juce::String (what) + ", got " + chords()).toRawUTF8()); };
+        auto* card = cardFor ("Db7");
+        check (card && card->getY() > strip->getBottom() && card->getY() < strip->getBottom() + 60, "the cards are right under the chords");
+        for (auto* sub : panel->getChildren())
+            if (auto* b = dynamic_cast<juce::TextButton*> (sub); b && b->isVisible())
+                check (! b->getButtonText().contains (">"), "no card has two chords");
         if (card)
         {
-            const auto originalChord = strip->chords[1].chord;
-            auto mouseEvent = [] (juce::Component* c, int clicks)
+            auto mouseEvent = [] (juce::Component* c, int clicks, juce::ModifierKeys mods = {})
             {
                 const auto pos = c->getLocalBounds().getCentre().toFloat();
                 const auto now = juce::Time::getCurrentTime();
-                return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), pos, {}, 0, 0, 0, 0, 0,
+                return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), pos, mods, 0, 0, 0, 0, 0,
                                          c, c, now, pos, now, clicks, false);
+            };
+            const juce::ModifierKeys right (juce::ModifierKeys::rightButtonModifier);
+            proc.prepareToPlay (48000.0, 512);
+            auto heard = [&]   // the notes started since the last time
+            {
+                juce::AudioBuffer<float> audio (juce::jmax (proc.getTotalNumInputChannels(), proc.getTotalNumOutputChannels()), 512);
+                int notes = 0;
+                for (int i = 0; i < 8; ++i)
+                {
+                    juce::MidiBuffer midi;
+                    audio.clear();
+                    proc.processBlock (audio, midi);
+                    for (const auto m : midi) notes += m.getMessage().isNoteOn() ? 1 : 0;
+                }
+                return notes;
             };
             juce::Component* target = card;
             target->mouseEnter (mouseEvent (target, 0));
-            auto* shape = findComp<ShapeGrid> (panel, [] (auto& grid) { return grid.isVisible(); });
+            auto* shape = findComp<ShapeGrid> (panel, [] (auto& grid) { return grid.isVisible() && grid.onRightClick == nullptr; });
             check (shape && shape->shapes.size() == 1 && shape->shapes.front().numPlayed() > 0, "hover shows a playable shape");
             target->mouseExit (mouseEvent (target, 0));
             check (shape && ! shape->isVisible(), "leaving a card hides the diagram");
-            click (card, "preview tritone");
-            check (strip->playing == 1, "single click auditions the replacement");
-            click (button (panel, "Play in context"), "context");
-            check (strip->playing == 0 && strip->chords[1].chord == originalChord, "context starts on previous chord without editing");
-            click (button (panel, "Apply suggestion"), "apply");
-            check (strip->playing == -1 && strip->chords[1].chord != originalChord, "apply stops preview and changes chord");
+
+            // Right click: only heard (and seen on the neck). Left click: used, silent.
+            heard();
+            strip->onClick (1);
+            check (heard() >= 3, "a left click on a chord of the rows plays it");
+            target->mouseDown (mouseEvent (target, 1, right));
+            target->mouseDrag (mouseEvent (target, 1, right));
+            target->mouseUp (mouseEvent (target, 1, right));
+            is ("Dm7:4 G7:4 Cmaj7:4", "a right click on a card changes nothing");
+            check (heard() >= 3 && strip->selected == 1, "but plays the chord, and the chosen chord stays chosen");
+
+            click (card, "Db7 instead of G7");
+            is ("Dm7:4 Db7:4 Cmaj7:4", "one click replaces the chord");
+            check (strip->playing < 0 && heard() == 0, "and plays nothing by itself");
+            check (cardFor ("Db7") && cardFor ("Db7")->getToggleState() && strip->selected == 1, "its card is lit, the cards stay");
+            writePng (panel->createComponentSnapshot (panel->getLocalBounds()), "reharm-clicked.jpg");
+            click (cardFor ("Bb7"), "another card");
+            is ("Dm7:4 Bb7:4 Cmaj7:4", "another card swaps it");
+            click (cardFor ("Bb7"), "the same card");
+            is ("Dm7:4 G7:4 Cmaj7:4", "the same card again takes it back");
+            click (cardFor ("+ Bdim7"), "insert Bdim7 after G7");
+            is ("Dm7:4 G7:4 Bdim7:4 Cmaj7:4", "one click inserts one chord after it");
+            click (cardFor ("Db7"), "replace too");
+            is ("Dm7:4 Db7:4 Bdim7:4 Cmaj7:4", "a chord replaced and one inserted after it");
+            click (cardFor ("+ Bdim7"), "take the inserted one back");
+            is ("Dm7:4 Db7:4 Cmaj7:4", "only the inserted one goes, the replacement stays");
+
+            // After the last chord (before the first one again): the ii, then the V, each on its own.
+            strip->onClick (2);
+            click (cardFor ("+ Em7b5"), "insert the ii");
+            is ("Dm7:4 Db7:4 Cmaj7:4 Em7b5:4", "one chord after the last one");
+            strip->onClick (3);
+            click (cardFor ("+ A7b9"), "insert the V");
+            is ("Dm7:4 Db7:4 Cmaj7:4 Em7b5:4 A7b9:4", "the second chord of the ii-V, on its own");
             click (button (panel, "Undo"), "undo");
-            check (strip->chords[1].chord == originalChord, "undo restores original chord");
-            strip->onClick (0);
-            juce::Component* pair = findComp<juce::TextButton> (panel, [] (auto& b)
+            is ("Dm7:4 Db7:4 Cmaj7:4 Em7b5:4", "undo takes back only the last one");
+            check (strip->selected == 3 && cardFor ("+ A7b9"), "undo keeps the chord chosen, with its cards");
+            strip->onRightClick (3);
+            is ("Dm7:4 Db7:4 Cmaj7:4", "a right click deletes the chord, no other length changes");
+            check (strip->selected == -1 && ! shown ("Remove") && ! shown ("Remove last"), "nothing chosen then; no Remove buttons");
+
+            // The last chord: one comes after it. Typed chords, one at a time.
+            strip->onClick (2);
+            auto* typeAfter = findComp<juce::TextEditor> (panel, [] (auto& e) { return e.getTooltip().startsWith ("Insert your own"); });
+            auto* typeInstead = findComp<juce::TextEditor> (panel, [] (auto& e) { return e.getTooltip().startsWith ("Replace with your own"); });
+            if (typeAfter && typeInstead)
             {
-                return b.isVisible() && b.getTooltip().startsWith ("Related ii-V on chord");
-            });
-            check (pair != nullptr, "ii-V insertion available");
-            if (pair)
-            {
-                pair->mouseEnter (mouseEvent (pair, 0));
-                check (shape && shape->isVisible() && shape->shapes.size() == 2, "hover shows both ii-V shapes");
-                pair->mouseExit (mouseEvent (pair, 0));
-                click (dynamic_cast<juce::Button*> (pair), "preview ii-V");
-                click (button (panel, "Play in context"), "preview across loop");
-                check (strip->playing == 2, "insertion before first chord starts with final chord");
-                pair->mouseDoubleClick (mouseEvent (pair, 2));
-                check (strip->chords.size() == 5 && strip->playing == -1, "double-click inserts the pair once");
-                click (button (panel, "Undo"), "undo insertion");
-                check (strip->chords.size() == 3, "undo removes both inserted chords");
+                typeAfter->setText ("Fm6", false);
+                typeAfter->onReturnKey();
+                is ("Dm7:4 Db7:4 Cmaj7:4 Fm6:4", "a typed chord comes after the last one");
+                check (typeAfter->isEmpty() && strip->selected == 3, "the new chord is chosen, the box is empty again");
+                typeInstead->setText ("G/B", false);
+                typeInstead->onReturnKey();
+                is ("Dm7:4 Db7:4 Cmaj7:4 G/B:4", "a typed chord replaces");
+                typeInstead->setText ("Am D7", false);
+                typeInstead->onReturnKey();
+                is ("Dm7:4 Db7:4 Cmaj7:4 G/B:4", "two typed chords are refused");
+                typeInstead->clear();
+                // A chord inserted early moves the others along: a click in the top row still finds its own chord.
+                strip->onClick (0);
+                typeAfter->setText ("Am7", false);
+                typeAfter->onReturnKey();
+                if (auto* top = findComp<ChordStrip> (panel, [] (ChordStrip& s) { return s.title.startsWith ("Your chords"); }))
+                {
+                    top->onClick (2);
+                    check (findComp<juce::Label> (panel, [] (auto& l) { return l.isVisible() && l.getText() == "After Cmaj7"; }) != nullptr,
+                           "the top row's third chord is still Cmaj7 below");
+                }
             }
+            else check (false, "boxes for typed chords");
+
+            // Play is on: listening to a chord or a card stops it. Using a card changes the chords and Play goes on.
+            const juce::KeyPress space (juce::KeyPress::spaceKey);
+            check (ed->keyPressed (space) && button (panel, "Stop") != nullptr, "Space: Play");
+            check (ed->keyPressed (space) && button (panel, "Stop") == nullptr, "Space: Stop");
+            click (button (panel, "Play"), "play");
+            strip->onClick (0);
+            check (button (panel, "Stop") == nullptr && button (panel, "Play") != nullptr, "a click on a chord stops Play");
+            click (button (panel, "Play"), "play");
+            if (auto* ideaRow = findComp<ChordStrip> (panel, [] (ChordStrip& s) { return s.ideaCards; }))
+                ideaRow->onRightClick (0);
+            check (button (panel, "Stop") == nullptr, "listening to a card stops Play");
+            strip->onClick (0);
+            click (button (panel, "Play"), "play");
+            if (auto* any = findComp<juce::TextButton> (panel, [] (auto& b) { return b.isVisible() && b.getButtonText().startsWith ("+ "); }))
+                click (any, "insert while playing");
+            check (button (panel, "Stop") != nullptr, "Play goes on after a click on a card");
+            click (button (panel, "Stop"), "stop");
+
+            // Reharmonize brings another version with every press.
+            panel->setProgression ("C G Am F");
+            click (button (panel, "Reharmonize"), "reharmonize");
+            const auto one = chords();
+            click (button (panel, "Reharmonize"), "reharmonize again");
+            check (chords() != one, "Reharmonize: another version with every press");
+
+            // Next chord ideas and the Tonnetz: right click = hear, left click = add at the end. The changes made stay.
+            strip->onClick (-1);
+            auto* ideas = findComp<ChordStrip> (panel, [] (ChordStrip& s) { return s.ideaCards; });
+            check (ideas && ideas->chords.size() == 4, "ideas for the next chord are there at once");
+            if (auto* map = findComp<TonnetzView> (panel, [] (auto&) { return true; }); map && ideas)
+            {
+                strip->onClick (0);
+                const auto row = chords();
+                heard();
+                const int y = ideas->getY();
+                auto at = [&] (juce::Component* c, juce::Point<float> p, juce::ModifierKeys mods, int clicks = 1)
+                {
+                    const auto now = juce::Time::getCurrentTime();
+                    c->mouseDown (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), p, mods, 0, 0, 0, 0, 0, c, c, now, p, now, clicks, false));
+                };
+                const juce::ModifierKeys left (juce::ModifierKeys::leftButtonModifier);
+                const auto idea = ideas->cardArea (1).getCentre().toFloat();
+                at (ideas, idea, right);
+                check (chords() == row && heard() >= 3 && ideas->selected == 1, "a right click on an idea plays it and changes nothing");
+                check (strip->selected == 0 && ideas->getY() == y, "nothing moves under the mouse");
+                const auto name = juce::String (chordNameInKey (ideas->chords[1].chord, ideas->key));
+                at (ideas, idea, left);
+                at (ideas, idea, left, 2);
+                check (chords().startsWith (row + " ") && strip->chords.size() == juce::StringArray::fromTokens (row, " ", "").size() + 1
+                           && juce::String (chordNameInKey (strip->chords.back().chord, strip->key)) == name && heard() == 0,
+                       "a left click (also a fast double one) adds it once, silent, and keeps the changes");
+                check (strip->selected == 0, "the chosen chord stays chosen");
+                const auto longer = chords();
+                const auto middle = map->getLocalBounds().getCentre().toFloat();
+                at (map, middle, right);
+                check (chords() == longer && heard() >= 3, "Tonnetz: a right click plays the chord");
+                at (map, middle, left);
+                check (chords().startsWith (longer + " ") && heard() == 0, "Tonnetz: a left click adds it");
+                click (button (panel, "Undo"), "undo");
+                is (longer, "undo takes the Tonnetz chord back");
+                click (button (panel, "Undo"), "undo");
+                is (row, "undo takes the idea back");
+            }
+            else check (false, "ideas and Tonnetz");
+            // Cards dragged to another place: they follow the mouse, the others make room, then all ease into place.
+            {
+                panel->setProgression ("C G:2 Am F");
+                strip->onClick (0);
+                click (findComp<juce::TextButton> (panel, [] (auto& b) { return b.isVisible() && b.getButtonText().startsWith ("+ "); }), "insert after C");
+                const auto inserted = juce::String (strip->chords[1].chord.name (true)) + ":4";
+                is ("C:4 " + inserted + " G:2 Am:4 F:4", "a chord inserted after C");
+                auto drag = [&] (ChordStrip* s, int from, juce::Point<float> to, bool drop = true)
+                {
+                    const auto now = juce::Time::getCurrentTime();
+                    const auto down = s->cardArea (from).getCentre().toFloat();
+                    auto event = [&] (juce::Point<float> p)
+                    {
+                        return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), p, juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
+                                                 0, 0, 0, 0, 0, s, s, now, down, now, 1, p != down);
+                    };
+                    s->mouseDown (event (down));
+                    s->mouseDrag (event (down + (to - down) * 0.5f));
+                    s->mouseDrag (event (to));
+                    if (drop) s->mouseUp (event (to));
+                    return event (to);
+                };
+                auto rightEnd = [&] (ChordStrip* s) { return juce::Point<float> ((float) s->getWidth() - 3.0f, 50.0f); };
+                const auto last = strip->cardArea (4);
+                const auto up = drag (strip, 2, rightEnd (strip), false);
+                check (strip->cardArea (2).getX() > last.getX(), "the dragged card follows the mouse");
+                pump (400);
+                check (strip->cardArea (4).getRight() < last.getRight() - 20, "the others make room");
+                writePng (strip->createComponentSnapshot (strip->getLocalBounds()), "reharm-drag.jpg");
+                strip->mouseUp (up);
+                is ("C:4 " + inserted + " Am:4 F:4 G:2", "New chords: G dragged to the end, every length stays");
+                const int early = strip->cardArea (4).getX();
+                pump (500);
+                check (early != strip->cardArea (4).getX() && strip->cardArea (4).getRight() >= strip->getWidth() - 8, "it eases into its place");
+                check (strip->selected == 4 && proc.reharmInput == "C G:2 Am F", "it stays chosen, the top row does not change");
+                click (button (panel, "Undo"), "undo");
+                is ("C:4 " + inserted + " G:2 Am:4 F:4", "undo of the move");
+                auto* top = findComp<ChordStrip> (panel, [] (ChordStrip& s) { return s.title.startsWith ("Your chords"); });
+                drag (top, 0, rightEnd (top));
+                check (proc.reharmInput == "G:2 Am F C", ("Your chords: C dragged to the end, got " + proc.reharmInput).toRawUTF8());
+                is ("G:2 Am:4 F:4 C:4 " + inserted, "below, C goes along with the chord inserted after it");
+                pump (400);
+                drag (top, 3, { 3.0f, 50.0f });
+                check (proc.reharmInput == "C G:2 Am F", "and back to the front");
+                is ("C:4 " + inserted + " G:2 Am:4 F:4", "below too");
+                pump (400);
+                drag (top, 1, top->cardArea (1).getCentre().toFloat() + juce::Point<float> (3.0f, 0.0f));
+                check (proc.reharmInput == "C G:2 Am F", "a small wobble moves nothing");
+                // Right click = delete. Top row: the chord below goes too, an inserted one stays. Bottom row: only there.
+                strip->onClick (4);
+                heard();
+                top->mouseDown (mouseEvent (top, 1, right));
+                check (proc.reharmInput == "C G:2 F", ("right click deletes Am in the top row, got " + proc.reharmInput).toRawUTF8());
+                is ("C:4 " + inserted + " G:2 F:4", "and below");
+                check (strip->selected == 3 && heard() == 0, "F stays chosen, nothing sounds");
+                strip->onRightClick (0);
+                is (inserted + " G:2 F:4", "right click in New chords deletes C there");
+                check (proc.reharmInput == "C G:2 F", "Your chords stay");
+                top->onClick (2);
+                check (findComp<juce::Label> (panel, [] (auto& l) { return l.isVisible() && l.getText() == "After F"; }) != nullptr, "the top row still finds its chord below");
+                for (int i = 0; i < 2; ++i) click (button (panel, "Undo"), "undo");
+                is ("C:4 " + inserted + " G:2 Am:4 F:4", "undo brings both back");
+                for (int i = 0; i < 4; ++i) top->onRightClick (0);
+                check (proc.reharmInput.isEmpty() && strip->chords.size() <= 1, "every chord can be deleted");
+                panel->setProgression ("C G Am F");
+                click (button (panel, "Reharmonize"), "reharmonize");
+                strip->onClick (-1);
+                pump (60);
+            }
+
+            // Shift + click on the neck: letting go of Shift adds the chord (the editor's timer sees that no Shift is held).
+            {
+                const auto row = chords();
+                const juce::ModifierKeys shift (juce::ModifierKeys::shiftModifier | juce::ModifierKeys::leftButtonModifier), plain (juce::ModifierKeys::leftButtonModifier);
+                auto press = [&] (int string, int fret, double slide = 0.0)
+                {
+                    panel->fretPressed ({ string, fret }, shift);
+                    if (slide != 0.0) panel->fretDragged ({ string, fret }, slide);
+                    panel->fretReleased();
+                };
+                auto shape = [&] { return juce::String (gl::voicingToText (panel->topShape ((int) strip->chords.size() - 1))); };
+                panel->fretPressed ({ 1, 1 }, plain);
+                panel->fretReleased();
+                panel->timerTick();
+                is (row, "a click without Shift only sounds");
+                strip->onClick (0);   // a chord on the neck, and Play on
+                click (button (panel, "Play"), "play");
+                check (panel->marks().size() > 2 && ! panel->chordLayer().empty(), "the neck and the piano show the chord");
+                press (4, 3);
+                check (button (panel, "Stop") == nullptr, "Shift + click stops Play");
+                check (panel->marks().size() == 1 && panel->chordLayer().empty(), "Shift + click: only the chosen note is on the neck");
+                press (3, 2); press (2, 0); press (1, 1);
+                check (panel->marks().size() == 4, "4 notes chosen, 4 on the neck");
+                panel->timerTick();
+                is (row + " C:4", "Shift + clicks: C");
+                {
+                    std::set<std::pair<int, int>> onNeck, wanted;
+                    for (const auto& m : panel->marks()) onNeck.insert ({ m.pos.string, m.pos.fret });
+                    for (auto p : panel->topShape ((int) strip->chords.size() - 1).positions()) wanted.insert ({ p.string, p.fret });
+                    check (onNeck == wanted, "then the neck shows the chord just added");
+                }
+                strip->onClick (-1);
+                check (shape().endsWith ("x3201x"), ("the chord keeps the clicked notes, got " + shape()).toRawUTF8());
+                // Am at the 5th fret; its A on the high string slides down to G: Am, then Am7 (or C6).
+                press (5, 5); press (4, 7); press (3, 7); press (2, 5); press (1, 5); press (0, 5, -2.0);
+                panel->timerTick();
+                check (chords().startsWith (row + " C:4 Am:4 Am7") && strip->chords.back().beats == 4.0, ("a slide in the chord adds the second chord too, got " + chords()).toRawUTF8());
+                check (gl::Voicing { strip->chords.back().frets }.lowestFrettedFret() >= 3, ("it stays at its place on the neck, got " + shape()).toRawUTF8());
+                // One note taken out again: no chord, nothing is added.
+                const auto three = chords();
+                press (4, 3); press (4, 3);
+                panel->timerTick();
+                is (three, "a second Shift + click takes the note out");
+
+                // Its other fingerings: right click = hear, left click = use. They stay after a project was saved and opened.
+                strip->onClick ((int) strip->chords.size() - 2);
+                auto* others = findComp<ShapeGrid> (panel, [&] (ShapeGrid& s) { return s.isVisible() && s.onRightClick != nullptr; });
+                check (others && others->shapes.size() >= 6 && others->selected >= 0, "the chosen chord shows its other fingerings");
+                if (others)
+                {
+                    const int other = others->selected == 0 ? 1 : 0;
+                    const auto wanted = others->shapes[(size_t) other];
+                    const auto now = strip->chords[strip->chords.size() - 2].frets;
+                    heard();
+                    others->onRightClick (other);
+                    check (heard() >= 3 && strip->chords[strip->chords.size() - 2].frets == now, "a right click on a fingering plays it");
+                    others->onClick (other);
+                    check (strip->chords[strip->chords.size() - 2].frets == wanted.frets && heard() == 0, "a left click uses it, silent");
+                    is (three, "the chords stay the same");
+                    writePng (panel->createComponentSnapshot (panel->getLocalBounds()), "reharm-shapes.jpg");
+                    juce::MemoryBlock saved;
+                    proc.getStateInformation (saved);
+                    GuitarLabProcessor again;
+                    again.setStateInformation (saved.getData(), (int) saved.getSize());
+                    check (again.reharmShapes == proc.reharmShapes && proc.reharmShapes.containsAnyOf ("0123456789"), "the fingerings are saved with the project");
+                    click (button (panel, "Undo"), "undo");
+                    check (strip->chords[strip->chords.size() - 2].frets == now, "undo brings the fingering back");
+                }
+                for (int i = 0; i < 3; ++i) click (button (panel, "Undo"), "undo");
+                is (row, "undo takes the three chords back, one by one");
+
+                // Exactly the clicked frets, also when a chord note is missing (C E Bb), when the name has a comma (C(b9,no3)) and
+                // when the notes have no name at all (C.E, C.E.A#.B). Beside it: the shape most guitarists use.
+                {
+                    using Spots = std::vector<std::pair<int, int>>;   // string, fret
+                    struct Case { const char* name; Spots spots; const char* suggested; };
+                    for (const auto& [name, spots, suggested] : { Case { "C", { { 4, 3 }, { 3, 2 }, { 2, 0 } }, "x32010" },
+                                                                  Case { "C7", { { 4, 3 }, { 3, 2 }, { 2, 3 } }, "" },
+                                                                  Case { "C", { { 5, 8 }, { 3, 10 }, { 2, 9 }, { 1, 8 } }, "" },
+                                                                  Case { "", { { 4, 3 }, { 3, 2 }, { 1, 3 } }, "" },
+                                                                  Case { "C(b9,no3)", { { 4, 3 }, { 3, 5 }, { 2, 6 } }, "" },
+                                                                  Case { "C.E", { { 4, 3 }, { 3, 2 } }, "" },
+                                                                  Case { "", { { 4, 3 }, { 3, 2 }, { 2, 3 }, { 1, 0 } }, "" } })
+                    {
+                        std::vector<int> wanted ((size_t) proc.instrument.numStrings(), gl::kMuted);
+                        for (auto [s, f] : spots) { press (s, f); wanted[(size_t) s] = f; }
+                        const auto count = strip->chords.size();
+                        panel->timerTick();
+                        const auto got = juce::String (strip->chords.back().chord.name());
+                        const auto what = got + " " + juce::String (gl::voicingToText (gl::Voicing { wanted })) + ", got " + shape();
+                        printf ("   chord from the neck: %s\n", what.toRawUTF8());
+                        check (strip->chords.size() == count + 1 && (*name == 0 || got == name), ("a chord is added: " + what).toRawUTF8());
+                        check (panel->topShape ((int) count).frets == wanted, ("kept as clicked: " + what).toRawUTF8());
+                        strip->onClick ((int) count);
+                        auto* cards = findComp<ShapeGrid> (panel, [] (ShapeGrid& s) { return s.isVisible() && s.onRightClick != nullptr; });
+                        check (cards && cards->selected == 0 && cards->shapes[0].frets == wanted && cards->kinds[0] == "Your fingering",
+                               ("its diagram is first and lit: " + what).toRawUTF8());
+                        if (cards && *suggested != 0)
+                        {
+                            check (cards->kinds[1] == "Suggested" && juce::String (gl::voicingToText (cards->shapes[1])).endsWith (suggested), "then the suggested shape");
+                            writePng (panel->createComponentSnapshot (panel->getLocalBounds()), "reharm-yours.jpg");
+                            const auto other = cards->shapes[1].frets;
+                            cards->onClick (1);
+                            check (panel->topShape ((int) count).frets == other && cards->selected == 1 && cards->shapes[0].frets == wanted, "the suggested shape in use, yours is still there");
+                            juce::MemoryBlock saved;
+                            proc.getStateInformation (saved);
+                            auto again = std::make_unique<GuitarLabProcessor>();   // not on the stack: it is big
+                            again->setStateInformation (saved.getData(), (int) saved.getSize());
+                            check (again->reharmShapes == proc.reharmShapes && proc.reharmShapes.containsChar ('/'), "both are saved with the project");
+                            cards->onClick (0);
+                            check (panel->topShape ((int) count).frets == wanted, "and back to yours");
+                            click (button (panel, "Undo"), "undo");
+                            click (button (panel, "Undo"), "undo");
+                        }
+                        click (button (panel, "Undo"), "undo");
+                    }
+                    is (row, "undo takes the chords from the neck back");
+                    press (4, 3); press (2, 5);
+                    panel->timerTick();
+                    is (row, "one note twice is no chord");
+
+                    // Many chords: no limit.
+                    juce::StringArray many;
+                    for (int i = 0; i < 200; ++i) many.add (i % 2 ? "G7" : "Cmaj7");
+                    panel->setProgression (many.joinIntoString (" ").toStdString());
+                    check (strip->chords.size() == 200, "200 chords fit");
+                    many.removeRange (24, 200);
+                    panel->setProgression (many.joinIntoString (" ").toStdString());
+                    writePng (panel->createComponentSnapshot (panel->getLocalBounds()), "reharm-24.jpg");
+                    click (button (panel, "Undo"), "undo");
+                    click (button (panel, "Undo"), "undo");
+                    is (row, "undo: back from many chords");
+                }
+
+                // Guitar notes: Enter adds them.
+                auto* guitar = findComp<juce::ToggleButton> (panel, [] (auto& b) { return b.getButtonText() == "Guitar notes"; });
+                guitar->setToggleState (true, juce::dontSendNotification);
+                panel->guitarNote (5, 0, -1); panel->guitarNote (4, 2, -1); panel->guitarNote (3, 2, -1); panel->guitarNote (2, 0, -1);
+                check (ed->keyPressed (juce::KeyPress (juce::KeyPress::returnKey)), "Enter is taken");
+                is (row + " Em:4", "Guitar notes: Enter adds the chord");
+                click (button (panel, "Undo"), "undo");
+                guitar->setToggleState (false, juce::dontSendNotification);
+                strip->onClick (-1);
+            }
+            check (! shown ("Add chord") && ! shown ("Next voicing"), "no Add chord and no Next voicing button");
+            pump (60);
+            for (int width : { 1088, 1300 })
+            {
+                const auto old = panel->getBounds();
+                panel->setBounds (old.withSize (width, panel->heightFor (width)));
+                writePng (panel->createComponentSnapshot (panel->getLocalBounds()), "reharm-all-" + juce::String (width) + ".jpg");
+                panel->setBounds (old);
+            }
+            click (button (panel, "Reset"), "reset");
+            is ("C:4 G:4 Am:4 F:4", "Reset");
+            if (auto* list = findComp<juce::ListBox> (panel, [] (auto&) { return true; }))
+            {
+                heard();
+                list->getListBoxModel()->listBoxItemClicked (0, mouseEvent (list, 1, right));
+                is ("C:4 G:4 Am:4 F:4", "a right click in the list changes nothing");
+                check (heard() >= 3, "but plays the chord");
+                list->getListBoxModel()->listBoxItemClicked (0, mouseEvent (list, 1));
+                check (chords() != "C:4 G:4 Am:4 F:4" && strip->selected >= 0, "one click in the list of all changes uses it");
+                click (button (panel, "Undo"), "undo");
+                is ("C:4 G:4 Am:4 F:4", "undo of the list");
+            }
+            strip->onClick (-1);
         }
         }
         if (runs (3))
@@ -2788,7 +3198,7 @@ int main (int argc, char** argv)
     if (auto* amount = findComp<juce::Slider> (root, [] (juce::Slider& s) { return s.getMaximum() == 100.0 && s.getTextValueSuffix() == " %"; }))
         amount->setValue (85, juce::sendNotificationSync);
     click (button (root, "Reharmonize"), "Reharmonize");
-    if (auto* strip = findComp<ChordStrip> (root, [] (ChordStrip& s) { return s.title.startsWith ("Reharmonized"); }))
+    if (auto* strip = findComp<ChordStrip> (root, [] (ChordStrip& s) { return s.title.startsWith ("New chords"); }))
         if (strip->onClick) strip->onClick (1);
     writePng (snap (*root), "05-reharm-lab.png");
     writePng (snap (*root), "m-reharm.png", { 0, 284, 1320, 508 });
@@ -2997,8 +3407,8 @@ int main (int argc, char** argv)
         input->setText ("Imaj7 vi7 ii7 V7", false);
         if (input->onReturnKey) input->onReturnKey();
     }
-    click (button (root, "New idea"), "New idea");
-    if (auto* strip = findComp<ChordStrip> (root, [] (ChordStrip& s) { return s.title.startsWith ("Reharmonized"); }))
+    click (button (root, "Reharmonize"), "Reharmonize");
+    if (auto* strip = findComp<ChordStrip> (root, [] (ChordStrip& s) { return s.title.startsWith ("New chords"); }))
         if (strip->onClick) strip->onClick (1);
     writePng (snap (*root), "10-8-string-drop-e-reharm.png");
 

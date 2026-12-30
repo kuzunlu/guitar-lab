@@ -15,6 +15,9 @@ namespace gl
         bool   substituted = false; // true when the reharm engine created or changed it
         std::string reason;         // short explanation, empty for original chords
         std::string text;           // the chord as the user typed it ("vi", "Em7"), empty for engine chords
+        std::vector<int> frets;     // the fingering it was entered with on the neck (like Voicing::frets), empty = any
+        int from = -1;              // which typed chord it is, or stands for (-1 = inserted)
+        std::vector<int> entered {};   // as clicked on the neck: stays when another fingering is chosen (then frets differ)
     };
 
     enum class SubKind
@@ -37,8 +40,8 @@ namespace gl
     {
         SubKind kind;
         int     index = 0;            // chord the suggestion acts on
-        bool    insertsBefore = false;// true: new chords are inserted BEFORE chord[index] and steal half its time
-        std::vector<TimedChord> replacement; // chords that take the place of chord[index] (or are inserted)
+        bool    insertsBefore = false;// true: new chords are inserted BEFORE chord[index], as long as the chord before it (no other length changes)
+        std::vector<TimedChord> replacement; // the chord that takes the place of chord[index] (or is inserted): always one
         std::string explanation;
     };
 
@@ -47,6 +50,8 @@ namespace gl
 
     // Applies one suggestion. Returns the new progression.
     std::vector<TimedChord> applySuggestion (const std::vector<TimedChord>& progression, const Suggestion& s);
+    // Several at once, at most one per index (a chord replaced and another one inserted after it).
+    std::vector<TimedChord> applySuggestions (const std::vector<TimedChord>& progression, const std::vector<Suggestion>& list);
 
     struct ReharmOptions
     {

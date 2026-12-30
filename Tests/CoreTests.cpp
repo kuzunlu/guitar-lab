@@ -1180,16 +1180,45 @@ static void testReharm()
         if (s.kind == SubKind::PassingDiminished) passingDim = true;
     }
     check (tritone, "G -> Db7 tritone sub found");
+    for (auto& s : subs)
+        check (s.explanation.find (chordNameInKey (s.replacement[0].chord, c)) != std::string::npos, "the reason spells the chord like its card: " + s.explanation);
     check (borrowedIv, "F -> Fm borrowed found");
     check (passingDim, "passing diminished found");
 
-    // Insertions keep the total length the same.
+    // No chord's length ever changes: an inserted chord brings its own time (as long as the chord before it).
     for (auto& s : subs)
     {
         auto result = applySuggestion (prog, s);
         double total = 0;
         for (auto& t : result) total += t.beats;
-        check (std::abs (total - 16.0) < 1e-9, "total length stays 16 beats after " + subKindName (s.kind));
+        check (std::abs (total - (s.insertsBefore ? 20.0 : 16.0)) < 1e-9, "no other length changes after " + subKindName (s.kind));
+    }
+
+    // One chord at a time: no suggestion brings two chords. The whole ii-V is two insertions, one after the other.
+    for (const char* text : { "I V vi IV", "Dm7 G7 Cmaj7", "Am Dm E7 Am", "C F G7 C", "C:2 G:1 Am F/A", "Bdim C Bb7 Eb" })
+        for (bool minor : { false, true })
+            for (auto& s : findSuggestions (parseTimedProgression (text, { 0, minor }), { 0, minor }))
+                check (s.replacement.size() == 1, "one chord per suggestion: " + s.explanation);
+    {
+        auto insert = [&] (const std::vector<TimedChord>& p, int before, const std::string& name)
+        {
+            for (auto& s : findSuggestions (p, c))
+                if (s.insertsBefore && s.index == before && s.replacement[0].chord.name() == name) return applySuggestion (p, s);
+            check (false, "insert " + name);
+            return p;
+        };
+        auto two = insert (parseTimedProgression ("F C", c), 1, "Dm7");
+        two = insert (two, 2, "G7");
+        checkEq (progressionToText (two, false), std::string ("F Dm7 G7 C"), "a ii-V in two separate insertions");
+        checkEq (progressionToText (insert (parseTimedProgression ("C G7", c), 1, "Dm7"), false), std::string ("C Dm7 G7"), "the ii before a dominant");
+        checkEq (progressionToText (insert (parseTimedProgression ("C:2 G7", c), 1, "Dm7"), false), std::string ("C:2 Dm7:2 G7"), "an inserted chord is as long as the one before it");
+        // A chord replaced and another inserted after it, together.
+        const auto dg = parseTimedProgression ("Dm7 G7 Cmaj7", c);
+        std::vector<Suggestion> both;
+        for (auto& s : findSuggestions (dg, c))
+            if ((s.kind == SubKind::TritoneSub && s.index == 1) || (s.kind == SubKind::PassingDiminished && s.index == 0)) both.push_back (s);
+        checkEq ((int) both.size(), 2, "a replacement and an insertion found");
+        checkEq (progressionToText (applySuggestions (dg, both), true), std::string ("Dm7 Db7 Cmaj7 Dbdim7"), "both applied at once");
     }
 
     ReharmOptions all;
@@ -1632,6 +1661,53 @@ static void testVoicings()
     check (! g7.empty(), "G7 voicings on 8-string");
 
     Key c { 0, false };
+    // Easy first (Reharm Lab): the open chord, then the usual barre shapes. Also in a row next to a barre chord.
+    {
+        auto easy = VoicingOptions {};
+        easy.easyFirst = true;
+        easy.maxFret = 10;
+        for (const auto& [name, shape] : std::vector<std::pair<const char*, const char*>> {
+                 { "C", "x32010" }, { "G", "320003" }, { "Am", "x02210" }, { "F", "133211" }, { "Bm", "x24432" }, { "G7", "320001" }, { "C/E", "032013" } })
+            checkEq (voicingToText (findVoicings (parseTimedProgression (name, c).front().chord, g, easy, 1).front()), std::string (shape), std::string ("easy first: ") + name);
+        std::string row;
+        std::vector<Chord> chords;
+        for (const auto& tc : parseTimedProgression ("C Fm7 Bb7 C", c)) chords.push_back (tc.chord);
+        for (const auto& v : voiceLead (chords, g, easy, 3)) row += voicingToText (v) + " ";
+        checkEq (row, std::string ("x32010 131111 x13131 x32010 "), "easy first: open chords stay open next to barre chords");
+
+        std::vector<Voicing> list { { { 8, 8, 9, 10, 10, 8 } }, { { 0, 2, 2, 2, 0, kMuted } }, { { 5, 5, 6, 7, kMuted, kMuted } } };
+        std::stable_sort (list.begin(), list.end(), easierToPlay);
+        checkEq (voicingToText (list.front()), std::string ("x02220"), "chord shapes: the open chord first");
+    }
+    // Commas inside ( ), and notes without a chord name.
+    {
+        checkEq (progressionToText (parseTimedProgression ("C(b9,no3), G7(b9,b13):2 Am", c), false), std::string ("C(b9,no3) G7(b9,b13):2 Am"), "a comma in a chord name");
+        const auto own = parseTimedProgression ("C.E.F#:2 G.B Am", c);
+        checkEq ((int) own.size(), 3, "notes with dots are one chord");
+        if (own.size() == 3)
+        {
+            check (own[0].chord.root == 0 && own[0].chord.intervals() == std::vector<int> { 0, 4, 6 } && own[0].beats == 2.0, "C.E.F#: its notes");
+            checkEq (own[0].chord.name(), std::string ("C.E.F#"), "its name");
+            checkEq (romanLabel (own[1].chord, c), std::string ("V"), "its degree");
+            check (! findVoicings (own[0].chord, g, VoicingOptions {}, 4).empty(), "it has shapes");
+        }
+        for (const char* bad : { "C.", "C.X", "C..E", "C.C" }) check (parseTimedProgression (bad, c).empty(), "not notes with dots");
+    }
+    // A chord entered on the neck: the better shape at the same place.
+    {
+        auto entered = [&] (const char* name, std::vector<int> highToLow)
+        {
+            return voicingToText (bestFingering (parseTimedProgression (name, c).front().chord, { highToLow }, g));
+        };
+        const int x = kMuted;
+        checkEq (entered ("C", { x, 1, 0, 2, 3, x }), std::string ("x32010"), "entered: a part of the open C becomes the whole one");
+        checkEq (entered ("C", { x, 5, 5, 5, 3, x }), std::string ("x35553"), "entered: a part of a barre C becomes the whole one, at the same place");
+        checkEq (entered ("C", { 8, 8, 9, 10, 10, 8 }), std::string ("8(10)(10)988"), "entered: a usual shape stays");
+        const auto far = bestFingering (parseTimedProgression ("C", c).front().chord, { { x, x, x, 10, 7, x } }, g);
+        check (playsChord (far, parseTimedProgression ("C", c).front().chord, g) && far.lowestFrettedFret() >= 5 && far.highestFret() <= 12,
+               "entered: notes missing -> a complete chord near them (" + voicingToText (far) + ")");
+    }
+
     auto led = voiceLead (parseProgression ("ii7 V7 Imaj7", c), g, opt);
     checkEq ((int) led.size(), 3, "voice leading returns one voicing per chord");
 }
@@ -5484,6 +5560,19 @@ static void testSongChords()
     check (std::abs (0.25 + secondsOf (one, 900.0) - even.beats[900]) < 0.04, "song tab: no drift over a long song");
     check (one.written == 2 && one.leftOut == 1, "song tab: a name that is no chord is left out");
     check (songToPhrase (even, guitar, 8).phrase.barCount() <= 8, "song tab: at most so many bars");
+    {
+        // The longest phrase: its last 64th is saved, read and played at exactly its place.
+        Phrase p;
+        p.lengthBeats = p.barStart (kMaxPhraseBars);
+        NoteEvent n;
+        n.string = 2; n.fret = 7; n.start = p.lengthBeats - 1.0 / 16.0; n.length = 1.0 / 16.0;
+        p.notes.push_back (n);
+        const auto back = phraseFromText (phraseToText (p));
+        check (kMaxPhraseBars == 2048 && back.barCount() == 2048 && back.notes.size() == 1 && back.notes[0].start == 8191.9375, "longest phrase: saved and read exactly");
+        const auto events = renderPhrase (back, guitar, MidiSettings {}, 300.0);
+        check (std::any_of (events.begin(), events.end(), [] (const MidiEvent& e) { return (e.data[0] & 0xF0) == 0x90 && e.data[2] > 0 && e.beat == 8191.9375; }),
+               "longest phrase: its last note plays at its place");
+    }
 
     // Changes by hand.
     auto e = even;

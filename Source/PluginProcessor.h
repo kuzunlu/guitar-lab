@@ -114,6 +114,7 @@ public:
 
     // Text fields that are saved with the project.
     juce::String reharmInput { "I V vi IV" };
+    juce::String reharmShapes;   // the fingerings of its chords entered on the neck: "3,1,0,2,3,-1" (high string first) per chord, "|" between
 
     // Everything the window shows that is not a parameter (open tab, window size, the choices in every panel).
     // The window is deleted when a DAW hides it; the panels keep their state here (UI/UiMemory.h). Message thread only.
@@ -127,7 +128,6 @@ public:
         juce::String reharmFor;                  // input, key and tuning the result below belongs to
         std::vector<gl::TimedChord> reharmResult;
         std::vector<gl::Voicing> reharmVoicings;
-        std::vector<int> reharmVoicingChoice;
         gl::Voicing reharmShown;
         int  reharmShownRoot = -1;               // root of reharmShown when it is not the chosen card or idea (Tonnetz, Play)
         bool reharmSelectedInResult = true;
@@ -143,7 +143,7 @@ public:
             bool keyMinor = false;
             std::vector<gl::TimedChord> result;
             std::vector<gl::Voicing> voicings;
-            std::vector<int> voicingChoice;
+            juce::String shapes;    // reharmShapes
         };
 
         // Trainer

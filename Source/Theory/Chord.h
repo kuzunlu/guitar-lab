@@ -45,6 +45,7 @@ namespace gl
 
     // Parses a chord symbol like "C", "Am7", "F#m7b5", "Bbmaj7", "G7b9", "Edim7", "Dsus4", a slash chord ("G/B",
     // "Am7/G") or any other symbol the chord finder reads ("C7#11", "Ebmaj7#11", "G7alt": custom intervals).
+    // Notes without a chord name are written with dots, the lowest first: "C.E.F#" (custom intervals too).
     std::optional<Chord> parseChordSymbol (const std::string& text);
 
     // A key: tonic + major or minor (natural minor for diatonic chords).
