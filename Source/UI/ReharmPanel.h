@@ -11,6 +11,8 @@
 #include "UI/TonnetzView.h"
 #include "UI/UiMemory.h"
 
+#include <set>
+
 namespace gl
 {
     juce::String scaleText (const ScaleIdea& scale);   // "A Phrygian (A Bb C D E F G)"
@@ -27,7 +29,16 @@ namespace gl
         juce::String title;
         bool ideaCards = false;     // chord ideas: names spelled for the key, no lengths, the reason on two lines
         int playing = -1;           // the card sounding now (Play), lit
+        std::set<int> marked;       // the cards in the drawn box
+        bool emptyAt (juce::Point<float> p) const { return cardAt (p) < 0 && edgeAt (p) < 0; }
+        int  cardAt (juce::Point<float> p) const;
+        // A chord from outside is held over the row: the cards make room for it there (place -1 = none), and it is drawn in the gap.
+        int  placeAt (float x) const;
+        void makeRoom (int place, double beats = 0.0, const juce::String& name = {});
+        // The chord is in now: the cards stay where they are drawn and ease into place. Call before / after the row changes.
+        std::vector<double> startsWithRoom() const;
         std::function<void (int)> onClick;                                  // -1 = empty space
+        bool clickOnRelease = false;                                        // a card's onClick comes when the mouse lets go, and not after a drag
         std::function<void (int)> onRightClick;                             // not set = a right click is a click
         std::function<void (int)> onDoubleClick;
         std::function<void (const std::vector<double>&)> onLengthsChanged;  // new beats per chord, after a drag
@@ -49,8 +60,12 @@ namespace gl
 
     private:
         int hovered = -1;
-        juce::Rectangle<float> cardBounds (int i) const;
-        int cardAt (juce::Point<float> p) const;
+        juce::Rectangle<float> cardBounds (int i) const { return boundsAt (startOf (i), chords[(size_t) i].beats); }
+        juce::Rectangle<float> boundsAt (double start, double beats) const;
+        double totalBeats() const;                  // the whole width, with the gap
+        int gapAt = -1;                             // makeRoom
+        double gapBeats = 0.0;
+        juce::String gapName;
         int edgeAt (juce::Point<float> p) const;    // card whose right edge is under the mouse, -1 = none
 
         int dragEdge = -1;
@@ -109,6 +124,12 @@ namespace gl
         void resized() override;
         void paint (juce::Graphics&) override;
         void visibilityChanged() override;
+        // A box drawn with the mouse over the two rows marks chords (from any empty place: it hears the rows' clicks too).
+        void mouseDown (const juce::MouseEvent&) override;
+        void mouseDrag (const juce::MouseEvent&) override;
+        void mouseUp (const juce::MouseEvent&) override;
+        void paintOverChildren (juce::Graphics&) override;
+        bool keyPressed (const juce::KeyPress&) override;   // Backspace / Delete = delete the marked chords, Esc = let go; Ctrl + C, Ctrl + V
 
         Voicing topShape (int index) const;     // the shape of a chord of the top row
 
@@ -116,7 +137,6 @@ namespace gl
         // ListBoxModel ("All changes")
         int getNumRows() override;
         void paintListBoxItem (int row, juce::Graphics&, int width, int height, bool selected) override;
-        void listBoxItemClicked (int row, const juce::MouseEvent&) override;
         juce::String getTooltipForRow (int row) override;
         juce::String suggestionTip (const Suggestion& s) const;
         static constexpr int kStripsHeight = 170;   // the two chord rows together
@@ -128,37 +148,45 @@ namespace gl
         {
             juce::String kind;
             std::function<void (bool)> hover;
-            std::function<void()> onRightClick;
             void paintButton (juce::Graphics&, bool, bool) override;
             void mouseEnter (const juce::MouseEvent& e) override { TextButton::mouseEnter (e); hover (true); }
             void mouseExit (const juce::MouseEvent& e) override { TextButton::mouseExit (e); hover (false); }
             void mouseDown (const juce::MouseEvent& e) override
             {
-                if (e.mods.isPopupMenu()) onRightClick();
-                else if (e.getNumberOfClicks() == 1) TextButton::mouseDown (e);
+                if (! e.mods.isPopupMenu()) TextButton::mouseDown (e);
             }
             void mouseDrag (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) TextButton::mouseDrag (e); }
             void mouseUp (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) TextButton::mouseUp (e); }
         };
-        // Suggestion cards: right click = only hear the chord, left click = use it (silent).
-        // One click on a card changes the chord (or inserts one after it), the same click takes it back, another card
-        // of the group swaps it. `base` = the bottom row before the clicks, so the cards stay while they are compared.
-        struct Trial
-        {
-            std::vector<TimedChord> base, now;
-            std::vector<Voicing> voicings;
-            int index = -1;                         // the chord the cards are for (-1 = nothing clicked yet)
-            int replace = -1, insert = -1;          // the lit cards: places in cardSuggestions, -1 = none
-        } trial;
-        void clickSuggestion (int id);
-        void useOwnChord (bool insert);             // the typed chord: instead of the clicked one, or after it
-        void removeChord (bool resultRow, int index);        // right click on a card; top row: its chord below goes too
+        // Every card to choose from (Instead of, After, next chord ideas, Tonnetz, All changes): a click = you hear it (on release, so
+        // a drag starts silent). Held and dragged into one of the two rows = it is inserted there, and heard then. Nothing is ever replaced (the owner's rule).
+        std::optional<TimedChord> cardUnder (const juce::MouseEvent& e);
+        std::optional<TimedChord> carried;          // the pressed card's chord
+        bool carrying = false;                      // ... and it is being dragged
+        juce::Rectangle<int> ghostArea;             // the card that follows the mouse
+        int dropRow = -1, dropPlace = 0;            // 0 = Your chords, 1 = New chords, -1 = not over a row
+        void carryTo (const juce::MouseEvent& e);
+        void dropCarried();
+        double lengthAt (bool resultRow, int place) const;   // of a chord inserted there: as long as the one before it
+        int  placeBelow (int place) const;          // where a chord typed at `place` comes in the bottom row
+        int  insertTyped (int place, std::vector<TimedChord> typed, std::vector<TimedChord> row);
+        void useOwnChord();                         // the typed chord comes after the clicked one
+        // Right click on a card, or the box: these cards go, in one Undo step. Top row: the chords below go too.
+        void removeChords (std::set<int> top, std::set<int> bottom);
+        bool copyChords();           // the marked chords, else the chosen one; false = none
+        bool pasteChords();          // after the marked or chosen chord of that row, else at the end of both rows; they stay marked
+        void clearAll();                                     // every chord of both rows
+        void mark (const std::set<int>& top, const std::set<int>& bottom);
+        juce::Point<int> boxStart;
+        juce::Rectangle<int> box;                            // while it is drawn
+        bool boxPossible = false, boxDrawing = false;
         void closeGap (ChordStrip& strip, const std::vector<TimedChord>& now, std::vector<double> starts, int gone);
         void moveChord (bool resultRow, int from, int to);   // a card dragged; top row: its chord below goes along
         void showChord (int card);                  // the neck shows that chord of the bottom row
+        void showUsed (int card);                   // ... and you hear it: a click just put it there (not while Play is on: it plays it anyway)
         void playAround (int card);                 // hear that chord of the bottom row with its neighbours, once
         Voicing shapeOf (const Chord& c) const;     // the shape a card shows and plays
-        void hear (const Voicing& v, int root);     // right click: hear one chord and see it on the neck, nothing changes
+        void hear (const Voicing& v, int root);     // hear one chord and see it on the neck, nothing changes
         void hearCard (bool resultRow, int index);
         void hoverSuggestion (int card);
         void positionDiagram (juce::Rectangle<int> card, bool below);
@@ -204,9 +232,9 @@ namespace gl
         int  place (int width, bool set);           // the layout; returns its height (set = false: only counts)
 
         juce::Label inputLabel, keyLabel, amountLabel, spanLabel, areaLabel, errorLabel, suggestionsLabel, hintLabel,
-                    changeHeading, sendHeading, shapesHeading, nextHeading, tonnetzHeading, insteadLabel, afterLabel, shapeLabel;
+                    changeHeading, sendHeading, shapesHeading, nextHeading, insteadLabel, afterLabel, shapeLabel;
         ShapeGrid shapeCards;                       // the chosen chord's other fingerings
-        juce::TextEditor ownReplace, ownInsert;     // "type your own" next to the two headings
+        juce::TextEditor ownInsert;                 // "type your own" next to After
         juce::TextEditor input;
         juce::ComboBox keyRoot, keyMode;
         juce::OwnedArray<juce::ToggleButton> kindToggles;
@@ -214,7 +242,7 @@ namespace gl
         juce::ToggleButton rootBass { "Root in bass" }, openStrings { "Open strings" };
         juce::TextButton reharmButton { "Reharmonize" }, resetButton { "Reset" },
                          sendButton { "Send to phrase" },
-                         undoButton { "Undo" }, playButton { "Play" }, sendAtCursorButton { "Add at cursor" };
+                         undoButton { "Undo" }, clearButton { "Clear all" }, playButton { "Play" }, sendAtCursorButton { "Add at cursor" };
         // Play: when it started, the chord sounding (loop * 1000 + card), when that chord started, the strings still to strum
         double playStartMs = 0.0, chordStartMs = 0.0;
         int playingKey = -1;
@@ -232,12 +260,12 @@ namespace gl
 
         ChordStrip originalStrip, resultStrip, ideaStrip;
         TonnetzView tonnetz;
+        juce::ToggleButton showTonnetz { "Tonnetz" };   // off at first: the map takes much room
         juce::ListBox suggestionList { "Suggestions", this };
         juce::OwnedArray<SubCard> subCards;
         juce::TextButton contextButton { "Play in context" };
         juce::Label subReason;
-        std::vector<Suggestion> cardSuggestions;    // for the bottom row as it was before the clicks (trial.base)
-        std::vector<int> cardIds;                   // the cards shown: places in cardSuggestions, first the replacements
+        std::vector<int> cardIds;                   // the cards shown: places in suggestions, first the replacements
         int replaceCards = 0;                       // ... and how many of them are replacements
         bool playingContext = false;
         static constexpr int subHeight = 66;

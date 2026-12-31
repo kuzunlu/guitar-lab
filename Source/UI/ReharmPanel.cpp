@@ -3,6 +3,7 @@
 #include "Theory/ChordFinder.h"
 
 #include <cmath>
+#include <map>
 
 namespace gl
 {
@@ -81,26 +82,68 @@ namespace gl
     // =======================================================================
     // ChordStrip
     // =======================================================================
-    juce::Rectangle<float> ChordStrip::cardBounds (int i) const
+    double ChordStrip::totalBeats() const
     {
-        auto area = getLocalBounds().toFloat().withTrimmedTop (18.0f).reduced (2.0f);
-        double total = 0;
+        double total = gapBeats;
         for (auto& c : chords) total += c.beats;
-        if (dragEdge >= 0) total = std::max (total, dragTotal);
+        return dragEdge >= 0 ? std::max (total, dragTotal) : total;
+    }
+
+    juce::Rectangle<float> ChordStrip::boundsAt (double start, double beats) const
+    {
+        const auto area = getLocalBounds().toFloat().withTrimmedTop (18.0f).reduced (2.0f);
+        const double total = totalBeats();
         if (total <= 0) return {};
-
-        const double before = startOf (i);
-
-        const float x = area.getX() + (float) (before / total) * area.getWidth();
-        const float w = (float) (chords[(size_t) i].beats / total) * area.getWidth();
+        const float x = area.getX() + (float) (start / total) * area.getWidth();
+        const float w = (float) (beats / total) * area.getWidth();
         return { x + 2.0f, area.getY(), w - 4.0f, area.getHeight() };
+    }
+
+    int ChordStrip::placeAt (float x) const
+    {
+        // Counted without the gap, so the answer does not change while the cards make room.
+        const double beats = (x - 2.0) / std::max (1.0, getWidth() - 4.0) * (totalBeats() - gapBeats);
+        double before = 0.0;
+        int place = 0;
+        for (auto& c : chords)
+        {
+            if (before + c.beats * 0.5 > beats) break;
+            before += c.beats;
+            ++place;
+        }
+        return place;
+    }
+
+    void ChordStrip::makeRoom (int place, double beats, const juce::String& name)
+    {
+        if (place < 0) beats = 0.0;
+        if (place == gapAt && beats == gapBeats) return;
+        auto from = starts();
+        const double old = totalBeats();
+        gapAt = place;
+        gapBeats = beats;
+        gapName = name;
+        for (auto& s : from) s *= totalBeats() / std::max (0.001, old);   // the row is as wide as before
+        slideFrom (from);
+    }
+
+    std::vector<double> ChordStrip::startsWithRoom() const
+    {
+        auto from = starts();
+        if (gapAt >= 0 && gapAt <= (int) from.size())
+        {
+            double before = 0.0;
+            for (int k = 0; k < gapAt; ++k) before += chords[(size_t) k].beats;
+            from.insert (from.begin() + gapAt, before);
+        }
+        return from;
     }
 
     double ChordStrip::placeOf (int i) const
     {
         double before = 0;
         for (int k = 0; k < i; ++k) before += chords[(size_t) k].beats;
-        return before;
+        return gapAt >= 0 && i >= gapAt ? before + gapBeats : before;
     }
 
     double ChordStrip::startOf (int i) const
@@ -171,6 +214,18 @@ namespace gl
         for (int i = 0; i < (int) chords.size(); ++i) if (i != moving) order.push_back (i);
         if (moving >= 0 && moving < (int) chords.size()) order.push_back (moving);
         const bool moves = sliding();
+        if (gapAt >= 0)   // here the held chord goes in
+        {
+            double before = 0.0;
+            for (int k = 0; k < std::min (gapAt, (int) chords.size()); ++k) before += chords[(size_t) k].beats;
+            const auto r = boundsAt (before, gapBeats);
+            g.setColour (theme::accent.withAlpha (0.14f));
+            g.fillRoundedRectangle (r, 5.0f);
+            g.setColour (theme::accent);
+            g.drawRoundedRectangle (r.reduced (1.0f), 5.0f, 2.0f);
+            g.setFont (juce::FontOptions (r.getWidth() < 64 ? 13.0f : 18.0f, juce::Font::bold));
+            g.drawText (gapName, r, juce::Justification::centred, true);
+        }
         for (int i : order)
         {
             const auto& tc = chords[(size_t) i];
@@ -188,8 +243,13 @@ namespace gl
                 g.setColour (theme::sounding.withAlpha (0.22f));
                 g.fillRoundedRectangle (r, 5.0f);
             }
-            g.setColour (i == selected ? theme::sounding : (tc.substituted ? theme::accent : theme::panelLight.brighter (0.3f)));
-            g.drawRoundedRectangle (r.reduced (0.5f), 5.0f, i == selected ? 2.5f : 1.0f);
+            if (marked.count (i))   // in the box, as in Play & Write
+            {
+                g.setColour (theme::accent.withAlpha (0.30f));
+                g.fillRoundedRectangle (r, 5.0f);
+            }
+            g.setColour (i == selected ? theme::sounding : (marked.count (i) || tc.substituted ? theme::accent : theme::panelLight.brighter (0.3f)));
+            g.drawRoundedRectangle (r.reduced (0.5f), 5.0f, i == selected || marked.count (i) ? 2.5f : 1.0f);
 
             const bool narrow = r.getWidth() < 64;
             g.setColour (theme::text);
@@ -274,14 +334,14 @@ namespace gl
             return;
         }
         held = cardAt (e.position);
-        if (onClick && e.getNumberOfClicks() < 2)   // the second click of a double-click is the double-click
-            onClick (cardAt (e.position));
+        if (e.getNumberOfClicks() >= 2) return;     // the second click of a double-click is the double-click
+        if (onClick && ! (held >= 0 && clickOnRelease)) onClick (held);
     }
 
     void ChordStrip::mouseDrag (const juce::MouseEvent& e)
     {
         const int count = (int) chords.size();
-        if (held >= 0 && held < count && count > 1 && onReorder && (moving >= 0 || e.getDistanceFromDragStart() >= 5))
+        if (held >= 0 && held < count && onReorder && (moving >= 0 || e.getDistanceFromDragStart() >= 5))
         {
             double total = 0.0;
             for (auto& tc : chords) total += tc.beats;
@@ -331,6 +391,7 @@ namespace gl
 
     void ChordStrip::mouseUp (const juce::MouseEvent&)
     {
+        const int pressed = held;
         held = -1;
         if (moving >= 0)
         {
@@ -346,6 +407,7 @@ namespace gl
             slideFrom (now);
             return;
         }
+        if (pressed >= 0 && clickOnRelease && onClick) { onClick (pressed); return; }
         if (dragEdge < 0) return;
         dragEdge = -1;
         std::vector<double> beats;
@@ -369,8 +431,11 @@ namespace gl
             return "Change the length\nDrag this line left or right to make the chord before it shorter or longer "
                    "(the next chord gets the rest). Half-beat steps; hold Shift for quarter beats.";
         if (i < 0)
-            return title + "\nLeft click a chord to hear it, to replace it or to insert a chord after it. Right click = delete it.\n"
-                           "Drag a chord left or right to move it. Drag the line between two chords to change their lengths.";
+            return title + "\nLeft click a chord = hear it, and see chords that fit in its place or after it. Right click = delete it.\n"
+                           "Drag one of the cards below into this row = it goes in where you let go.\n"
+                           "Drag a chord left or right to move it. Drag the line between two chords to change their lengths.\n"
+                           "Draw a box over chords to mark them (start here, or just below the rows), then press Backspace: they are all deleted.\n"
+                           "Ctrl + C = copy the marked chords (or the one you clicked). Ctrl + V = put them in after the marked or clicked chord.";
 
         const auto& tc = chords[(size_t) i];
         if (ideaCards)
@@ -379,7 +444,7 @@ namespace gl
                              + "\nNotes: " + notesOf (tc.chord, key.prefersFlats());
             for (const auto& sc : scalesForChord (tc.chord, key))
                 tip << "\nSolo over it: " << scaleText (sc);
-            return tip + (onRightClick ? "\n\nRight click = hear it and see it on the fretboard. Left click = add it to the end of your chords."
+            return tip + (onRightClick ? "\n\nClick = hear it and see it on the fretboard. Hold it and drag it up into a row = it goes in there."
                                        : "\n\nClick to hear it and see it on the fretboard. Double-click to use it.");
         }
         juce::String tip = juce::String (tc.chord.name (key.prefersFlats())) + "   (" + juce::String (romanLabel (tc.chord, key))
@@ -388,7 +453,7 @@ namespace gl
                          + "Length: " + juce::String (tc.beats, 2) + " beats";
         if (tc.substituted)
             tip << "\nWhy: " << juce::String (tc.reason);
-        tip << "\nPoint at it to see its shape.\nLeft click = hear it, replace it, or insert a chord after it.\nRight click = delete it.\nDrag = move it to another place.";
+        tip << "\nPoint at it to see its shape.\nLeft click = hear it, and see chords that fit in its place or after it.\nRight click = delete it.\nDrag = move it to another place.\nCtrl + C = copy it. Ctrl + V = paste after it.";
         return tip;
     }
 
@@ -471,6 +536,10 @@ namespace gl
                                "Works for typing, replaced, inserted and removed chords, Reharmonize, Reset, dragged lengths, "
                                "added, moved and deleted chords, other fingerings and Tonnetz walk. Press again to go back further.");
         undoButton.onClick = [this] { undo(); };
+        clearButton.setTooltip ("Clear all\nDeletes every chord in both rows. Undo brings them back.\n"
+                                "To delete only some chords: draw a box over them with the mouse, then press Backspace. For one chord: right click it.");
+        clearButton.onClick = [this] { clearAll(); };
+        addAndMakeVisible (clearButton);
         undoButton.setEnabled (false);
         addAndMakeVisible (undoButton);
 
@@ -533,10 +602,11 @@ namespace gl
         addAndMakeVisible (errorLabel);
 
         originalStrip.title = "Your chords";
-        originalStrip.onClick = [this] (int i) { selectCard (false, i); hearCard (false, i); };
+        originalStrip.clickOnRelease = true;
+        originalStrip.onClick = [this] (int i) { hearCard (false, i); selectCard (false, i); };
         originalStrip.onReorder = [this] (int from, int to) { moveChord (false, from, to); };
         resultStrip.onReorder = [this] (int from, int to) { moveChord (true, from, to); };
-        originalStrip.onRightClick = [this] (int i) { removeChord (false, i); };
+        originalStrip.onRightClick = [this] (int i) { if (originalStrip.marked.count (i)) removeChords (originalStrip.marked, resultStrip.marked); else removeChords ({ i }, {}); };
         originalStrip.onLengthsChanged = [this] (const std::vector<double>& beats)
         {
             // Same as typing the new lengths: the text is rewritten and read again.
@@ -548,8 +618,9 @@ namespace gl
         addAndMakeVisible (originalStrip);
 
         resultStrip.title = "New chords (yellow = changed)";
-        resultStrip.onClick = [this] (int i) { selectCard (true, i); hearCard (true, i); };
-        resultStrip.onRightClick = [this] (int i) { removeChord (true, i); };
+        resultStrip.clickOnRelease = true;
+        resultStrip.onClick = [this] (int i) { hearCard (true, i); selectCard (true, i); };
+        resultStrip.onRightClick = [this] (int i) { if (resultStrip.marked.count (i)) removeChords (originalStrip.marked, resultStrip.marked); else removeChords ({}, { i }); };
         resultStrip.onLengthsChanged = [this] (const std::vector<double>& beats)
         {
             pushUndo();
@@ -558,53 +629,51 @@ namespace gl
         };
         resultStrip.onHover = [this] (int i) { showHoverShape (true, i); };
         addAndMakeVisible (resultStrip);
+        for (juce::Component* c : std::initializer_list<juce::Component*> { &originalStrip, &resultStrip, &hintLabel })
+            c->addMouseListener (this, false);   // a box can start on their empty places too
+        ideaStrip.addMouseListener (this, false);       // their cards can be dragged into the rows
+        tonnetz.addMouseListener (this, false);
+        suggestionList.addMouseListener (this, true);
 
         hoverShape.setInterceptsMouseClicks (false, false); // the mouse keeps moving over the cards below it
         addChildComponent (hoverShape);
 
         label (suggestionsLabel, "All changes",
                "All changes\nEvery single change found for the row New chords, with a short reason.\n"
-               "Left click = use it (the same as clicking the chord and then the card). Right click = hear the chord.\n"
+               "Click = hear the chord. Hold it and drag it up into a row of chords = it goes in there.\n"
                "Only the kinds of change that are on are listed.");
         suggestionList.setRowHeight (22);
         suggestionList.setColour (juce::ListBox::backgroundColourId, theme::panel);
         suggestionList.setTooltip (suggestionsLabel.getTooltip());
         addAndMakeVisible (suggestionList);
 
-        // A chord is clicked: the cards of what can take its place, and of what can come after it
-        label (hintLabel, "Left click a chord to hear it, to replace it or to insert a chord after it. Right click = delete it. Drag = move it.",
-               "Replace or insert\nLeft click a chord in one of the two rows. Cards appear here: chords that can take its place, and "
-               "chords that can come after it. Right click a card to hear it, left click to use it.");
-        const juce::String cardTip = "\nRight click a card = hear the chord, nothing changes. Left click = use it. Left click the same card again "
-                                     "to take it back, or another card to use that one instead.\nPoint at a card to see its shape and why it works.";
-        label (insteadLabel, {}, "Instead of this chord\nChords that can take the place of the chord you clicked." + cardTip);
-        label (afterLabel, {}, "After this chord\nChords that can come after the chord you clicked, one at a time. A new chord is "
-                               "as long as the chord you clicked. The other chords keep their lengths."
-                               + cardTip + "\nTo insert one more: click the new chord first.");
-        for (auto* l : { &insteadLabel, &afterLabel, &changeHeading, &sendHeading, &shapesHeading, &nextHeading, &tonnetzHeading, &suggestionsLabel })
+        // A chord is clicked: the cards of what fits in its place, and of what can come after it
+        label (hintLabel, {},
+               "More chords\nLeft click a chord in one of the two rows. Cards appear here: chords that fit in its place, and "
+               "chords that can come after it. Click a card to hear it, drag it into a row to insert it.");
+        const juce::String cardTip = "\nClick a card = hear the chord, nothing changes. Hold it and drag it up into a row = it goes in where you let go. "
+                                     "It is as long as the chord before it, the other chords keep their lengths.\n"
+                                     "In Your chords the row below gets it too. In New chords only that row changes.\n"
+                                     "Point at a card to see its shape and why it works.";
+        label (insteadLabel, {}, "Instead of this chord\nChords that fit in the place of the chord you clicked. To swap: drag one next to that chord, "
+                                 "then right click the old chord to delete it." + cardTip);
+        label (afterLabel, {}, "After this chord\nChords that can come after the chord you clicked." + cardTip);
+        for (auto* l : { &insteadLabel, &afterLabel, &changeHeading, &sendHeading, &shapesHeading, &nextHeading, &suggestionsLabel })
             l->setFont (juce::FontOptions (14.0f, juce::Font::bold));
         label (shapeLabel, {}, "Shape of this chord\nWays to play the chord, the easiest first: open chords, then barre chords, then small stretches.\n"
                                "For a chord you added from the neck: first Your fingering, then Suggested, the shape most guitarists use at that place.\n"
-                               "Right click a diagram = hear it. Left click = use it (the yellow one is in use). The Shapes settings below choose where on the neck "
+                               "Click a diagram = hear it and use it (the yellow one is in use). The Shapes settings below choose where on the neck "
                                "and how far your hand stretches.");
         shapeLabel.setFont (juce::FontOptions (14.0f, juce::Font::bold));
         shapeCards.onClick = [this] (int i) { useShape (i); };
-        shapeCards.onRightClick = [this] (int i)
-        {
-            if (const int at = filterIndex(); at >= 0 && at < (int) result.size()) hear (shapeCards.shapes[(size_t) i], result[(size_t) at].chord.root);
-        };
+        shapeCards.clickUses = true;
         addChildComponent (shapeCards);
-        for (auto* own : { &ownReplace, &ownInsert })
-        {
-            const bool insert = own == &ownInsert;
-            own->setTextToShowWhenEmpty ("or type one, then Enter", theme::textDim);
-            own->setTooltip (juce::String (insert ? "Insert your own chord\nType any chord and press Enter: it comes after the chord you clicked."
-                                                  : "Replace with your own chord\nType any chord and press Enter: it takes the place of the chord you clicked.")
-                             + "\nOne chord, as a name (Am7, G/B) or a Roman numeral (V7).");
-            own->onReturnKey = [this, insert] { useOwnChord (insert); };
-            own->onEscapeKey = [own] { own->clear(); };
-            addChildComponent (*own);
-        }
+        ownInsert.setTextToShowWhenEmpty ("or type one, then Enter", theme::textDim);
+        ownInsert.setTooltip ("Insert your own chord\nType any chord and press Enter: it comes after the chord you clicked.\n"
+                              "One chord, as a name (Am7, G/B) or a Roman numeral (V7).");
+        ownInsert.onReturnKey = [this] { useOwnChord(); };
+        ownInsert.onEscapeKey = [this] { ownInsert.clear(); };
+        addChildComponent (ownInsert);
 
         contextButton.setTooltip ("Play in context\nPlays the chord you clicked once with the chords around it, at your current tempo.");
         contextButton.onClick = [this]
@@ -686,12 +755,7 @@ namespace gl
         addAndMakeVisible (walkButton);
 
         ideaStrip.ideaCards = true;
-        ideaStrip.onRightClick = [this] (int i) { selectIdea (i); };
-        ideaStrip.onClick = [this] (int i)
-        {
-            if (i >= 0 && i < (int) ideas.size())
-                addChord (chordNameInKey (ideas[(size_t) i].chord, currentKey()));
-        };
+        ideaStrip.onRightClick = [] (int) {};   // nothing: a click hears, a drag inserts (cardUnder)
         addAndMakeVisible (ideaStrip);
 
         keyInfo.setFont (juce::FontOptions (13.5f));
@@ -700,22 +764,21 @@ namespace gl
                             "the scales for soloing over the whole progression, and for each chord the scale that fits it best.");
         addAndMakeVisible (keyInfo);
 
-        tonnetz.onRightClick = [this] (const Chord& c)
-        {
-            if (const auto found = findVoicings (c, proc.instrument, voicingOptions(), 1); ! found.empty())
-                hear (found.front(), c.root);
-        };
-        tonnetz.onClick = [this] (const Chord& c) { addChord (chordNameInKey (c, currentKey())); };
+        tonnetz.dragToAdd = true;
         addAndMakeVisible (tonnetz);
 
         label (changeHeading, "Change", "Change\nHow much Reharmonize changes, and which kinds of change it may use (the switches below).");
         label (sendHeading, "Send", "Send\nAnother way to send the chords to Play & Write.");
         label (shapesHeading, "Shapes", "Shapes\nHow the shapes on the neck are chosen, for every chord of this tab.");
         label (nextHeading, "Next chord", "Next chord\nMake your chords longer: play a chord on the neck or the guitar, or take an idea.");
-        label (tonnetzHeading, "Tonnetz", "Tonnetz\nA map of chords: chords that lie close together sound smooth one after the other.");
+        showTonnetz.setTooltip ("Tonnetz\nOn: shows a map of chords, and the Tonnetz walk. Chords that lie close together on the map sound smooth one "
+                                "after the other.\nOff: the map is hidden, so the page is shorter.");
+        showTonnetz.onClick = [this] { resized(); if (onHeightChanged) onHeightChanged(); };
+        addAndMakeVisible (showTonnetz);
         memory.remember (hearToggle, "hearGuitar");
         memory.remember (spice, "spice");
         memory.remember (walkLengthBox, "walkLength");
+        memory.remember (showTonnetz, "showTonnetz");
         memory.remember (amount, "amount");
         memory.remember (span, "stretch");
         memory.remember (area, "area");
@@ -777,13 +840,15 @@ namespace gl
         proc.reharmShapes = s.shapes;
         keyRoot.setSelectedId (s.keyTonic + 1, juce::dontSendNotification);
         keyMode.setSelectedId (s.keyMinor ? 2 : 1, juce::dontSendNotification);
+        const int chosen = filterIndex();
+        const Chord was = chosen >= 0 ? result[(size_t) chosen].chord : Chord {};
         readOriginal();
-        // Undo while cards are being compared: the same chord stays chosen, so its cards stay.
-        const int keep = trial.index;
-        trial = {};
         result = s.result;
+        // The same chord stays chosen, so its cards stay (a chord inserted before it is gone or back: one place on).
         selectedInResult = true;
-        selectedIndex = keep < (int) result.size() ? keep : -1;
+        selectedIndex = -1;
+        for (int i : { chosen, chosen - 1, chosen + 1 })
+            if (chosen >= 0 && selectedIndex < 0 && i >= 0 && i < (int) result.size() && result[(size_t) i].chord == was) selectedIndex = i;
         if (! ideas.empty())
             makeIdeas();   // the ideas follow the progression
         if (s.voicings.size() == result.size())
@@ -816,7 +881,7 @@ namespace gl
 
         std::string err;
         auto chords = parseTimedProgression (input.getText().toStdString(), currentKey(), &err);
-        errorLabel.setText (chords.empty() ? juce::String (err) : juce::String(), juce::dontSendNotification);
+        errorLabel.setText (chords.empty() && input.getText().trim().isNotEmpty() ? juce::String (err) : juce::String(), juce::dontSendNotification);
 
         // The fingerings stay with their chords: the saved ones, or (the text was changed) from both ends as far as
         // the chords are the same.
@@ -932,13 +997,7 @@ namespace gl
             makeIdeas();   // always there (Recommend also sets the key)
         }
 
-        // Suggestions for the current bottom row. The cards keep the ones from before the clicks on them.
         suggestions = findSuggestions (result, currentKey());
-        auto same = [] (const TimedChord& a, const TimedChord& b) { return a.chord == b.chord && a.beats == b.beats; };
-        if (trial.index >= 0 && ! std::equal (result.begin(), result.end(), trial.now.begin(), trial.now.end(), same))
-            trial = {};   // the row was changed in another way
-        if (trial.index < 0)
-            cardSuggestions = suggestions;
 
         originalStrip.chords = original;
         originalStrip.key = currentKey();
@@ -951,7 +1010,7 @@ namespace gl
         ideaStrip.selected = ideaSelected;
         ideaStrip.title = ideas.empty() ? "Next chord ideas: press Recommend"
                                         : "Next chord ideas in " + juce::String (currentKey().name())
-                                          + " - right click = hear, left click = add (Shuffle = other ideas)";
+                                          + " - click = hear, drag into a row above = add (Shuffle = other ideas)";
         tonnetz.path.clear();
         for (auto& tc : original) tonnetz.path.push_back (tc.chord);
         tonnetz.ideas.clear();
@@ -961,6 +1020,8 @@ namespace gl
         tonnetz.repaint();
         shuffleButton.setEnabled (! ideas.empty());
         undoButton.setEnabled (! proc.work.undoSteps.empty());
+        clearButton.setEnabled (! original.empty() || ! result.empty());
+        mark ({}, {});
         updateKeyInfo();
 
         if (selectedInResult && selectedIndex >= 0 && selectedIndex < (int) voicings.size())
@@ -979,12 +1040,10 @@ namespace gl
 
     void ReharmPanel::selectCard (bool resultRow, int index)
     {
+        mark ({}, {});
         selectedInResult = resultRow;
         selectedIndex = index;
         shownRoot = -1;
-        trial = {};
-        cardSuggestions = suggestions;
-        ownReplace.clear();
         ownInsert.clear();
         if (ideaSelected >= 0)
         {
@@ -1052,21 +1111,16 @@ namespace gl
         const auto shape = shapeCards.shapes[(size_t) index];
         auto& tc = result[(size_t) at];
         tc.frets = shape.frets;
-        // The same chord in the top row gets it too (it is saved with the project), and the row the cards go back to.
+        // The same chord in the top row gets it too (it is saved with the project).
         if (tc.from >= 0 && tc.from < (int) original.size() && original[(size_t) tc.from].chord == tc.chord)
         {
             original[(size_t) tc.from].frets = shape.frets;
             proc.reharmShapes = shapesText (original);
         }
-        if (trial.index >= 0 && trial.base[(size_t) at].chord == tc.chord)
-        {
-            trial.base[(size_t) at].frets = shape.frets;
-            trial.voicings[(size_t) at] = shape;
-        }
         selectedInResult = true;
         selectedIndex = at;
         revoice();
-        showChord (at);
+        showUsed (at);
     }
 
     void ReharmPanel::playVoicing (const Voicing& v)
@@ -1614,11 +1668,10 @@ namespace gl
     }
 
     // -----------------------------------------------------------------------
-    // Replacing a chord, inserting one after it (only the kinds of change that are on)
+    // Chords that fit in the place of a chord, or after it (only the kinds of change that are on)
     // -----------------------------------------------------------------------
     int ReharmPanel::filterIndex() const
     {
-        if (trial.index >= 0) return trial.index;
         if (selectedIndex < 0) return -1;
         if (selectedInResult) return selectedIndex < (int) result.size() ? selectedIndex : -1;
         if (selectedIndex >= (int) original.size()) return -1;
@@ -1641,11 +1694,10 @@ namespace gl
     void ReharmPanel::SubCard::paintButton (juce::Graphics& g, bool over, bool down)
     {
         auto r = getLocalBounds().toFloat().reduced (1);
-        const bool active = getToggleState();
-        g.setColour (active ? theme::accent.withAlpha (0.15f) : theme::panelLight.brighter (over ? 0.16f : 0.0f));
+        g.setColour (theme::panelLight.brighter (over ? 0.16f : 0.0f));
         g.fillRoundedRectangle (r, 6);
-        g.setColour (active || down || hasKeyboardFocus (false) ? theme::accent : theme::outline);
-        g.drawRoundedRectangle (r, 6, active ? 2.0f : 1.0f);
+        g.setColour (down || hasKeyboardFocus (false) ? theme::accent : theme::outline);
+        g.drawRoundedRectangle (r, 6, 1.0f);
         g.setColour (theme::text);
         g.setFont (juce::FontOptions (18.0f, juce::Font::bold));
         g.drawText (getButtonText(), r.removeFromTop (34), juce::Justification::centred);
@@ -1665,10 +1717,12 @@ namespace gl
         const int at = filterIndex(), count = (int) result.size();
         const bool focused = at >= 0;
         hintLabel.setVisible (! focused);
-        hintLabel.setText (selectedIndex >= 0 && ! focused ? "This chord is not in the new row any more: click a chord there."
-                                                           : "Left click a chord to hear it, to replace it or to insert a chord after it. Right click = delete it. Drag = move it.",
+        const int inBox = (int) (originalStrip.marked.size() + resultStrip.marked.size());
+        hintLabel.setText (inBox > 0 ? juce::String (inBox) + (inBox == 1 ? " chord" : " chords") + " marked: Backspace = delete. Ctrl + C = copy. Ctrl + V = paste after them. Esc = let go."
+                           : selectedIndex >= 0 && ! focused ? "This chord is not in the new row any more: click a chord there."
+                                                           : "Left click a chord = hear it and see chords that fit. Right click = delete. Drag = move. Draw a box = mark many. Ctrl + C / Ctrl + V = copy, paste.",
                            juce::dontSendNotification);
-        for (juce::Component* c : std::initializer_list<juce::Component*> { &insteadLabel, &afterLabel, &ownReplace, &ownInsert, &contextButton,
+        for (juce::Component* c : std::initializer_list<juce::Component*> { &insteadLabel, &afterLabel, &ownInsert, &contextButton,
                                                                             &shapeLabel, &shapeCards, &subReason })
             c->setVisible (focused);
 
@@ -1712,32 +1766,25 @@ namespace gl
         }
         if (focused)
         {
-            const auto& base = trial.index >= 0 ? trial.base : result;
-            const int next = (at + 1) % (int) base.size();
-            const auto name = juce::String (chordNameInKey (base[(size_t) at].chord, currentKey()));
+            const int next = (at + 1) % count;
+            const auto name = juce::String (chordNameInKey (result[(size_t) at].chord, currentKey()));
             insteadLabel.setText ("Instead of " + name, juce::dontSendNotification);
             afterLabel.setText ("After " + name, juce::dontSendNotification);
             for (bool insert : { false, true })
             {
-                for (int i = 0; i < (int) cardSuggestions.size(); ++i)
-                    if (const auto& s = cardSuggestions[(size_t) i]; s.insertsBefore == insert && s.index == (insert ? next : at) && kindOn (s))
+                for (int i = 0; i < (int) suggestions.size(); ++i)
+                    if (const auto& s = suggestions[(size_t) i]; s.insertsBefore == insert && s.index == (insert ? next : at) && kindOn (s))
                         cardIds.push_back (i);
                 if (! insert) replaceCards = (int) cardIds.size();
             }
         }
-        // Reuse buttons, so a click on a card never destroys the card being clicked.
+        // Reuse buttons, so a dragged card is never destroyed while the mouse holds it.
         while (subCards.size() < (int) cardIds.size())
         {
             const int i = subCards.size();
             auto* b = subCards.add (new SubCard());
             b->hover = [this, i] (bool over) { hoverSuggestion (over ? i : -1); };
-            b->onClick = [this, i] { if (i < (int) cardIds.size()) clickSuggestion (cardIds[(size_t) i]); };
-            b->onRightClick = [this, i]
-            {
-                if (i >= (int) cardIds.size()) return;
-                const auto& chord = cardSuggestions[(size_t) cardIds[(size_t) i]].replacement.front().chord;
-                hear (shapeOf (chord), chord.root);
-            };
+            b->addMouseListener (this, false);   // a click hears it, a drag inserts it (cardUnder)
             b->setMouseCursor (juce::MouseCursor::PointingHandCursor);
             addChildComponent (b);
         }
@@ -1746,12 +1793,10 @@ namespace gl
             auto* b = subCards[i];
             b->setVisible (i < (int) cardIds.size());
             if (i >= (int) cardIds.size()) continue;
-            const int id = cardIds[(size_t) i];
-            const auto& s = cardSuggestions[(size_t) id];
+            const auto& s = suggestions[(size_t) cardIds[(size_t) i]];
             b->setButtonText ((s.insertsBefore ? "+ " : "") + juce::String (chordNameInKey (s.replacement.front().chord, currentKey())));
             b->kind = juce::String (subKindName (s.kind));
-            b->setToggleState (id == trial.replace || id == trial.insert, juce::dontSendNotification);
-            b->setTooltip (suggestionTip (s) + "\n\nLeft click = use it. Left click again = take it back.\nRight click = hear it, nothing changes.");
+            b->setTooltip (suggestionTip (s) + "\n\nClick = hear it, nothing changes.\nHold it and drag it up into a row = it goes in there.");
             b->repaint();
         }
         hoverSuggestion (-1);
@@ -1762,16 +1807,14 @@ namespace gl
     {
         hoverShape.setVisible (false);
         const bool over = card >= 0 && card < (int) cardIds.size();
-        const int lit = trial.insert >= 0 ? trial.insert : trial.replace;
-        const auto* s = over ? &cardSuggestions[(size_t) cardIds[(size_t) card]]
-                             : lit >= 0 ? &cardSuggestions[(size_t) lit] : nullptr;
+        const auto* s = over ? &suggestions[(size_t) cardIds[(size_t) card]] : nullptr;
         juce::String text;
         if (s != nullptr)
             text = s->explanation;
         else if (std::any_of (kindToggles.begin(), kindToggles.end(), [] (auto* t) { return ! t->getToggleState(); }))
             text = "Some kinds of change are off (in the group Change), so there are fewer cards.";
         else
-            text = "Right click a card = hear it. Left click = use it. Left click the same card again = take it back.";
+            text = "Click a card = hear it. Hold it and drag it up into a row = it goes in there.";
         subReason.setText (text, juce::dontSendNotification);
         if (! over) return;
 
@@ -1786,112 +1829,211 @@ namespace gl
         positionDiagram (subCards[card]->getBounds(), false);
     }
 
-    void ReharmPanel::clickSuggestion (int id)
+    void ReharmPanel::useOwnChord()
     {
         const int at = filterIndex();
-        if (id < 0 || id >= (int) cardSuggestions.size() || at < 0) return;
-        const bool insert = cardSuggestions[(size_t) id].insertsBefore;
-
-        pushUndo();
-        if (trial.index < 0)
-        {
-            trial.base = result;
-            trial.voicings = voicings;
-            trial.index = at;
-        }
-        int& lit = insert ? trial.insert : trial.replace;
-        lit = lit == id ? -1 : id;   // the same card again: back
-
-        std::vector<Suggestion> use;
-        for (int i : { trial.replace, trial.insert })
-            if (i >= 0) use.push_back (cardSuggestions[(size_t) i]);
-        const bool on = lit >= 0;
-        trial.now = result = applySuggestions (trial.base, use);
-        selectedInResult = true;
-        selectedIndex = at;
-        if (use.empty())
-        {
-            voicings = trial.voicings;      // the shapes as they were too
-            updateView();
-        }
-        else
-            revoice();
-        showChord (insert && on ? at + 1 : at);
-    }
-
-    void ReharmPanel::useOwnChord (bool insert)
-    {
-        auto& box = insert ? ownInsert : ownReplace;
-        const int at = filterIndex();
-        if (at < 0 || at >= (int) result.size() || box.getText().trim().isEmpty()) return;
+        if (at < 0 || at >= (int) result.size() || ownInsert.getText().trim().isEmpty()) return;
 
         std::string err;
-        const auto typed = parseTimedProgression (box.getText().toStdString(), currentKey(), &err);
+        const auto typed = parseTimedProgression (ownInsert.getText().toStdString(), currentKey(), &err);
         if (typed.size() != 1)
         {
             subReason.setText (typed.empty() ? juce::String (err) : juce::String ("One chord at a time, like Am7."), juce::dontSendNotification);
             return;
         }
 
+        ownInsert.clear();
         pushUndo();
-        trial = {};
-        TimedChord chord { typed.front().chord, result[(size_t) at].beats, true, "Your own chord", {} };
-        if (insert)
-            result.insert (result.begin() + at + 1, chord);
-        else
-        {
-            chord.from = result[(size_t) at].from;
-            result[(size_t) at] = chord;
-        }
-        box.clear();
+        result.insert (result.begin() + at + 1, TimedChord { typed.front().chord, result[(size_t) at].beats, true, "Your own chord", {} });
         selectedInResult = true;
-        selectedIndex = insert ? at + 1 : at;   // the new chord is the clicked one now: the next one typed comes after it
+        selectedIndex = at + 1;   // the new chord is the clicked one now: the next one typed comes after it
         revoice();
-        showChord (selectedIndex);
+        showUsed (selectedIndex);
     }
 
-    void ReharmPanel::removeChord (bool resultRow, int index)
+    // -----------------------------------------------------------------------
+    // A card dragged into a row
+    std::optional<TimedChord> ReharmPanel::cardUnder (const juce::MouseEvent& e)
     {
-        const int count = (int) (resultRow ? result : original).size();
-        if (index < 0 || index >= count || (resultRow && count < 2)) return;
-        pushUndo();
-        trial = {};
-        // The chosen chord stays chosen (unless it is the one that goes).
-        auto keepChosen = [this] (bool row, int gone)
+        const auto* c = e.eventComponent;
+        for (int i = 0; i < std::min (subCards.size(), (int) cardIds.size()); ++i)
+            if (c == subCards[i]) return suggestions[(size_t) cardIds[(size_t) i]].replacement.front();
+        if (c == &ideaStrip)
         {
-            if (selectedInResult != row || selectedIndex < gone) return;
+            if (const int i = ideaStrip.cardAt (e.position); i >= 0 && i < (int) ideas.size()) return ideas[(size_t) i];
+        }
+        else if (c == &tonnetz)
+        {
+            if (const auto chord = tonnetz.chordUnder (e.position)) return TimedChord { *chord, 4.0, true, "From the Tonnetz", {} };
+        }
+        else if (suggestionList.isParentOf (c))
+        {
+            const auto p = e.getEventRelativeTo (&suggestionList).getPosition();
+            if (const auto* s = listedSuggestion (suggestionList.getRowContainingPosition (p.x, p.y))) return s->replacement.front();
+        }
+        return {};
+    }
+
+    double ReharmPanel::lengthAt (bool resultRow, int place) const
+    {
+        const auto& row = resultRow ? result : original;
+        return row.empty() ? 4.0 : row[(size_t) std::clamp (place - 1, 0, (int) row.size() - 1)].beats;
+    }
+
+    void ReharmPanel::carryTo (const juce::MouseEvent& e)
+    {
+        if (! carrying)
+        {
+            carrying = true;
+            hoverShape.setVisible (false);
+            beginDragAutoRepeat (30);   // the page scrolls on while the mouse rests at its edge
+        }
+        if (auto* page = findParentComponentOfClass<juce::Viewport>())
+        {
+            const auto p = e.getEventRelativeTo (page).getPosition();
+            if (p.y < page->getHeight() / 2) page->autoScroll (page->getWidth() / 2, p.y, 40, 16);   // only up: the rows are at the top
+        }
+
+        const auto p = e.getEventRelativeTo (this).getPosition();
+        dropRow = originalStrip.getBounds().contains (p) ? 0 : resultStrip.getBounds().contains (p) ? 1 : -1;
+        if (dropRow == 1 && original.empty()) dropRow = 0;   // nothing there yet: it goes into both rows
+        const auto name = juce::String (chordNameInKey (carried->chord, currentKey()));
+        if (dropRow >= 0)
+        {
+            const auto& strip = dropRow == 0 ? originalStrip : resultStrip;
+            dropPlace = strip.placeAt ((float) (p.x - strip.getX()));
+        }
+        // A chord put into Your chords comes into the row below too: both make room.
+        const double beats = dropRow < 0 ? 0.0 : lengthAt (dropRow == 1, dropPlace);
+        originalStrip.makeRoom (dropRow == 0 ? dropPlace : -1, beats, name);
+        resultStrip.makeRoom (dropRow == 0 ? placeBelow (dropPlace) : dropRow == 1 ? dropPlace : -1, beats, name);
+
+        const auto old = ghostArea;
+        ghostArea = juce::Rectangle<int> (150, 46).withCentre (p);
+        repaint (old.getUnion (ghostArea).expanded (3));
+    }
+
+    void ReharmPanel::dropCarried()
+    {
+        const int row = dropRow, place = dropPlace;
+        auto chord = *carried;
+        carrying = false;
+        dropRow = -1;
+        repaint (ghostArea.expanded (3));
+        ghostArea = {};
+        if (row < 0) return;   // not over a row: nothing changes
+
+        const auto topStarts = originalStrip.startsWithRoom(), bottomStarts = resultStrip.startsWithRoom();
+        originalStrip.makeRoom (-1);
+        resultStrip.makeRoom (-1);
+        pushUndo();
+        chord.beats = lengthAt (row == 1, place);
+        chord.from = -1;
+        chord.text.clear();
+        int at = place;
+        if (row == 1)
+        {
+            chord.substituted = true;
+            result.insert (result.begin() + at, chord);
+            if (selectedInResult && selectedIndex >= at) ++selectedIndex;   // the chosen chord stays chosen
+        }
+        else
+        {
+            chord.substituted = false;
+            chord.reason.clear();
+            chord.text = chordNameInKey (chord.chord, currentKey());
+            auto below = chord;
+            below.from = 0;
+            at = insertTyped (place, { chord }, { below });
+            if (selectedIndex >= (selectedInResult ? at : place)) ++selectedIndex;
+        }
+        revoice();
+        if (row == 0) originalStrip.slideFrom (topStarts);
+        resultStrip.slideFrom (bottomStarts);
+        showUsed (at);
+    }
+
+    int ReharmPanel::placeBelow (int place) const
+    {
+        // Behind the chord that is before it now, and the chords inserted after that one.
+        const int count = (int) result.size();
+        if (place >= (int) original.size()) return count;
+        for (int before = place - 1; before >= 0; --before)
+            for (int i = 0; i < count; ++i)
+                if (result[(size_t) i].from == before)
+                {
+                    do ++i; while (i < count && result[(size_t) i].from < 0);
+                    return i;
+                }
+        return 0;
+    }
+
+    int ReharmPanel::insertTyped (int place, std::vector<TimedChord> typed, std::vector<TimedChord> row)
+    {
+        // `typed` goes into the top row, `row` below it (TimedChord::from there = the place in `typed`).
+        const int at = placeBelow (place);
+        for (auto& tc : typed)   // "vi" is another chord in another key: then its name is written
+            if (const auto read = parseTimedProgression (tc.text, currentKey()); read.size() != 1 || ! (read.front().chord == tc.chord))
+                tc.text.clear();
+        auto wanted = original;
+        wanted.insert (wanted.begin() + place, typed.begin(), typed.end());
+        input.setText (progressionToText (wanted, currentKey().prefersFlats()), juce::dontSendNotification);
+        readOriginal();
+        for (size_t i = 0; i < original.size() && i < wanted.size(); ++i) copyShape (original[i], wanted[i]);
+        proc.reharmShapes = shapesText (original);
+
+        for (auto& tc : result) if (tc.from >= place) tc.from += (int) typed.size();
+        for (auto& tc : row) if (tc.from >= 0) tc.from += place;
+        result.insert (result.begin() + at, row.begin(), row.end());
+        ideaRound = 0;
+        makeIdeas();   // they follow the last chord
+        return at;
+    }
+
+    void ReharmPanel::removeChords (std::set<int> top, std::set<int> bottom)
+    {
+        // The chords below the ones that go in the top row go too (the chords inserted after them stay).
+        const auto ownBottom = bottom;
+        for (int i = 0; i < (int) result.size(); ++i)
+            if (top.count (result[(size_t) i].from)) bottom.insert (i);
+        // The bottom row keeps one chord while the top row has some.
+        if (bottom.size() >= result.size() && top.size() < original.size())
+            for (int i : ownBottom)
+                if (! top.count (result[(size_t) i].from)) { bottom.erase (i); break; }
+        if (top.empty() && bottom.empty()) return;
+
+        pushUndo();
+        // The chosen chord stays chosen (unless it is one that goes).
+        auto takeOut = [this] (bool resultRow, int gone)
+        {
+            if (selectedInResult != resultRow || selectedIndex < gone) return;
             selectedIndex = selectedIndex == gone ? -1 : selectedIndex - 1;
         };
-        const auto before = resultStrip.starts();
-        int gone = index;
-        if (! resultRow)
+        for (auto i = bottom.rbegin(); i != bottom.rend(); ++i)
         {
-            // Its text goes; below, its chord goes too (the chords inserted after it stay).
-            const auto top = originalStrip.starts();
+            const auto before = resultStrip.starts();
+            result.erase (result.begin() + *i);
+            takeOut (true, *i);
+            closeGap (resultStrip, result, before, *i);
+        }
+        if (! top.empty())
+        {
+            // Their text goes.
             auto wanted = original;
-            wanted.erase (wanted.begin() + index);
+            for (auto i = top.rbegin(); i != top.rend(); ++i)
+            {
+                const auto before = originalStrip.starts();
+                wanted.erase (wanted.begin() + *i);
+                takeOut (false, *i);
+                closeGap (originalStrip, wanted, before, *i);
+                for (auto& tc : result) if (tc.from > *i) --tc.from;
+            }
             input.setText (progressionToText (wanted, currentKey().prefersFlats()), juce::dontSendNotification);
             readOriginal();
             for (size_t i = 0; i < original.size() && i < wanted.size(); ++i) copyShape (original[i], wanted[i]);
             proc.reharmShapes = shapesText (original);
-            keepChosen (false, index);
-            closeGap (originalStrip, original, top, index);
-
-            gone = -1;
-            for (int i = 0; i < (int) result.size(); ++i)
-            {
-                auto& from = result[(size_t) i].from;
-                if (from == index) gone = i;
-                else if (from > index) --from;
-            }
             ideaRound = 0;
             makeIdeas();   // they follow the last chord
-        }
-        if (gone >= 0)
-        {
-            result.erase (result.begin() + gone);
-            keepChosen (true, gone);
-            closeGap (resultStrip, result, before, gone);
         }
         if (original.empty() || result.empty())
         {
@@ -1899,6 +2041,188 @@ namespace gl
             selectedIndex = -1;
         }
         revoice();
+    }
+
+    void ReharmPanel::clearAll()
+    {
+        std::set<int> all;
+        for (int i = 0; i < (int) original.size(); ++i) all.insert (i);
+        if (all.empty()) return;
+        stopPlaying();
+        removeChords (all, {});
+    }
+
+    // -----------------------------------------------------------------------
+    // The box
+    void ReharmPanel::mark (const std::set<int>& top, const std::set<int>& bottom)
+    {
+        if (originalStrip.marked == top && resultStrip.marked == bottom) return;
+        originalStrip.marked = top;
+        resultStrip.marked = bottom;
+        originalStrip.repaint();
+        resultStrip.repaint();
+        updateSuggestionHeader();   // the hint says what to do with them
+    }
+
+    void ReharmPanel::mouseDown (const juce::MouseEvent& e)
+    {
+        const bool left = e.mods.isLeftButtonDown() && ! e.mods.isPopupMenu();
+        carried = left ? cardUnder (e) : std::nullopt;
+        carrying = false;
+        const auto* strip = dynamic_cast<ChordStrip*> (e.eventComponent);
+        const bool here = e.eventComponent == this || strip == &originalStrip || strip == &resultStrip || e.eventComponent == &hintLabel;
+        boxPossible = here && left && (strip == nullptr || strip->emptyAt (e.position));
+        boxDrawing = false;
+        boxStart = e.getEventRelativeTo (this).getPosition();
+        if (! boxPossible) return;
+        mark ({}, {});
+        grabKeyboardFocus();   // for Backspace
+    }
+
+    void ReharmPanel::mouseDrag (const juce::MouseEvent& e)
+    {
+        if (carried && (carrying || e.getDistanceFromDragStart() >= 5)) carryTo (e);
+        if (! boxPossible || (! boxDrawing && e.getDistanceFromDragStart() < 4)) return;
+        if (! boxDrawing && selectedIndex >= 0) selectCard (false, -1);   // the hint takes the place of its cards
+        boxDrawing = true;
+        const auto old = box;
+        box = juce::Rectangle<int> (boxStart, e.getEventRelativeTo (this).getPosition());
+        auto inside = [this] (const ChordStrip& strip)
+        {
+            std::set<int> cards;
+            const auto here = box.translated (-strip.getX(), -strip.getY());
+            for (int i = 0; i < (int) strip.chords.size(); ++i)
+                if (strip.cardArea (i).intersects (here)) cards.insert (i);
+            return cards;
+        };
+        mark (inside (originalStrip), inside (resultStrip));
+        repaint (old.getUnion (box).expanded (2));
+    }
+
+    void ReharmPanel::mouseUp (const juce::MouseEvent& e)
+    {
+        if (carrying) dropCarried();
+        else if (carried && e.eventComponent == &ideaStrip) selectIdea (ideaStrip.cardAt (e.mouseDownPosition));
+        else if (carried) hear (shapeOf (carried->chord), carried->chord.root);   // a click
+        carried.reset();
+        boxPossible = boxDrawing = false;
+        repaint (box.expanded (2));
+        box = {};
+    }
+
+    void ReharmPanel::paintOverChildren (juce::Graphics& g)
+    {
+        if (carrying && carried)
+        {
+            const auto card = ghostArea.toFloat();
+            g.setColour (theme::panelLight);
+            g.fillRoundedRectangle (card, 5.0f);
+            g.setColour (dropRow >= 0 ? theme::accent : theme::textDim);
+            g.drawRoundedRectangle (card.reduced (0.5f), 5.0f, 1.5f);
+            g.setColour (theme::text);
+            g.setFont (juce::FontOptions (18.0f, juce::Font::bold));
+            g.drawText (juce::String (chordNameInKey (carried->chord, currentKey())), ghostArea.withTrimmedBottom (18), juce::Justification::centred, true);
+            g.setColour (theme::textDim);
+            g.setFont (juce::FontOptions (12.0f));
+            g.drawText (dropRow >= 0 ? "Let go = insert here" : "Drag it into a row", ghostArea.withTrimmedTop (24), juce::Justification::centred, true);
+        }
+        if (! boxDrawing) return;
+        g.setColour (theme::accent.withAlpha (0.12f));
+        g.fillRect (box);
+        g.setColour (theme::accent);
+        g.drawRect (box, 1);
+    }
+
+    // -----------------------------------------------------------------------
+    // Copy and paste
+    bool ReharmPanel::copyChords()
+    {
+        auto top = originalStrip.marked, bottom = resultStrip.marked;
+        if (top.empty() && bottom.empty() && selectedIndex >= 0) (selectedInResult ? bottom : top).insert (selectedIndex);
+        if (top.empty() && bottom.empty()) return false;
+        if (! bottom.empty())   // a box over both rows: every typed chord comes with its chord below
+            for (int i = 0; i < (int) result.size(); ++i)
+                if (top.count (result[(size_t) i].from)) bottom.insert (i);
+
+        auto& typed = proc.work.reharmCopiedTop;
+        auto& row = proc.work.reharmCopied;
+        typed.clear();
+        row.clear();
+        std::map<int, int> place;   // a typed chord -> its place in the copy
+        for (int i : top)
+        {
+            place[i] = (int) typed.size();
+            typed.push_back (original[(size_t) i]);
+        }
+        for (int i : bottom)
+        {
+            row.push_back (result[(size_t) i]);
+            const auto found = place.find (row.back().from);
+            row.back().from = found == place.end() ? -1 : found->second;
+        }
+        if (row.empty())   // only the top row: below, the same chords
+            for (int i = 0; i < (int) typed.size(); ++i)
+            {
+                row.push_back (typed[(size_t) i]);
+                row.back().from = i;
+            }
+        return true;
+    }
+
+    bool ReharmPanel::pasteChords()
+    {
+        auto row = proc.work.reharmCopied;
+        auto typed = proc.work.reharmCopiedTop;
+        if (row.empty()) return false;
+        const auto top = originalStrip.marked, bottom = resultStrip.marked;
+        const bool chosen = selectedIndex >= 0;
+        const bool onlyBottom = top.empty() && (! bottom.empty() || (chosen && selectedInResult));
+
+        pushUndo();
+        std::set<int> newTop, newBottom;
+        int at = 0;   // the place in the bottom row
+        if (onlyBottom)
+        {
+            at = (bottom.empty() ? selectedIndex : *bottom.rbegin()) + 1;
+            for (auto& tc : row)
+            {
+                tc.from = -1;   // inserted chords
+                if (! tc.substituted) tc.reason = "Pasted";
+                tc.substituted = true;
+            }
+            result.insert (result.begin() + at, row.begin(), row.end());
+        }
+        else
+        {
+            if (typed.empty())   // copied from the bottom row: they become typed chords
+                for (auto& tc : row)
+                {
+                    tc.from = (int) typed.size();
+                    tc.substituted = false;
+                    tc.reason.clear();
+                    typed.push_back (tc);
+                }
+            const int place = ! top.empty() ? *top.rbegin() + 1 : chosen ? selectedIndex + 1 : (int) original.size();
+            for (int i = 0; i < (int) typed.size(); ++i) newTop.insert (place + i);
+            at = insertTyped (place, typed, row);
+        }
+        for (int i = 0; i < (int) row.size(); ++i) newBottom.insert (at + i);
+        selectedIndex = -1;
+        revoice();
+        mark (newTop, newBottom);   // the next Ctrl + V comes after them
+        if (onHeightChanged) onHeightChanged();
+        return true;
+    }
+
+    bool ReharmPanel::keyPressed (const juce::KeyPress& k)
+    {
+        if (k == juce::KeyPress ('c', juce::ModifierKeys::commandModifier, 0)) return copyChords();
+        if (k == juce::KeyPress ('v', juce::ModifierKeys::commandModifier, 0)) return pasteChords();
+        if (originalStrip.marked.empty() && resultStrip.marked.empty()) return false;
+        if (k == juce::KeyPress::escapeKey) { mark ({}, {}); return true; }
+        if (k != juce::KeyPress::backspaceKey && k != juce::KeyPress::deleteKey) return false;
+        removeChords (originalStrip.marked, resultStrip.marked);
+        return true;
     }
 
     void ReharmPanel::closeGap (ChordStrip& strip, const std::vector<TimedChord>& now, std::vector<double> starts, int gone)
@@ -1918,7 +2242,6 @@ namespace gl
         const int count = (int) (resultRow ? result : original).size();
         if (from < 0 || to < 0 || from >= count || to >= count || from == to) return;
         pushUndo();
-        trial = {};
         auto move = [] (auto& list, int a, int b)
         {
             const auto item = list[(size_t) a];
@@ -1974,7 +2297,8 @@ namespace gl
         selectedInResult = resultRow;
         selectedIndex = to;
         revoice();
-        if (resultRow) showChord (to);
+        if (resultRow) showUsed (to);
+        else if (! isTimerRunning() || ! preview.empty()) hearCard (false, to);   // heard where it was dropped
     }
 
     void ReharmPanel::showChord (int card)
@@ -1983,6 +2307,14 @@ namespace gl
         shownVoicing = voicings[(size_t) card];
         shownRoot = result[(size_t) card].chord.root;
         if (onDisplayChanged) onDisplayChanged();
+    }
+
+    void ReharmPanel::showUsed (int card)
+    {
+        showChord (card);
+        if (isTimerRunning() && preview.empty()) return;
+        if (card >= 0 && card < (int) result.size() && voicings.size() == result.size())
+            hear (voicings[(size_t) card], result[(size_t) card].chord.root);
     }
 
     void ReharmPanel::playAround (int card)
@@ -2037,25 +2369,6 @@ namespace gl
         g.drawText (juce::String (s->explanation), 196, 0, width - 200, height, juce::Justification::centredLeft, true);
     }
 
-    void ReharmPanel::listBoxItemClicked (int row, const juce::MouseEvent& e)
-    {
-        const auto* s = listedSuggestion (row);
-        if (s == nullptr) return;
-        if (e.mods.isPopupMenu())
-        {
-            const auto& chord = s->replacement.front().chord;
-            hear (shapeOf (chord), chord.root);
-            return;
-        }
-        if (e.getNumberOfClicks() > 1) return;   // the list is a new one after the first click
-
-        // The same as clicking the chord, then the card. (An insertion before a chord = after the one before it.)
-        const int id = (int) (s - suggestions.data()), count = (int) result.size();
-        const int chord = s->insertsBefore ? (s->index + count - 1) % count : s->index;
-        selectCard (true, chord);
-        clickSuggestion (id);
-    }
-
     juce::String ReharmPanel::suggestionTip (const Suggestion& s) const
     {
         return juce::String (subKindName (s.kind)) + "\n" + juce::String (s.explanation) + "\n\n" + juce::String (subKindDescription (s.kind));
@@ -2064,7 +2377,7 @@ namespace gl
     juce::String ReharmPanel::getTooltipForRow (int row)
     {
         const auto* s = listedSuggestion (row);
-        return s == nullptr ? juce::String() : suggestionTip (*s) + "\n\nLeft click = use it. Right click = hear it.";
+        return s == nullptr ? juce::String() : suggestionTip (*s) + "\n\nClick = hear it. Hold it and drag it up into a row = it goes in there.";
     }
 
     int ReharmPanel::heightFor (int width)
@@ -2107,6 +2420,7 @@ namespace gl
         b.removeFromLeft (56);
         put (b, reharmButton, 120);
         put (b, undoButton, 64);
+        put (b, clearButton, 84);
         put (b, sendButton, 124);
 
         r.removeFromTop (2);
@@ -2114,7 +2428,7 @@ namespace gl
         bounds (resultStrip, r.removeFromTop (kStripsHeight / 2));
         r.removeFromTop (6);
 
-        // The chord that was clicked: what can take its place, what can come after it.
+        // The chord that was clicked: what fits in its place, what can come after it.
         if (filterIndex() < 0)
             bounds (hintLabel, row (24));
         else
@@ -2128,7 +2442,6 @@ namespace gl
             };
             auto head = row();
             put (head, insteadLabel, 170);
-            put (head, ownReplace, 190);
             bounds (contextButton, head.removeFromRight (124));
             cards (0, replaceCards);
             head = row();
@@ -2178,10 +2491,13 @@ namespace gl
         r.removeFromTop (6);
 
         c = row();
-        put (c, tonnetzHeading, heading);
+        put (c, showTonnetz, 100);
         put (c, walkLengthBox, 96);
         put (c, walkButton, 104);
-        bounds (tonnetz, row (kTonnetzHeight));
+        const bool map = showTonnetz.getToggleState();
+        if (map) bounds (tonnetz, row (kTonnetzHeight));
+        if (set)
+            for (juce::Component* part : std::initializer_list<juce::Component*> { &walkLengthBox, &walkButton, &tonnetz }) part->setVisible (map);
         r.removeFromTop (6);
 
         bounds (suggestionsLabel, row (22));

@@ -17,7 +17,8 @@ namespace gl
         Key key;
         double spice = 0.25;        // 0..1, the Spice slider: lights up the smooth, surprising or wild triangles
         std::function<void (const Chord&)> onClick, onDoubleClick;
-        std::function<void (const Chord&)> onRightClick;    // set = right click hears, one left click adds (the Reharm Lab)
+        bool dragToAdd = false;     // the Reharm Lab: a click hears a triangle, a drag puts it into the progression (the panel does both)
+        std::optional<Chord> chordUnder (juce::Point<float> p) const { const auto c = cellAt (p); return c ? std::optional<Chord> (tonnetzChordAt (*c)) : std::nullopt; }
 
         void paint (juce::Graphics&) override;
         void resized() override { layout(); }

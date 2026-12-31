@@ -121,15 +121,22 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    sends no second click (`ChordStrip::mouseDown`), so it never moves to the next shape.
 3. **Chord Shapes** – type or pick any chord symbol (`Cmaj7`, `F#m7b5`, `G7#9`, `D/F#`, `E7alt`) and see every
    playable shape for this tuning as chord diagrams (`parseChordName` + `findShapes`).
-4. **Reharm Lab** – (the main row has only Chords, Key, Reharmonize, Play, Undo and Send to phrase; the rest is in groups with
+4. **Reharm Lab** – (the main row has only Chords, Key, Reharmonize, Play, Undo, Clear all and Send to phrase; the rest is in groups with
    headings below, always visible: the owner did not want it behind a More button; `place` is the one
-   layout for `resized` and `heightFor`. Reharmonize takes a new seed with every press.) **Replace / insert** = one click: a
-   chosen chord shows cards "Instead of G" and "After G" (`cardIds`), left click = `clickSuggestion` uses it (silent), RIGHT click = `hear` (nothing changes).
-   RULES of the owner: on the two chord ROWS left click = choose + hear, right click = DELETE (`removeChord`; top row: the chord
-   below goes too). On every card to choose from right click = hear, left click = use (Instead of / After, fingerings, next chord
-   ideas, Tonnetz, All changes; `onRightClick`; Play & Write keeps click = hear, double-click = write). An idea or a Tonnetz chord is
-   added at the end of both rows, the changes made stay (`addChord`); the same card again takes it back, another card swaps it (`Trial`: the row before the clicks, one lit
-   card per group). A typed chord does the same (`useOwnChord`). RULE of the owner: always ONE
+   layout for `resized` and `heightFor`. Reharmonize takes a new seed with every press.) **Suggestion cards**: a
+   chosen chord shows cards "Instead of G" and "After G" (`cardIds`). RULE of the owner (2026-12-31) for every card to choose from (these, next
+   chord ideas, Tonnetz, All changes): a click only HEARS it (`hear`, when the mouse lets go: a drag starts silent, the chord sounds when it is dropped), right click does nothing, and held and DRAGGED into one of the two rows it is
+   inserted there. NOTHING is replaced directly: the user inserts, then deletes the old chord. How: the panel listens to the cards' mouse
+   (`cardUnder` -> `carried`), `carryTo` moves the card that follows the mouse, scrolls the page and lets the rows make room
+   (`ChordStrip::makeRoom`, `placeAt`), `dropCarried` inserts: Your chords = the row below gets it too (`insertTyped`, `placeBelow`, shared
+   with paste), New chords = only there; no chords yet = both rows. The chosen chord stays chosen. Every chord put in is heard (`showUsed`, not while Play is on).
+   RULES of the owner: on the two chord ROWS left click = choose + hear, right click = DELETE (`removeChords`; top row: the chord
+   below goes too). A box drawn from an empty place (title lines, below the rows; the panel listens to the rows' mouse) marks cards
+   (`ChordStrip::marked`, `mark`): Backspace / Delete / right click on one deletes them all, Esc lets go. **Clear all** empties both rows.
+   **Ctrl + C / Ctrl + V** (`copyChords`, `pasteChords`, kept in `proc.work`): the marked chords, else the chosen one; pasted (inserted) after the
+   marked / chosen chord of that row, else at the end of both; into the top row = the row below gets them too. The pasted ones are marked.
+   On the rows too a click counts on release (`ChordStrip::clickOnRelease`); a chord dragged to another place sounds when it is dropped. A fingering (`shapeCards`) is used and heard with a click.
+   Play & Write keeps click = hear, double-click = write for its ideas and Tonnetz. A typed chord (`useOwnChord`) comes after the chosen one. RULE of the owner: always ONE
    chord per suggestion, never two in one slot (`findSuggestions`; a ii-V = the ii, then the V). "After" cards =
    the insertions before the next chord; after the last chord = before the first.
    A card dragged left / right = another place (`ChordStrip::onReorder` -> `moveChord`,
@@ -167,9 +174,9 @@ What each tab does and the names in the code. Moved from CLAUDE.md.
    bIII), spice moves them up or down; Recommend itself (round 0) always shows the safe best), and a "Key and scales" box (`scalesForKey`, `scalesForChord` =
    the scale on the chord's root that holds its notes and stays closest to the key). With chord names (no Roman
    numerals) Recommend sets the key boxes to the guessed key. Names are spelled for the key (`chordNameInKey`: Eb for
-   bIII, C#dim7 in D minor). **Tonnetz** (`Theory/Tonnetz`, `UI/TonnetzView` below the key box): the note grid
+   bIII, C#dim7 in D minor). **Tonnetz** (`Theory/Tonnetz`, `UI/TonnetzView` below the key box, behind the switch `showTonnetz`, off at first): the note grid
    (right = a fifth, up = a major third; major chord = triangle up, minor = down), the progression as a numbered path
-   (each chord on its triangle nearest the one before), ideas outlined; right click = hear, left click = add. Recommend
+   (each chord on its triangle nearest the one before), ideas outlined; click = hear, drag into a row = insert. Recommend
    names one-step neighbours ("one Tonnetz step (R)") and adds triads 2-3 P/L/R steps away as bold (colour 2) ideas.
    Spice on the grid: every triangle is tinted by its P/L/R steps from the last chord (green 1 = smooth, orange 2 =
    surprising, red 3+ = wild) and the Spice slider lights up one band (`TonnetzView::spice`); letters mark the moves

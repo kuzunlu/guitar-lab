@@ -470,6 +470,7 @@ bool GuitarLabEditor::keyPressed (const juce::KeyPress& k)
     if (k == juce::KeyPress::returnKey && currentTab() == ReharmTab) return reharmPanel.addCollected();   // Guitar notes
     if (! mods.isCommandDown()) return false;
     if ((key == 'c' || key == 'v') && currentTab() == PolyTab) return polyPanel.keyPressed (k);   // what the mouse points at: no click needed before
+    if ((key == 'c' || key == 'v') && currentTab() == ReharmTab) return reharmPanel.keyPressed (k);
     if (key == 'z' && ! mods.isShiftDown()) { undoStep(); return true; }
     if (key == 'y' || (key == 'z' && mods.isShiftDown())) { redoStep(); return true; }
     return false;

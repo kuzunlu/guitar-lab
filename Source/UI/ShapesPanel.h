@@ -23,7 +23,7 @@ namespace gl
         int selected = -1;
         bool flats = false;
         std::function<void (int)> onClick;
-        std::function<void (int)> onRightClick;     // set = right click hears, left click uses (the Reharm Lab)
+        bool clickUses = false;     // the Reharm Lab: a click takes the shape for the chosen chord
 
         static constexpr int kCardW = 118, kCardH = 156;
         int columnsFor (int width) const { return std::max (1, width / kCardW); }

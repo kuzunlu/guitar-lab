@@ -68,8 +68,8 @@ namespace gl
     void ShapeGrid::mouseDown (const juce::MouseEvent& e)
     {
         const int i = cardAt (e.getPosition());
-        const auto& action = onRightClick && e.mods.isPopupMenu() ? onRightClick : onClick;
-        if (i >= 0 && action) action (i);
+        if (clickUses && e.mods.isPopupMenu()) return;
+        if (i >= 0 && onClick) onClick (i);
     }
 
     juce::String ShapeGrid::getTooltip()
@@ -88,7 +88,7 @@ namespace gl
         for (int n : v.notes (inst))
             names.add (juce::String (pitchClassName (pitchClassOf (n), flats)));
         return juce::String (voicingToText (v)) + "\nNotes, low string to high: " + names.joinIntoString (" ")
-             + (onRightClick ? "\nRight click = hear it. Left click = use this shape for the chord."
+             + (clickUses ? "\nClick = hear it and play the chord with this shape."
                              : "\nClick to hear it and to show it on the fretboard (with each note's job in the chord).");
     }
 

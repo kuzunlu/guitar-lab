@@ -136,6 +136,7 @@ public:
         std::vector<gl::TimedChord> reharmIdeas;  // "Recommend": ideas for the next chord
         unsigned reharmIdeaRound = 0;
         int reharmIdeaSelected = -1;
+        std::vector<gl::TimedChord> reharmCopiedTop, reharmCopied;   // Ctrl + C: chords of the top row, and of the bottom row (from = place in the first)
         struct ReharmState   // the Reharm Lab before a change (its Undo)
         {
             juce::String input;
